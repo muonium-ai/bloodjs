@@ -150,9 +150,9 @@ regenerate [the tables](blood/unicode_data.blood) after updating QuickJS's
 Both comparison targets build development BloodJS and C QuickJS and use
 Python 3 to compare output and final values. Module fixtures and
 `examples/hello_module.js` run with `-m` on both engines and compare output.
-Both also run the full `test_typed_array`, `test_date`, `test_symbol`,
-`test_array_iterator` and `test_regexp` functions from this checkout’s
-`tests/test_builtin.js` with its assertion helpers. Override the sibling checkout
+Both also run 12 complete functions from this checkout’s `tests/test_builtin.js`
+with their assertion helpers and dependencies. These include the function,
+array, string, math, number, eval and RegExp tests. Override the sibling checkout
 with `MUON_JS=/path/to/muon-js`. The [comparison runner](blood/compare.py)
 reads literal test cases from the Rust project's shell script. It needs
 no Rust build. It extracts eight functions from the sibling
@@ -226,6 +226,8 @@ its usual settings. To compare an existing release build, run
   `Array.from` accepts synchronous iterables and array-like objects.
 - [Range operations](blood/array_ranges.blood) include `slice`, `splice`,
   `shift`, `unshift`, `reverse`, `concat`, `fill` and `copyWithin`.
+  `slice`, `reverse`, `fill`, `copyWithin`, `push` and `pop` can also operate on
+  array-like objects and route indexed operations through proxy traps.
   `toReversed`, `toSpliced`, `toSorted` and `with` produce dense copies.
   [Stable sorting](blood/array_sort.blood) supports comparator functions
   and orders explicit `undefined` entries before holes.
@@ -306,6 +308,9 @@ its usual settings. To compare an existing release build, run
   for finite values, NaN, integers and safe integers. Non-strict scripts
   also accept legacy octal integers such as `0755`. Math helpers include
   `imul`, `fround`, `trunc`, `sign`, logarithms and trigonometric functions.
+- [Math.hypot and Math.sumPrecise](blood/math.blood) handle large and small
+  numbers. `hypot` scales inputs before squaring. `sumPrecise` accepts a
+  synchronous iterable of numbers and rounds the exact sum once to binary64.
 - [BigInt](blood/bigint.blood) supports decimal, binary, octal and hex
   literals, signed arithmetic, bitwise operations, shifts and comparisons
   with Numbers and strings. The [BigInt API](blood/bigint_api.blood) includes
@@ -325,6 +330,9 @@ its usual settings. To compare an existing release build, run
   Bound constructors forward `new` and `instanceof` to the original target.
   `Function(...)` and `new Function(...)` compile parameter lists
   and a body in global scope using the existing script compiler.
+  `Function.prototype.toString` preserves source text for JavaScript functions,
+  arrows, classes and methods. Callable proxies, including revoked ones,
+  return a native function string without invoking proxy traps.
   Function name inference and native function metadata are partial.
 - [Direct eval](blood/eval.blood) reads caller bindings, including local
   `this` and `arguments`. Aliases, optional calls and `(0, eval)(source)`

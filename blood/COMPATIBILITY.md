@@ -1,6 +1,6 @@
 # BloodJS compatibility with QuickJS
 
-BloodJS matched QuickJS on all 47 selected probes and 156 comparison
+BloodJS matched QuickJS on all 47 selected probes and 166 comparison
 scripts. **Full functional parity remains open.** Three of
 the six upstream test files still fail, and Test262 coverage is unmeasured.
 
@@ -12,8 +12,8 @@ and binary size at `36d7b06`. Its timing and size measurements apply to that rev
 | Check | Result |
 | --- | --- |
 | [Selected feature probes](feature_probes.py) | 47/47 matched |
-| [Comparison scripts](compare.py), including Muon JS fixtures | 156/156 matched |
-| BloodJS internal tests | 244/244 passed in each of development, release and AddressSanitizer builds |
+| [Comparison scripts](compare.py), including Muon JS fixtures | 166/166 matched |
+| BloodJS internal tests | 251/251 passed in each of development, release and AddressSanitizer builds |
 | Complete upstream QuickJS test files exercised | 3/6 passed |
 | ECMAScript Test262 | Unmeasured |
 
@@ -22,7 +22,9 @@ language file. Running them separately covers tagged templates, function
 parameters and names, class and constructor behavior, numeric literals,
 optional calls, arrow parsing and `delete` while the full file still fails.
 
-The complete upstream `test_regexp()` function passes independently. The
+The comparison runner also checks 12 complete functions from the built-in
+suite independently, including `test_function()`, `test_array()`, `test_math()`,
+`test_eval()` and `test_regexp()`. The
 Unicode generator also checks all 874 property aliases on sample text against
 QuickJS. This covers character properties. Unicode properties of strings
 such as `RGI_Emoji` remain unsupported.
@@ -37,7 +39,7 @@ JavaScript behavior that matches QuickJS.
 | --- | --- |
 | [test_bigint.js](../tests/test_bigint.js) | Passed |
 | [test_language.js](../tests/test_language.js) | Expected `;` at byte 16194 in a `using` declaration |
-| [test_builtin.js](../tests/test_builtin.js) | Revoked proxy at byte 3363 in `Function.prototype.toString.call(g.proxy)` |
+| [test_builtin.js](../tests/test_builtin.js) | Cannot read property at byte 18370 when JSON error checks call `e.stack.split()` |
 | [test_closure.js](../tests/test_closure.js) | Passed |
 | [test_loop.js](../tests/test_loop.js) | Passed |
 | [test_intl.js](../tests/test_intl.js) | `Intl` is undefined at byte 2129 |
@@ -48,7 +50,7 @@ to uncover any remaining cases.
 ## Roadmap
 
 1. **Pass all six upstream files.** Next address resource management with `using` in the
-   language suite, function stringification for proxies in the built-ins suite and `Intl`.
+   language suite, error stack positions in the built-ins suite and `Intl`.
 2. Establish a Test262 baseline. Record the suite revision, enabled features,
    passes, failures, skips and timeouts so future runs are comparable.
 3. Use failures to prioritize ECMAScript work. Known gaps include computed

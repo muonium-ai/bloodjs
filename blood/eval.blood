@@ -23,7 +23,7 @@ fn Parser.eval_declaration(mut p: Parser, kind: str, name: str) fails { JsError 
 struct EvalProgram { code: Vec<Instruction>, declarations: EvalDeclarations, strict: bool }
 
 priv fn eval_code(source: str, strict: bool, origin: str, enclosing: FunctionKind, allow_target: bool) -> EvalProgram fails { JsError } {
-    let p = Parser { tokens: lex(source)?, strict, origin: origin.clone(), evaluating: true, enclosing, allow_target }
+    let p = Parser { source: source.clone(), tokens: lex(source)?, strict, origin: origin.clone(), evaluating: true, enclosing, allow_target }
     p.declaration_body("")?
     // The entry jump carries effective strictness including source directives.
     let isolated = p.code[0].strict

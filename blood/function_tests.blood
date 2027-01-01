@@ -76,3 +76,24 @@ test "spread evaluates iterables immediately and preserves holes only for elisio
     assert evaluate("let x=0;null?.(...[x++]);x")? == "0"
     assert run_jobs("async function f(...xs){return Math.max(1,...xs,await 5,...[3])}f(2,4).then(print)")? == "5\n"
 }
+
+test "function source preserves spelling and excludes trailing comments" {
+    assert evaluate("let f=(x => /*body*/ 'λ' /*tail*/);String(f)")? == "x => /*body*/ 'λ'"
+    assert evaluate("let f=Function('a','return a');f.toString()")? == "function anonymous(a\n) {\nreturn a\n}"
+    assert evaluate("class A {constructor(){} m(){}} A.toString()")? == "class A {constructor(){} m(){}}"
+    assert evaluate("let o={get x(){return 3}};Object.getOwnPropertyDescriptor(o,'x').get.toString()")? == "get x(){return 3}"
+}
+
+test "function source stays attached to relocated bytecode" {
+    let ctx = JS_NewContext()
+    let _dead = JS_Eval(mut ctx,"(function(){})")?
+    let _live = JS_Eval(mut ctx,"let f=Function('return x => x + 1')()")?
+    let _gc = JS_RunGC(mut ctx,[])
+    assert JS_ToString(JS_Eval(mut ctx,"f.toString()")?) == "x => x + 1"
+}
+
+test "function stringification checks callability without proxy traps" {
+    assert evaluate("let p=Proxy.revocable(()=>0,{get(){throw 1}});let s=Function.prototype.toString.call(p.proxy);p.revoke();s===Function.prototype.toString.call(p.proxy)")? == "true"
+    assert evaluate("try{Function.prototype.toString.call(new Proxy({},{}))}catch(e){e instanceof TypeError}")? == "true"
+    assert evaluate("String(Math.max)")? == "function max() {\n    [native code]\n}"
+}

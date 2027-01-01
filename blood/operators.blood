@@ -90,7 +90,10 @@ fn JSContext.primitive(mut ctx: JSContext, v: JSValue, prefer_string: bool, dept
 // Either lookup may itself run a getter or throw.
 fn JSContext.primitive_hint(mut ctx: JSContext, v: JSValue, hint: str, depth: u64, at: u64) -> JSValue fails { JsError } {
     if !reference_value(v) { return v.clone() }
-    if ctx.object_id(v) >= ctx.heap.len() { return string(JS_ToString(v)) }
+    if ctx.object_id(v) >= ctx.heap.len() {
+        if kind(v) == "function" { return ctx.function_string(v,at)? }
+        return string(JS_ToString(v))
+    }
     let hook = ctx.read_member(v,ctx.well_known("toPrimitive"),depth+1,at)?
     if !nullish(hook) {
         let result = ctx.call_value(hook,v,[string(hint)],depth+1,at)?

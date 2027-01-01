@@ -51,17 +51,27 @@ def language_cases(tests, directory):
 def upstream_case(directory, suite, name):
     # Exercise a complete test function from this QuickJS checkout.
     source = (ROOT / f"tests/test_{suite}.js").read_text()
-    helpers = source[:source.index("function assert_throws(" if suite == "builtin" else "function test_op1()")]
-    start = source.index(f"function {name}()")
-    end = source.index("\n}", start) + 2
+    helpers = source[:source.index("function test_function()" if suite == "builtin" else "function test_op1()")]
+    dependencies = {
+        "test_array": ("test_array_extension", "test_array_iterator"),
+        "test_eval": ("test_eval2",),
+    }
+    for function in (*dependencies.get(name, ()), name):
+        start = source.index(f"function {function}()")
+        end = source.index("\n}", start) + 2
+        helpers += source[start:end] + "\n"
     path = directory / f"{name}.js"
-    path.write_text(helpers + source[start:end] + f"\n{name}();")
+    path.write_text(helpers + f"{name}();")
     return path
 
 
 def cases():
     with tempfile.TemporaryDirectory() as tmp:
-        for name in ("test_typed_array", "test_date", "test_symbol", "test_array_iterator", "test_regexp"):
+        for name in (
+            "test_function", "test_enum", "test_array", "test_string", "test_math",
+            "test_number", "test_eval", "test_typed_array", "test_date", "test_symbol",
+            "test_array_iterator", "test_regexp",
+        ):
             yield upstream_case(Path(tmp), "builtin", name)
         for name in (
             "test_template", "test_template_skip", "test_template_tostring_order",

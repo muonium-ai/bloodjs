@@ -1,6 +1,6 @@
 namespace bloodjs
 
-struct Token { raw: str = "", invalid_escape: bool = false, units: Vec<u32> = [], pattern: Option<Pattern> = .None, text: str, at: u64, literal: bool = false, newline: bool = false }
+struct Token { end: u64 = 0, raw: str = "", invalid_escape: bool = false, units: Vec<u32> = [], pattern: Option<Pattern> = .None, text: str, at: u64, literal: bool = false, newline: bool = false }
 
 fn digit(c: u8) -> bool { c >= 48 && c <= 57 }
 fn ident(c: u8) -> bool {
@@ -52,6 +52,8 @@ fn lex(s: str) -> Vec<Token> fails { JsError } {
     let braces: Vec<u64> = []
     let i = 0u64
     while i < s.len() {
+        // Record the token boundary before skipping comments and whitespace.
+        if !tokens.is_empty() && tokens[tokens.len()-1].end == 0 { tokens[tokens.len()-1].end = i }
         let start = i
         let c = s.byte(i)
         i += 1
@@ -270,6 +272,7 @@ fn lex(s: str) -> Vec<Token> fails { JsError } {
         tokens.push(Token { text: s[start..i].clone(), at: start })
     }
     if !braces.is_empty() { fail JsError { message: "Unclosed interpolation", offset: i } }
+    if !tokens.is_empty() && tokens[tokens.len()-1].end == 0 { tokens[tokens.len()-1].end = i }
     tokens.push(Token { text: "", at: i })
     for j in 1..tokens.len() {
         let span = s[tokens[j-1].at..tokens[j].at]

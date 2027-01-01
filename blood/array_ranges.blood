@@ -20,8 +20,25 @@ fn JSContext.array_slice(mut ctx: JSContext, id: u64, start: u64, count: u64, de
     result
 }
 
-fn JSContext.array_range(mut ctx: JSContext, id: u64, name: str, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
-    let length = ctx.heap[id].length
+// These methods operate on indexed properties and must retain a proxy
+// receiver even when the method was found on its target's prototype.
+fn generic_array_method(name: str) -> bool {
+    match name {
+        "push" | "pop" | "slice" | "fill" | "copyWithin" | "reverse" => true
+        _ => false
+    }
+}
+
+fn JSContext.array_like_length(mut ctx: JSContext, id: u64, depth: u64, at: u64) -> u64 fails { JsError } {
+    if ctx.heap[id].array { return ctx.heap[id].length }
+    let value = ctx.read_member(.Object { id },"length",depth,at)?
+    let n = integer(ctx.numeric_argument(value,depth,at)?)
+    if n <= 0.0 { return 0 }
+    if n >= 9007199254740991.0 { return 9007199254740991 }
+    n.to_u64()
+}
+
+fn JSContext.array_range(mut ctx: JSContext, id: u64, length: u64, name: str, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
     let obj = JSValue.Object { id }
     if name == "concat" {
         let result = ctx.array_slice(id,0,length,depth,at)?
@@ -48,20 +65,23 @@ fn JSContext.array_range(mut ctx: JSContext, id: u64, name: str, args: Vec<JSVal
         }
         return obj
     }
-    let offset = if name == "slice" { 0u64 } else { 1u64 }
-    let start = array_position(args.get_cloned(offset) ?? JSValue.Undefined,length)
-    let end = args.get_cloned(offset+1) ?? JSValue.Undefined
-    let stop = if end is .Undefined { length } else { array_position(end,length) }
-    let count = std.num.max(start,stop)-start
-    if name == "slice" { return ctx.array_slice(id,start,count,depth,at)? }
     let first = args.get_cloned(0) ?? JSValue.Undefined
+    let target = if name == "copyWithin" { array_position(ctx.numeric_argument(first,depth,at)?,length) } else { 0u64 }
+    let offset = if name == "slice" { 0u64 } else { 1u64 }
+    let start = array_position(ctx.numeric_argument(args.get_cloned(offset) ?? JSValue.Undefined,depth,at)?,length)
+    let end = args.get_cloned(offset+1) ?? JSValue.Undefined
+    let stop = if end is .Undefined { length } else { array_position(ctx.numeric_argument(end,depth,at)?,length) }
+    let count = std.num.max(start,stop)-start
+    if name == "slice" {
+        if count > 4294967295 { fail array_length_error(at) }
+        return ctx.array_slice(id,start,count,depth,at)?
+    }
     if name == "fill" {
         for i in start..start+count {
             ctx.job_step(at)?
             ctx.write_member(obj,"$i",first,depth,at)?
         }
     } else {
-        let target = array_position(first,length)
         ctx.array_copy(id,start,id,target,std.num.min(count,length-target),depth,at)?
     }
     obj

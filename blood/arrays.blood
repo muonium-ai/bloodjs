@@ -45,13 +45,13 @@ fn array_position(v: JSValue, length: u64) -> u64 {
 
 fn JSContext.array_item(mut ctx: JSContext, id: u64, i: u64, depth: u64, at: u64) -> Option<JSValue> fails { JsError } {
     let key = "$i"
-    if ctx.owner(id,key) == NO_OBJECT { return .None }
+    if !ctx.has_member(id,key,depth,at)? { return .None }
     .Some(ctx.read_member(.Object { id },key,depth,at)?)
 }
 
 fn JSContext.put_item(mut ctx: JSContext, id: u64, i: u64, item: Option<JSValue>, depth: u64, at: u64) fails { JsError } {
     if item is .Some(v) { ctx.write_member(.Object { id },"$i",v,depth,at)? }
-    else if !ctx.delete_property(id,"$i") { fail JsError { message: "Cannot delete array item", offset: at } }
+    else if !ctx.delete_member(id,"$i",depth,at)? { fail JsError { message: "Cannot delete array item", offset: at } }
 }
 
 fn JSContext.append_item(mut ctx: JSContext, dest: JSValue, value: JSValue, at: u64) fails { JsError } {
@@ -62,11 +62,12 @@ fn JSContext.append_item(mut ctx: JSContext, dest: JSValue, value: JSValue, at: 
 }
 
 fn JSContext.array_method(mut ctx: JSContext, id: u64, name: str, args: Vec<JSValue>, at: u64, depth: u64) -> JSValue fails { JsError } {
-    let length = ctx.heap[id].length
     let obj = JSValue.Object { id }
+    let length = if generic_array_method(name) { ctx.array_like_length(id,depth,at)? } else { ctx.heap[id].length }
     let first = args.get_cloned(0) ?? JSValue.Undefined
     match name {
         "push" => {
+            if length+args.len() > 9007199254740991 { fail JsError { message: "Array-like length exceeded", offset: at } }
             for i in 0..args.len() { ctx.write_member(obj,"${length+i}",args[i],depth,at)? }
             let result = num((length+args.len()).to_f64())
             ctx.write_member(obj,"length",result,depth,at)?
@@ -85,7 +86,7 @@ fn JSContext.array_method(mut ctx: JSContext, id: u64, name: str, args: Vec<JSVa
             ctx.array_text(id,sep,mut parents,depth,at)?
         }
         "at" | "indexOf" | "lastIndexOf" | "includes" => ctx.array_search(id,name,args,depth,at)?
-        "slice" | "concat" | "fill" | "copyWithin" | "reverse" => ctx.array_range(id,name,args,depth,at)?
+        "slice" | "concat" | "fill" | "copyWithin" | "reverse" => ctx.array_range(id,length,name,args,depth,at)?
         "shift" | "unshift" | "splice" => ctx.array_splice(id,name,args,depth,at)?
         "with" | "toReversed" | "toSorted" | "toSpliced" => ctx.array_copying(id,name,args,depth,at)?
         "sort" => ctx.array_sort(id,first,depth,at)?

@@ -36,7 +36,7 @@ enum Op {
     Store { name: str }, Get, Method, ReadForSet, Update { increment: bool, prefix: bool }, Delete, Set, LiteralSet, ComputedSet, New { array: bool }, Enter, Leave, NextIteration, Dup, Drop, Result,
     Binary { op: str }, Unary { op: str }, Jump, Unless,
     ShortCircuit { op: str, discard: u64 }, Optional { receiver: bool }, ChainEnd { deleting: bool },
-    Function { params: Parameters, form: FunctionKind, arguments: bool }, Call { count: u64, packed: bool, method: bool, construct: bool }, Return
+    Function { params: Parameters, form: FunctionKind, arguments: bool, source: str }, Call { count: u64, packed: bool, method: bool, construct: bool }, Return
 }
 
 struct Instruction { strict: bool = false, op: Op, target: u64 = 0, at: u64 }
@@ -49,6 +49,7 @@ struct Loop {
     exits: Vec<u64> = []
 }
 struct Parser {
+    source: str
     private_uses: Vec<Set<str>> = []
     evaluating: bool = false
     declarations: EvalDeclarations = EvalDeclarations {}
@@ -132,6 +133,7 @@ fn Parser.string_literal(mut p: Parser) fails { JsError } {
 fn Parser.primary(mut p: Parser) fails { JsError } {
     let start = p.code.len()
     let construct = p.eat("new")
+    let begin = p.tokens[p.pos].at
     let t = p.peek()
     let super_call = false
     let super_member = false
@@ -191,21 +193,21 @@ fn Parser.primary(mut p: Parser) fails { JsError } {
         p.string_literal()?
     } else if p.async_function() {
         p.pos += 2
-        p.function_expression(if p.eat("*") { .AsyncGenerator } else { .AsyncFunction })?
+        p.function_expression(begin,if p.eat("*") { .AsyncGenerator } else { .AsyncFunction })?
     } else if p.async_arrow() {
         p.pos += 1
-        if p.peek() == "(" { p.function_body(.AsyncArrow,"")? }
+        if p.peek() == "(" { p.function_body(begin,.AsyncArrow,"")? }
         else {
             let param = p.name_token()?
             p.expect("=>")?
-            p.compile_function([param],.AsyncArrow)?
+            p.compile_function(begin,[param],.AsyncArrow)?
         }
         return
     } else if p.in_async && p.eat("await") {
         p.expr(14)?
         p.emit(.Suspend)
     } else if t == "(" && p.arrow_params() {
-        p.function_body(.Arrow,"")?
+        p.function_body(begin,.Arrow,"")?
         return
     } else if p.eat("(") {
         p.sequence()?
@@ -255,6 +257,7 @@ fn Parser.primary(mut p: Parser) fails { JsError } {
             p.emit(.Dup)
             let key = ""
             let accessor = ""
+            let method_start = p.tokens[p.pos].at
             let asynchronous = p.async_method()
             if asynchronous { p.pos += 1 }
             let generator = p.eat("*")
@@ -274,7 +277,7 @@ fn Parser.primary(mut p: Parser) fails { JsError } {
             if (generator || !accessor.is_empty()) && p.peek() != "(" { fail p.error_at("Expected accessor") }
             let method = p.peek() == "("
             if method {
-                p.function_body(if generator && asynchronous { .AsyncGeneratorMethod } else if generator { .GeneratorMethod } else if asynchronous { .AsyncMethod } else { .Method },accessor)?
+                p.function_body(method_start,if generator && asynchronous { .AsyncGeneratorMethod } else if generator { .GeneratorMethod } else if asynchronous { .AsyncMethod } else { .Method },accessor)?
             } else {
                 if p.eat(":") { p.expr(1)? }
                 else if identifier_start(byte_at(key,0)) { p.emit(.Load { name: key }) }
@@ -302,16 +305,16 @@ fn Parser.primary(mut p: Parser) fails { JsError } {
         p.pos += 1
     } else if p.eat("class") {
         let name = if p.peek() == "{" || p.peek() == "extends" { "" } else { p.name_token()? }
-        p.class_body(name,true)?
+        p.class_body(begin,name,true)?
     } else if p.eat("function") {
         let form = if p.eat("*") { FunctionKind.Generator } else { FunctionKind.Ordinary }
-        p.function_expression(form)?
+        p.function_expression(begin,form)?
     } else {
         let name = p.name_token()?
         if !p.tokens[p.pos].newline && p.eat("=>") {
             let params: Vec<str> = []
             params.push(name)
-            p.compile_function(params,.Arrow)?
+            p.compile_function(begin,params,.Arrow)?
             return
         }
         if name == "arguments" { p.needs_arguments = true }
@@ -559,22 +562,22 @@ fn Parser.arrow_at(p: Parser, pos: u64) -> bool {
 
 // A named expression closes over its own private binding. A new call
 // frame can shadow that binding without changing the surrounding scope.
-fn Parser.function_expression(mut p: Parser, form: FunctionKind) fails { JsError } {
-    if p.peek() == "(" { p.function_body(form,"")?; return }
+fn Parser.function_expression(mut p: Parser, begin: u64, form: FunctionKind) fails { JsError } {
+    if p.peek() == "(" { p.function_body(begin,form,"")?; return }
     let name = p.name_token()?
     p.emit(.FunctionScope)
-    p.function_body(form,"")?
+    p.function_body(begin,form,"")?
     p.emit(.Define { name: name.clone(), fixed: true, lexical: true })
     p.emit(.Load { name })
     p.emit(.Leave)
 }
 
-fn Parser.function_body(mut p: Parser, form: FunctionKind, accessor: str) fails { JsError } {
+fn Parser.function_body(mut p: Parser, begin: u64, form: FunctionKind, accessor: str) fails { JsError } {
     p.expect("(")?
-    p.compile_function([],form,")",accessor)?
+    p.compile_function(begin,[],form,")",accessor)?
 }
 
-fn Parser.compile_function(mut p: Parser, move single: Vec<str>, form: FunctionKind, end: str = "", accessor: str = "") fails { JsError } {
+fn Parser.compile_function(mut p: Parser, begin: u64, move single: Vec<str>, form: FunctionKind, end: str = "", accessor: str = "") fails { JsError } {
     let arrow = form is .Arrow || form is .AsyncArrow
     let enclosing = p.enclosing
     let outer_target = p.allow_target
@@ -605,7 +608,8 @@ fn Parser.compile_function(mut p: Parser, move single: Vec<str>, form: FunctionK
     p.in_async = is_async(form)
     if arrow && p.peek() != "{" { p.expr(1)? }
     else { p.expect("{")?; p.declaration_body("}")?; p.expect("}")?; p.emit(.Push { value: .Undefined }) }
-    p.code[pc].op = .Function { params, form, arguments: p.needs_arguments && !arrow }
+    let source = p.source[begin..p.tokens[p.pos-1].end].clone()
+    p.code[pc].op = .Function { params, form, source, arguments: p.needs_arguments && !arrow }
     p.needs_arguments = previous || (arrow && p.needs_arguments)
     p.loop_base = base
     p.enclosing = enclosing
@@ -665,6 +669,7 @@ fn Parser.statement(mut p: Parser) fails { JsError } {
             }
         }
     }
+    let begin = p.tokens[p.pos].at
     let t = p.peek()
     if p.eat(";") {
         // Empty statement.
@@ -723,18 +728,18 @@ fn Parser.statement(mut p: Parser) fails { JsError } {
         else { p.loops[i].exits.push(pc) }
         p.finish()?
     } else if p.eat("class") {
-        p.class_declaration()?
+        p.class_declaration(begin)?
     } else if p.async_function() {
         p.pos += 2
         let form = if p.eat("*") { FunctionKind.AsyncGenerator } else { FunctionKind.AsyncFunction }
         let name = p.name_token()?
-        p.function_body(form,"")?
+        p.function_body(begin,form,"")?
         p.eval_declaration("var",name)?
         p.emit(.Define { name, fixed: false, lexical: false })
     } else if p.eat("function") {
         let form = if p.eat("*") { FunctionKind.Generator } else { FunctionKind.Ordinary }
         let name = p.name_token()?
-        p.function_body(form,"")?
+        p.function_body(begin,form,"")?
         p.eval_declaration("var",name)?
         p.emit(.Define { name, fixed: false, lexical: false })
     } else if p.eat("return") {
@@ -865,13 +870,13 @@ fn Parser.accessor_kind(mut p: Parser) -> str {
 
 // Methods are compiled in source order. Class links them after evaluating
 // the whole body so the constructor may appear anywhere in the declaration.
-fn Parser.class_declaration(mut p: Parser) fails { JsError } {
+fn Parser.class_declaration(mut p: Parser, begin: u64) fails { JsError } {
     let name = p.name_token()?
     p.eval_declaration("class",name)?
-    p.class_body(name)?
+    p.class_body(begin,name)?
 }
 
-fn Parser.class_body(mut p: Parser, move name: str, expression: bool = false) fails { JsError } {
+fn Parser.class_body(mut p: Parser, begin: u64, move name: str, expression: bool = false) fails { JsError } {
     let outer_strict = p.strict
     defer { p.strict = outer_strict }
     p.strict = true
@@ -882,6 +887,7 @@ fn Parser.class_body(mut p: Parser, move name: str, expression: bool = false) fa
     p.expect("{")?
     p.private_uses.push(Set.new<str>())
     let members: Vec<Member> = []
+    let constructor_pc = 0u64
     let ctor = std.u64.MAX
     while !p.eat("}") {
         if p.eat(";") { continue }
@@ -893,6 +899,7 @@ fn Parser.class_body(mut p: Parser, move name: str, expression: bool = false) fa
             members.push(Member { key: "", shared, field: true })
             continue
         }
+        let method_start = p.tokens[p.pos].at
         let asynchronous = p.async_method()
         if asynchronous { p.pos += 1 }
         let generator = p.eat("*")
@@ -915,19 +922,24 @@ fn Parser.class_body(mut p: Parser, move name: str, expression: bool = false) fa
         }
         let form = if generator && asynchronous { FunctionKind.AsyncGeneratorMethod } else if generator { FunctionKind.GeneratorMethod } else if asynchronous { FunctionKind.AsyncMethod } else if ctor != members.len() { FunctionKind.Method }
             else if derived { FunctionKind.Derived } else { FunctionKind.Constructor }
-        p.function_body(form,accessor)?
+        if ctor == members.len() { constructor_pc = p.code.len() }
+        p.function_body(method_start,form,accessor)?
         members.push(Member { key, shared, accessor })
     }
     p.close_private_scope(members)?
+    let source = p.source[begin..p.tokens[p.pos-1].end].clone()
     let implicit = ctor == std.u64.MAX
     if implicit {
         ctor = members.len()
         members.push(Member { key: "constructor", shared: false })
         let pc = p.code.len()
-        p.emit(.Function { params: Parameters {}, form: .Ordinary, arguments: false })
+        p.emit(.Function { params: Parameters {}, form: .Ordinary, arguments: false, source })
         p.emit(.Push { value: .Undefined })
         p.emit(.Return)
         p.patch(pc)
+    } else if p.code[constructor_pc].op.clone() is .Function { params, form, arguments, .. } {
+        // A constructor stringifies as its entire class declaration.
+        p.code[constructor_pc].op = .Function { params, form, arguments, source }
     }
     p.emit(.Class { name: name.clone(), members, ctor, derived, implicit })
     if !name.is_empty() {
@@ -954,7 +966,7 @@ fn Parser.initializer(mut p: Parser, block: bool) fails { JsError } {
     p.in_function = false
     p.needs_arguments = false
     let pc = p.code.len()
-    p.emit(.Function { params: Parameters {}, form: .Method, arguments: false })
+    p.emit(.Function { params: Parameters {}, form: .Method, arguments: false, source: "" })
     if block {
         p.block()?
         p.emit(.Push { value: .Undefined })

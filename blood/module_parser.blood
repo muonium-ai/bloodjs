@@ -116,7 +116,7 @@ fn Parser.module_export_list(mut p: Parser, mut m: ModuleSource) fails { JsError
 }
 
 fn parse_module(source: str, path: str = "") -> ModuleSource fails { JsError } {
-    let p = Parser { tokens: lex(source)?, origin: path.clone(), module: true, in_async: true }
+    let p = Parser { source: source.clone(), tokens: lex(source)?, origin: path.clone(), module: true, in_async: true }
     let m = ModuleSource {}
     while p.peek() != "" {
         let at = p.tokens[p.pos].at
@@ -129,6 +129,7 @@ fn parse_module(source: str, path: str = "") -> ModuleSource fails { JsError } {
         let exported = p.eat("export")
         if exported && (p.peek() == "{" || p.peek() == "*") { p.module_export_list(mut m)?; continue }
         let default_export = exported && p.eat("default")
+        let begin = p.tokens[p.pos].at
         let asynchronous = p.async_function()
         if asynchronous { p.pos += 1 }
         let t = p.peek()
@@ -143,11 +144,11 @@ fn parse_module(source: str, path: str = "") -> ModuleSource fails { JsError } {
                 // Instantiate functions before evaluating any dependency in a cycle.
                 let skip = p.code.len()
                 p.emit(.Jump)
-                p.function_body(if asynchronous && generator { .AsyncGenerator } else if asynchronous { .AsyncFunction } else if generator { .Generator } else { .Ordinary },"")?
+                p.function_body(begin,if asynchronous && generator { .AsyncGenerator } else if asynchronous { .AsyncFunction } else if generator { .Generator } else { .Ordinary },"")?
                 p.emit(.Define { name, fixed: false, lexical: true })
                 p.patch(skip)
                 m.functions.push(Hoist { start: skip+1, end: p.code.len() })
-            } else { p.class_body(name)? }
+            } else { p.class_body(begin,name)? }
         } else if default_export {
             m.declare("#default",at)?
             m.expose("default","#default",at)?

@@ -302,7 +302,7 @@ pub fn JS_Eval(mut ctx: JSContext, source: str) -> JSValue fails { JsError } {
 }
 
 pub fn JS_EvalScript(mut ctx: JSContext, source: str, path: str) -> JSValue fails { JsError } {
-    let p = Parser { tokens: lex(source)?, origin: path.clone() }
+    let p = Parser { source: source.clone(), tokens: lex(source)?, origin: path.clone() }
     p.declaration_body("")?
     ctx.remaining = 1000000
     ctx.run_script(p.code,0,0,0)?
@@ -377,6 +377,9 @@ fn JSContext.invoke(mut ctx: JSContext, callee: JSValue, receiver: JSValue, args
         .NumberMethod { n, name } => number_method(n,name,args,at)?
         .ArrayMethod { id, name } => {
             if id >= ctx.heap.len() { fail JsError { message: "Invalid array", offset: at } }
+            if receiver is .Object { id: actual } && generic_array_method(name) {
+                return ctx.array_method(actual,name,args,at,depth)?
+            }
             ctx.array_method(id,name,args,at,depth)?
         }
         .Native { name } => {
@@ -605,7 +608,10 @@ fn JSContext.invoke_native(mut ctx: JSContext, name: str, receiver: JSValue, arg
     "Proxy.revocable" => ctx.new_proxy(args,true,at)?
     "eval" => ctx.eval_source(args,0,0,false,"",depth,at)?
     "Function" => ctx.dynamic_function(args,depth,at)?
+    "hypot" => ctx.hypot(args,depth,at)?
+    "sumPrecise" => ctx.sum_precise(args.get_cloned(0) ?? JSValue.Undefined,depth,at)?
     "FunctionPrototype" => .Undefined
+    "functionString" => ctx.function_string(receiver,at)?
     "call" | "apply" | "bind" => ctx.function_method(name,receiver,args,depth,at)?
     "next" | "throw" | "return" => {
         let id = ctx.object_id(receiver)
@@ -793,7 +799,7 @@ fn JSContext.enter_call(mut ctx: JSContext, id: u64, receiver: JSValue, args: Ve
     let entry = closure.entry
     let kind = FunctionKind.Ordinary
     let frame = Scope { parent: ctx.functions[id].environment }
-    if ctx.code[entry].op.clone() is .Function { params, form, arguments } {
+    if ctx.code[entry].op.clone() is .Function { params, form, arguments, .. } {
         kind = form
         if !(form is .Arrow || form is .AsyncArrow) {
             frame.function_id = id

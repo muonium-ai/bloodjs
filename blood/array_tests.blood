@@ -58,3 +58,10 @@ test "copying methods create dense arrays without changing the source" {
     assert evaluate("let a=[1,2,3];a.toSpliced(-2,1,8,9).with(-1,7).join()+'|'+a.join()")? == "1,8,9,7|1,2,3"
     assert evaluate("try{[1].with(-2,9)}catch(e){e instanceof RangeError}")? == "true"
 }
+
+test "generic array operations preserve holes and proxy receivers" {
+    assert evaluate("let o={0:'x',length:3};Array.prototype.copyWithin.call(o,1,0,2);Array.prototype.reverse.call(o);[0 in o,o[1],o[2]].join()")? == "false,x,x"
+    assert evaluate("let p=new Proxy([1],{defineProperty(){return false}});try{p.copyWithin(0,0)}catch(e){e instanceof TypeError}")? == "true"
+    assert evaluate("let p=new Proxy([,1],{deleteProperty(){return false}});try{p.copyWithin(1,0)}catch(e){e instanceof TypeError}")? == "true"
+    assert evaluate("let s='',o={get length(){s+='L';return 2}},n=x=>({valueOf(){s+=x;return 0}});Array.prototype.copyWithin.call(o,n('t'),n('s'),n('e'));s")? == "Ltse"
+}

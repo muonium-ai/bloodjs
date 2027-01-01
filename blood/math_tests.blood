@@ -1,0 +1,23 @@
+namespace bloodjs
+
+test "hypot scales before squaring and still converts later arguments" {
+    assert evaluate("Math.hypot(3e-200,4e-200)===5e-200 && Math.hypot(1e308,0)===1e308")? == "true"
+    assert evaluate("let n=0;let v=Math.hypot(Infinity,NaN,{valueOf(){return ++n}});v===Infinity && n===1")? == "true"
+    assert evaluate("try{Math.hypot(Infinity,1n)}catch(e){e instanceof TypeError}")? == "true"
+}
+
+test "sumPrecise rounds once after cancellation and halfway cases" {
+    assert evaluate("let m=Number.MAX_VALUE;Math.sumPrecise([m,m,-m])===m")? == "true"
+    assert evaluate("Math.sumPrecise([1e100,3,-1e100])")? == "3"
+    assert evaluate("Math.sumPrecise([1,2**-53,Number.MIN_VALUE])")? == "1.0000000000000002"
+    assert evaluate("Math.sumPrecise([1,2**-53])")? == "1"
+    assert evaluate("Math.sumPrecise([Number.MIN_VALUE,-Number.MIN_VALUE])")? == "0"
+}
+
+test "sumPrecise consumes iterables and closes on non-numbers" {
+    assert evaluate("let done=false;function* g(){try{yield Infinity;yield '3'}finally{done=true}}try{Math.sumPrecise(g())}catch(e){done && e instanceof TypeError}")? == "true"
+    assert evaluate("Math.sumPrecise(new Set([2,3]))")? == "5"
+    assert evaluate("1/Math.sumPrecise([])")? == "-Infinity"
+    assert evaluate("1/Math.sumPrecise([-0,0])")? == "Infinity"
+    assert evaluate("Number.isNaN(Math.sumPrecise([Infinity,-Infinity]))")? == "true"
+}

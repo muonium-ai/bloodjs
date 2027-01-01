@@ -165,7 +165,7 @@ pub fn JS_NewContext() -> JSContext {
     ctx.scopes[0].vars.insert("console",console)
     let math = ctx.allocate(false)
     let _pi = JS_SetProperty(mut ctx,math,"PI",num(std.f64.PI))
-    for name in ["abs","floor","ceil","round","sqrt","pow","min","max","imul","fround","trunc","sign","cbrt","log","log2","log10","exp","sin","cos","tan"] {
+    for name in ["abs","floor","ceil","round","sqrt","pow","hypot","sumPrecise","min","max","imul","fround","trunc","sign","cbrt","log","log2","log10","exp","sin","cos","tan"] {
         let _method = JS_SetProperty(mut ctx,math,name,.Native { name: name.clone() })
     }
     ctx.scopes[0].vars.insert("Math",math)
@@ -342,6 +342,7 @@ fn JSContext.console_text(ctx: JSContext, value: JSValue) -> str {
 }
 
 fn JSContext.inspect_value(ctx: JSContext, value: JSValue, mut parents: Vec<u64>, mut budget: u64) -> str {
+    if value is .Number { n } && n == 0.0 && std.f64.to_bits(n) != 0 { return "-0" }
     if value is .Symbol { description, .. } { let text = std.json.encode(description ?? ""); return "Symbol($text)" }
     if value is .Big { .. } { return "${JS_ToString(value)}n" }
     if value is .Units { data } && !parents.is_empty() { return quote_units(data) }

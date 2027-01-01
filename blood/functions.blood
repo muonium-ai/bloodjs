@@ -13,6 +13,8 @@ fn JSContext.init_functions(mut ctx: JSContext) {
     ctx.scopes[0].vars.insert("Function",ctor.clone())
     ctx.heap[ctx.function_ctor].fields.insert("prototype",.Native { name: "FunctionPrototype" })
     ctx.heap[ctx.function_proto].fields.insert("constructor",ctor)
+    ctx.heap[ctx.function_proto].fields.insert("toString",.Native { name: "functionString" })
+    let _hidden = ctx.heap[ctx.function_proto].hidden.insert("toString")
     for name in ["call","apply","bind"] {
         ctx.heap[ctx.function_proto].fields.insert(name.clone(),.Native { name: name.clone() })
     }
@@ -91,7 +93,7 @@ fn JSContext.function_method(mut ctx: JSContext, name: str, target: JSValue, arg
 // takes precedence when borrowing a method from another value.
 fn JSContext.call_explicit(mut ctx: JSContext, target: JSValue, receiver: JSValue, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
     if target is .ArrayMethod { name, .. } {
-        if receiver is .Object { id } && ctx.heap[id].array {
+        if receiver is .Object { id } && (ctx.heap[id].array || generic_array_method(name)) {
             return ctx.call_value(.ArrayMethod { id, name: name.clone() },receiver,args,depth,at)?
         }
         fail JsError { message: "Expected array receiver", offset: at }
@@ -115,12 +117,26 @@ fn JSContext.invoke_bound(mut ctx: JSContext, id: u64, args: Vec<JSValue>, depth
 
 // Parse the two inputs separately so neither can close the other's delimiters.
 fn dynamic_code(parameters: str, body: str) -> Vec<Instruction> fails { JsError } {
+    let prefix = "function anonymous("
+    let middle = "\n) "
+    let block = "{\n$body\n}"
+    let source = "$prefix$parameters$middle$block"
     let tokens = lex(parameters)?
+    for i in 0..tokens.len() {
+        tokens[i].at += prefix.len()
+        tokens[i].end += prefix.len()
+    }
     // A synthetic separator cannot be supplied by the caller.
     tokens[tokens.len()-1].text = "#end"
-    for token in lex("{\n$body\n}")? { tokens.push(token.clone()) }
-    let p = Parser { tokens }
-    p.compile_function([],.Ordinary,"#end")?
+    let offset = prefix.len()+parameters.len()+middle.len()
+    for token in lex(block)? {
+        let item = token.clone()
+        item.at += offset
+        item.end += offset
+        tokens.push(item)
+    }
+    let p = Parser { tokens, source }
+    p.compile_function(0,[],.Ordinary,"#end")?
     if p.peek() != "" { fail p.error_at("Unexpected token after function body") }
     p.code
 }
@@ -141,4 +157,41 @@ fn JSContext.dynamic_function(mut ctx: JSContext, args: Vec<JSValue>, depth: u64
         return f
     }
     fail JsError { category: "SyntaxError", message: "Invalid function source", offset: at }
+}
+
+// A callable proxy remains recognizable after revocation. Never consult
+// the proxy target, its name, or any user-defined accessor here.
+fn JSContext.function_string(ctx: JSContext, value: JSValue, at: u64) -> JSValue fails { JsError } {
+    if kind(value) != "function" { fail JsError { message: "Expected function", offset: at } }
+    let label = ""
+    match value {
+        .Function { id } => {
+            let entry = ctx.functions[id].entry
+            if entry < ctx.code.len() && ctx.code[entry].op is .Function { source, .. } {
+                return string(source)
+            }
+        }
+        .Bound { id } => {
+            if ctx.heap[id].proxy.is_none() && ctx.heap[id].fields.lookup("name") is .Some(.Text { s }) { label = s.clone() }
+        }
+        .Native { name } => {
+            label = match name {
+                "FunctionPrototype" => ""
+                "objectToString" | "functionString" | "regexString" | "errorToString" => "toString"
+                "objectValueOf" => "valueOf"
+                "stringRaw" => "raw"
+                "regexExec" => "exec"
+                "regexTest" => "test"
+                _ => {
+                    let start = 0u64
+                    for i in 0..name.len() { if name.byte(i) == 46 { start = i+1 } }
+                    name[start..name.len()].clone()
+                }
+            }
+        }
+        .ArrayMethod { name, .. } => { label = name.clone() }
+        .NumberMethod { name, .. } => { label = name.clone() }
+        _ => {}
+    }
+    string("function $label() {\n    [native code]\n}")
 }

@@ -1,0 +1,96 @@
+namespace bloodjs
+
+fn JSContext.numeric_argument(mut ctx: JSContext, value: JSValue, depth: u64, at: u64) -> JSValue fails { JsError } {
+    let v = ctx.primitive(value,false,depth,at)?
+    if v is .Symbol { .. } { fail symbol_error(at) }
+    if v is .Big { .. } { fail big_type(at) }
+    v
+}
+
+// Scale before squaring. Coerce every argument in order even when an
+// earlier infinity has already determined the numerical result.
+fn JSContext.hypot(mut ctx: JSContext, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
+    let values: Vec<f64> = []
+    let scale = 0.0
+    let nan = false
+    for arg in args {
+        let x = std.f64.abs(number(ctx.numeric_argument(arg,depth,at)?))
+        if x != x { nan = true }
+        if x > scale { scale = x }
+        values.push(x)
+    }
+    if std.f64.is_infinite(scale) { return num(scale) }
+    if nan { return num(std.f64.NAN) }
+    if scale == 0.0 { return num(0.0) }
+    let sum = 0.0
+    let error = 0.0
+    for x in values {
+        let ratio = x/scale
+        let term = ratio*ratio-error
+        let next = sum+term
+        error = (next-sum)-term
+        sum = next
+    }
+    num(scale*std.f64.sqrt(sum))
+}
+
+// Finite binary64 values are integral multiples of 2^-1074. Accumulating
+// those units exactly also permits cancellation after intermediate overflow.
+fn sum_units(n: f64, at: u64) -> BigInteger fails { JsError } {
+    let hidden = 4503599627370496u64
+    let bits = std.f64.to_bits(std.f64.abs(n))
+    let exponent = bits >> 52
+    let value = big_small(bits%hidden)
+    if exponent > 0 { value = big_small(hidden+bits%hidden).shift(true,exponent-1,at)? }
+    value.negative = n < 0.0
+    value
+}
+
+fn BigInteger.sum_bit(a: BigInteger, i: u64) -> u64 {
+    (a.words[i/32] >> (i%32))%2
+}
+
+fn rounded_sum(total: BigInteger) -> f64 {
+    if total.words.is_empty() { return 0.0 }
+    let size = total.words.len()*32
+    while total.sum_bit(size-1) == 0 { size -= 1 }
+    let drop = if size > 53 { size-53 } else { 0u64 }
+    let top = 0u64
+    let pos = size
+    while pos > drop {
+        pos -= 1
+        top = top*2+total.sum_bit(pos)
+    }
+    // Round to nearest, breaking exact halfway ties toward an even bit.
+    if drop > 0 && total.sum_bit(drop-1) != 0 {
+        let up = top%2 != 0
+        for i in 0..(drop-1) {
+            if total.sum_bit(i) != 0 { up = true; break }
+        }
+        if up { top += 1 }
+    }
+    // The leading significand bit contributes one to the biased exponent.
+    let bits = std.num.min((drop << 52)+top,0x7ff0000000000000u64)
+    let result = std.f64.from_bits(bits)
+    if total.negative { -result } else { result }
+}
+
+fn JSContext.sum_precise(mut ctx: JSContext, source: JSValue, depth: u64, at: u64) -> JSValue fails { JsError } {
+    let cursor = ctx.open_cursor(source,0,depth,at)?
+    let total = BigInteger {}
+    let special = 0.0
+    let negative_zero = true
+    while cursor.advance(mut ctx,depth+1,at)? {
+        ctx.job_step(at)?
+        let .Number { n } = cursor.current else {
+            let _closed = try cursor.close(mut ctx,depth,at)
+            fail JsError { message: "Expected a number in Math.sumPrecise", offset: at }
+        }
+        if !std.f64.is_finite(n) { special += n; continue }
+        if n != 0.0 || std.f64.to_bits(n) == 0 { negative_zero = false }
+        if n != 0.0 && special == 0.0 { total = total.plus(sum_units(n,at)?) }
+    }
+    if special != 0.0 { return num(special) }
+    if negative_zero { return num(-0.0) }
+    num(rounded_sum(total))
+}
