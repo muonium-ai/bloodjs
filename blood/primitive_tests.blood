@@ -38,7 +38,7 @@ test "number formatting rounds exact binary values before placing the point" {
 
 test "numeric and string methods remain callable after collection" {
     let ctx = JS_NewContext()
-    let _start = JS_Eval(mut ctx,"const format=(1.25).toFixed, unit=String.prototype.charCodeAt.bind('💡'[0])")?
+    let _start = JS_Eval(mut ctx,"const format=(1.25).toFixed.bind(1.25), unit=String.prototype.charCodeAt.bind('💡'[0])")?
     let _gc = JS_RunGC(mut ctx,[])
     let result = JS_Eval(mut ctx,"[format(1),unit(0),Number.isInteger(5),String.fromCodePoint(65),Math.imul(0xffffffff,2)].join()")?
     assert JS_ToString(result) == "1.3,55357,true,A,-2"
@@ -48,4 +48,23 @@ test "numeric coercion recognizes JS whitespace and preserves signed zero" {
     assert evaluate("Number('\\ufeff123\\u00a0')===123 && parseInt('\\ufeff-10')===-10 && parseFloat('\\ufeff1.5')===1.5")? == "true"
     assert evaluate("1/Math.round(-0.5)===-Infinity && Math.round(0.49999999999999994)===0")? == "true"
     assert evaluate("String(9007199254740992)")? == "9007199254740992"
+}
+
+test "boxed values preserve their prototypes and UTF-16 indices across collection" {
+    let ctx = JS_NewContext()
+    let _start = JS_Eval(mut ctx,"const n=new Number(12), b=Object(false), s=new String('💡')")?
+    let _gc = JS_RunGC(mut ctx,[])
+    let result = JS_Eval(mut ctx,"[n instanceof Number,n.toString(16),b instanceof Boolean,b.valueOf(),s.length,s[1].charCodeAt(0)].join()")?
+    assert JS_ToString(result) == "true,c,true,false,2,56481"
+}
+
+test "numeric methods require a compatible receiver" {
+    assert evaluate("let f=(1).toFixed;try{f()}catch(e){e instanceof TypeError}")? == "true"
+    assert evaluate("(1).toFixed === Number.prototype.toFixed && (1).toFixed.call(Object(3),1)==='3.0'")? == "true"
+}
+
+test "parameter closures retain their environment across body declarations and suspension" {
+    assert evaluate("function f(x=4,get=()=>x){var x; x++;return [x,get()].join()} f()")? == "5,4"
+    assert evaluate("function* f(x=1,g=()=>x){yield g;eval('var x=3');yield x} let it=f(),get=it.next().value;it.next().value+get()")? == "4"
+    assert evaluate("function f(a=eval('var c=1'),g=()=>c){var c=2;return c+g()} f()")? == "3"
 }

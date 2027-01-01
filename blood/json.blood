@@ -111,6 +111,7 @@ fn JSContext.json_part(mut ctx: JSContext, mut w: JsonWriter, holder: JSValue, k
     if !(w.replacer is .Undefined) {
         v = ctx.json_callback(w.replacer,holder,key,v,depth,at)?
     }
+    v = ctx.json_unbox(v,depth,at)?
     match v {
         .Big { .. } => { fail JsError { message: "Cannot serialize BigInt", offset: at } }
         .Null | .Bool { .. } => .Some(JS_ToString(v))
@@ -154,6 +155,19 @@ fn JSContext.json_part(mut ctx: JSContext, mut w: JsonWriter, holder: JSValue, k
     }
 }
 
+// Apply observable numeric and string coercion only after toJSON and the replacer.
+fn JSContext.json_unbox(mut ctx: JSContext, v: JSValue, depth: u64, at: u64) -> JSValue fails { JsError } {
+    if v is .Object { id } && ctx.heap[id].boxed is .Some(raw) {
+        if raw is .Bool { .. } { return raw.clone() }
+        if raw is .Number { .. } { return num(number(ctx.numeric_argument(v,depth,at)?)) }
+        let text = ctx.primitive(v,true,depth,at)?
+        if text is .Symbol { .. } { fail symbol_error(at) }
+        if kind(text) == "string" { return text }
+        return string(JS_ToString(text))
+    }
+    v.clone()
+}
+
 fn JSContext.stringify_json(mut ctx: JSContext, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
     let writer = JsonWriter {}
     let filter = args.get_cloned(1) ?? JSValue.Undefined
@@ -164,13 +178,14 @@ fn JSContext.stringify_json(mut ctx: JSContext, args: Vec<JSValue>, depth: u64, 
         for i in 0..ctx.heap[id].length {
             ctx.json_step(at)?
             let item = ctx.read_member(filter,"$i",depth,at)?
-            if item is .Text { .. } || item is .Number { .. } {
-                let key = JS_ToString(item)
+            let raw = ctx.unbox(item)
+            if kind(raw) == "string" || raw is .Number { .. } {
+                let key = ctx.implicit_string(item,depth,at)?
                 if seen.insert(key.clone()) { writer.names.push(text_key(key)) }
             }
         }
     }
-    let space = args.get_cloned(2) ?? JSValue.Undefined
+    let space = ctx.json_unbox(args.get_cloned(2) ?? JSValue.Undefined,depth,at)?
     if space is .Number { n } && n > 0.0 {
         for _i in 0..std.f64.min(n,10.0).to_u64() { writer.gap.push(" ") }
     }

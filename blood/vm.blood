@@ -97,6 +97,8 @@ fn JSContext.run_region(mut ctx: JSContext, start: u64, end: u64, depth: u64, fr
 
 fn JSContext.dispatch(mut ctx: JSContext, start: u64, end: u64, depth: u64, frame_id: u64, root: u64, mut state: Continuation, mut cursors: Vec<Cursor>, borrowed: bool) -> Completion fails { JsError } {
     let scope = root
+    let variables = ctx.scopes[frame_id].body_scope
+    if variables == NO_OBJECT { variables = frame_id }
     // A using guard shares the lexical scope of the enclosing statements.
     defer {
         if !state.paused {
@@ -133,11 +135,11 @@ fn JSContext.dispatch(mut ctx: JSContext, start: u64, end: u64, depth: u64, fram
             .ReservePattern { .. } | .RequireObject | .ObjectSpread | .ObjectRest { .. } | .OpenPattern |
             .IteratorSkip | .IteratorValue | .IteratorRest | .Interpolate | .Enumerate { .. } | .Current |
             .CloseIterator | .Hole | .Append { .. } => {
-                ctx.binding_op(ins,mut stack,mut cursors,scope,frame_id,depth)?
+                ctx.binding_op(ins,mut stack,mut cursors,scope,variables,depth)?
             }
             .Regex { .. } | .Template { .. } | .CachedTemplate { .. } | .DeclareVar { .. } |
             .Acquire { .. } | .Dispose | .Define { .. } => {
-                ctx.declaration_op(ins,mut stack,scope,frame_id,pc,depth)?
+                ctx.declaration_op(ins,mut stack,scope,variables,pc,depth)?
             }
             .DefaultValue => {
                 if stack[stack.len()-1] is .Undefined { let _v = pop_value(mut stack)? }
@@ -178,6 +180,11 @@ fn JSContext.dispatch(mut ctx: JSContext, start: u64, end: u64, depth: u64, fram
                 ctx.scopes[scope].function_name = true
             }
             .DeleteName { name } => stack.push(boolean(ctx.delete_binding(scope,name,depth,at)?))
+            .BodyScope { names } => {
+                scope = ctx.enter_body(scope,names)
+                variables = scope
+                ctx.scopes[frame_id].body_scope = scope
+            }
             .Enter => { scope = ctx.enter_block(scope) }
             .NextIteration => { scope = ctx.iteration_scope(scope) }
             .Leave => { scope = ctx.leave(scope) }
@@ -301,7 +308,7 @@ fn JSContext.dispatch(mut ctx: JSContext, start: u64, end: u64, depth: u64, fram
                 stack.push(f)
                 pc = ins.target
             }
-            .EvalCall { .. } | .Call { .. } => ctx.dispatch_call(ins,mut stack,scope,frame_id,depth)?
+            .EvalCall { .. } | .Call { .. } => ctx.dispatch_call(ins,mut stack,scope,variables,depth)?
             .Return => { return .Returned { value: pop_value(mut stack)? } }
         }
     }
@@ -442,6 +449,9 @@ fn JSContext.construct(mut ctx: JSContext, ctor: JSValue, args: Vec<JSValue>, de
         return ctx.invoke_bound(id,args,depth,at,true)?
     }
     if ctor is .Native { name } && ctx.stack_ctors.contains(name) { return ctx.new_disposal_stack(name) }
+    if ctor is .Native { name: "String" | "Number" | "Boolean" } {
+        return ctx.invoke(ctor,.Undefined,args,depth,at,true)?
+    }
     if ctor is .Native { name: "Proxy" } { return ctx.new_proxy(args,false,at)? }
     if ctor is .Native { name: "Promise" } {
         if args.is_empty() || kind(args[0]) != "function" { fail JsError { message: "Expected executor", offset: at } }
@@ -582,6 +592,14 @@ fn JSContext.super_member(mut ctx: JSContext, ins: Instruction, mut stack: Vec<J
 }
 
 fn JSContext.invoke_native(mut ctx: JSContext, name: str, receiver: JSValue, args: Vec<JSValue>, depth: u64, at: u64, constructing: bool) -> JSValue fails { JsError } {
+    if constructing && (name == "Number" || name == "String" || name == "Boolean") {
+        if name == "String" && !args.is_empty() && args[0] is .Symbol { .. } { fail symbol_error(at) }
+        let value = ctx.call_value(.Native { name: name.clone() },.Undefined,args,depth,at)?
+        return ctx.box_primitive(value,at)?
+    }
+    if name.starts_with("BoxNumber.") || name.starts_with("BoxBoolean.") {
+        return ctx.wrapper_method(receiver,name,args,at)?
+    }
     if ctx.stack_ctors.contains(name) { fail JsError { message: "$name requires new", offset: at } }
     if name.starts_with("DisposableStack.") || name.starts_with("AsyncDisposableStack.") {
         return ctx.stack_method(name,receiver,args,depth,at)?
@@ -892,6 +910,18 @@ fn JSContext.enter_call(mut ctx: JSContext, id: u64, receiver: JSValue, args: Ve
         }
     }
     CallFrame { scope: ctx.enter(frame), form: kind }
+}
+
+// A var redeclaring a parameter starts with its current value. Sloppy
+// eval declarations in an initializer are separate, deletable bindings.
+fn JSContext.enter_body(mut ctx: JSContext, parent: u64, names: Vec<str>) -> u64 {
+    let body = Scope { parent }
+    for name in names {
+        let initial = if ctx.scopes[parent].deletable.contains(name) { JSValue.Undefined }
+            else { ctx.scopes[parent].vars.lookup(name) ?? JSValue.Undefined }
+        body.vars.insert(name.clone(),initial)
+    }
+    ctx.enter(body)
 }
 
 fn JSContext.enter_block(mut ctx: JSContext, parent: u64) -> u64 {

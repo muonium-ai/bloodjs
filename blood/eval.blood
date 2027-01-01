@@ -9,6 +9,7 @@ struct EvalDeclarations {
 // Only top-level lexical declarations belong to the eval scope. Variables
 // in blocks and loops still belong to the enclosing variable environment.
 fn Parser.eval_declaration(mut p: Parser, kind: str, name: str) fails { JsError } {
+    if (p.strict || p.module) && (name == "arguments" || name == "eval") { fail p.error_at("Invalid strict binding: $name") }
     if !p.evaluating || p.in_function { return }
     if kind == "var" {
         if p.declarations.lexical.contains(name) { fail p.error_at("Conflicting declaration: $name") }

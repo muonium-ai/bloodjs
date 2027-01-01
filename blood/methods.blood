@@ -48,8 +48,8 @@ fn JSContext.init_string_proto(mut ctx: JSContext) {
 fn JSContext.string_call(mut ctx: JSContext, receiver: JSValue, name: str, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
     if nullish(receiver) { fail JsError { message: "Missing string receiver", offset: at } }
     let value = receiver.clone()
-    if receiver is .Object { id } && id == ctx.string_proto { value = string("") }
     if name == "toString" || name == "valueOf" {
+        value = ctx.unbox(receiver)
         if kind(value) != "string" { fail JsError { message: "Expected string receiver", offset: at } }
         return value
     }

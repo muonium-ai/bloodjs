@@ -102,7 +102,7 @@ fn JSContext.call_explicit(mut ctx: JSContext, target: JSValue, receiver: JSValu
         fail JsError { message: "Expected array receiver", offset: at }
     }
     if target is .NumberMethod { name, .. } {
-        if receiver is .Number { n } { return number_method(n,name,args,at)? }
+        if ctx.unbox(receiver) is .Number { n } { return number_method(n,name,args,at)? }
         fail JsError { message: "Expected number receiver", offset: at }
     }
     ctx.call_value(target,receiver,args,depth,at)?

@@ -1,0 +1,57 @@
+namespace bloodjs
+
+fn JSContext.init_wrappers(mut ctx: JSContext) {
+    ctx.boolean_ctor = ctx.store_object(Object { array: false, native_name: "Boolean", prototype: OBJECT_PROTO })
+    ctx.number_proto = ctx.store_object(Object { array: false, prototype: OBJECT_PROTO, boxed: .Some(num(0.0)) })
+    ctx.boolean_proto = ctx.store_object(Object { array: false, prototype: OBJECT_PROTO, boxed: .Some(.Bool { b: false }) })
+    ctx.heap[ctx.string_proto].boxed = .Some(string(""))
+    let locked = Attributes { writable: false, configurable: false }
+    ctx.heap[ctx.string_proto].flags.insert("length",locked)
+    for name in ["Number","Boolean","String"] {
+        let ctor = ctx.object_id(.Native { name: name.clone() })
+        ctx.function_info(ctor,name,1.0)
+        ctx.heap[ctor].flags.insert("prototype",locked)
+        if name == "String" { continue }
+        let proto = if name == "Number" { ctx.number_proto } else { ctx.boolean_proto }
+        ctx.heap[ctor].fields.insert("prototype",.Object { id: proto })
+        ctx.heap[proto].fields.insert("constructor",.Native { name: name.clone() })
+        for method in ["valueOf","toString","toFixed","toPrecision","toExponential"] {
+            if name == "Boolean" && method != "valueOf" && method != "toString" { continue }
+            ctx.heap[proto].fields.insert(method.clone(),.Native { name: "Box$name.$method" })
+        }
+    }
+}
+
+fn JSContext.box_primitive(mut ctx: JSContext, value: JSValue, at: u64) -> JSValue fails { JsError } {
+    let prototype = if value is .Number { .. } { ctx.number_proto }
+        else if value is .Bool { .. } { ctx.boolean_proto } else { ctx.string_proto }
+    let id = ctx.store_object(Object { array: false, prototype, boxed: .Some(value.clone()) })
+    if prototype == ctx.string_proto {
+        let units = text_units(value)
+        let locked = Attributes { writable: false, configurable: false }
+        ctx.heap[id].fields.insert("length",num(units.len().to_f64()))
+        ctx.heap[id].flags.insert("length",locked)
+        let _hidden = ctx.heap[id].hidden.insert("length")
+        for i in 0..units.len() {
+            ctx.job_step(at)?
+            ctx.heap[id].fields.insert("$i",unit_string([units[i]]))
+            ctx.heap[id].flags.insert("$i",locked)
+        }
+    }
+    .Object { id }
+}
+
+fn JSContext.unbox(ctx: JSContext, value: JSValue) -> JSValue {
+    if value is .Object { id } && ctx.heap[id].boxed is .Some(raw) { return raw.clone() }
+    value.clone()
+}
+
+fn JSContext.wrapper_method(ctx: JSContext, receiver: JSValue, name: str, args: Vec<JSValue>, at: u64) -> JSValue fails { JsError } {
+    let value = ctx.unbox(receiver)
+    if name.starts_with("BoxNumber.") {
+        if value is .Number { n } { return number_method(n,name[10..name.len()],args,at)? }
+        fail JsError { message: "Expected number receiver", offset: at }
+    }
+    if !(value is .Bool { .. }) { fail JsError { message: "Expected boolean receiver", offset: at } }
+    if name == "BoxBoolean.valueOf" { value } else { string(JS_ToString(value)) }
+}

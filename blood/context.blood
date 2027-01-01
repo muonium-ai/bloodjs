@@ -1,6 +1,7 @@
 namespace bloodjs
 
 struct Scope {
+    body_scope: u64 = NO_OBJECT
     resources: Vec<Disposal> = []
     trace_function: u64 = NO_OBJECT
     function_name: bool = false
@@ -23,6 +24,7 @@ struct Scope {
 struct Initializer { name: str, function_id: u64, brand: u64 = NO_OBJECT }
 
 struct Object {
+    boxed: Option<JSValue> = .None
     stack_kind: str = ""
     disposed: bool = false
     disposals: Vec<Disposal> = []
@@ -111,6 +113,9 @@ pub struct JSContext {
     has_templates: bool = false
     big_ctor: u64 = 0
     big_proto: u64 = 0
+    boolean_ctor: u64 = 0
+    boolean_proto: u64 = 0
+    number_proto: u64 = 0
     number_ctor: u64 = 0
     string_proto: u64 = 0
     string_ctor: u64 = 0
@@ -143,6 +148,7 @@ pub fn JS_NewContext() -> JSContext {
     ctx.init_objects()
     ctx.init_descriptors()
     ctx.init_primitives()
+    ctx.init_wrappers()
     ctx.init_bigint()
     ctx.init_symbols()
     ctx.init_errors()
@@ -222,12 +228,8 @@ fn get_stored(ctx: JSContext, obj: JSValue, key: str) -> JSValue {
     if kind(obj) == "function" { return get_stored(ctx,.Object { id: ctx.function_proto },key) }
     if obj is .Symbol { .. } { return get_stored(ctx,.Object { id: ctx.symbol_proto },key) }
     if obj is .Big { .. } { return get_stored(ctx,.Object { id: ctx.big_proto },key) }
-    if obj is .Number { n } {
-        match key {
-            "toFixed" | "toPrecision" | "toExponential" | "toString" | "valueOf" => { return .NumberMethod { n, name: key.clone() } }
-            _ => {}
-        }
-    }
+    if obj is .Number { .. } { return get_stored(ctx,.Object { id: ctx.number_proto },key) }
+    if obj is .Bool { .. } { return get_stored(ctx,.Object { id: ctx.boolean_proto },key) }
     if kind(obj) == "string" && key != "length" && !digit(byte_at(key,0)) {
         return get_stored(ctx,.Object { id: ctx.string_proto },key)
     }

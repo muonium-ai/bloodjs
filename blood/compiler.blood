@@ -30,7 +30,7 @@ enum Op {
     ReservePattern { names: Vec<str>, lexical: bool }, DefaultValue, OpenPattern, IteratorSkip, IteratorValue, IteratorRest, RequireObject, ObjectRest { keys: Vec<str> },
     Template { cooked: Vec<JSValue>, raw: Vec<str> }, CachedTemplate { id: u64 },
     Interpolate, ObjectSpread, Regex { pattern: Pattern },
-    DeclareVar { name: str }, Enumerate { values: bool }, Advance, Current, CloseIterator,
+    BodyScope { names: Vec<str> }, DeclareVar { name: str }, Enumerate { values: bool }, Advance, Current, CloseIterator,
     Try { handler: Handler }, Throw, Transfer { leaves: u64 },
     Append { spread: bool }, Hole, SuperCall { count: u64, packed: bool }, SuperGet { method: bool }, SuperSet, SuperUpdate { increment: bool, prefix: bool },
     InitStatic, Class { name: str, members: Vec<Member>, ctor: u64, derived: bool, implicit: bool }, Accessor { getter: bool },
@@ -619,11 +619,30 @@ fn Parser.compile_function(mut p: Parser, begin: u64, move single: Vec<str>, for
         }
     }
     params.body_offset = p.code.len()-pc
+    // Closures in initializers must never capture the body's var bindings.
+    if params.body_offset > 1 { p.emit(.BodyScope { names: [] }) }
     p.generator = is_generator(form)
     p.in_async = is_async(form)
     if arrow && p.peek() != "{" { p.expr(1)? }
     else { p.expect("{")?; p.declaration_body("}")?; p.expect("}")?; p.emit(.Push { value: .Undefined }) }
     let source = p.source[begin..p.tokens[p.pos-1].end].clone()
+    if params.body_offset > 1 {
+        let body = pc + params.body_offset
+        let names: Vec<str> = []
+        let i = body+1
+        while i < p.code.len() {
+            match p.code[i].op {
+                .Function { .. } => { i = p.code[i].target; continue }
+                .DeclareVar { name } | .Define { name, lexical: false, .. } => names.push(name.clone())
+                .ReservePattern { names: keys, lexical: false } => {
+                    for key in keys { names.push(key.clone()) }
+                }
+                _ => {}
+            }
+            i += 1
+        }
+        p.code[body].op = .BodyScope { names }
+    }
     p.code[pc].at = begin
     p.code[pc].op = .Function { params, form, source, arguments: p.needs_arguments && !arrow }
     p.needs_arguments = previous || (arrow && p.needs_arguments)

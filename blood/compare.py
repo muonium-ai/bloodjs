@@ -92,7 +92,7 @@ def cases():
             "test_using", "test_await_using",
         ):
             yield upstream_case(Path(tmp), "language", name)
-    for name in ("bigint", "closure", "loop"):
+    for name in ("bigint", "closure", "language", "loop"):
         yield ROOT / f"tests/test_{name}.js"
     yield ROOT / "examples/hello.js"
     yield ROOT / "examples/hello_module.js"
@@ -128,6 +128,10 @@ def main():
             if path.suffix == ".mjs" or path.name == "hello_module.js":
                 expected = run(QJS, "-m", path)
                 actual = run(BLOODJS, "-m", path)
+            elif path == ROOT / "tests/test_language.js":
+                # Compare script execution without printing the final Promise.
+                expected = run(QJS, path)
+                actual = run(BLOODJS, path)
             else:
                 expected = run(QJS, *options, "-e", f"print(eval({source}))")
                 actual = run(BLOODJS, "-p", path)

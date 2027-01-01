@@ -54,6 +54,7 @@ fn JSContext.object_id(ctx: JSContext, value: JSValue) -> u64 {
         .Function { id } => if id < ctx.functions.len() { ctx.functions[id].object } else { NO_OBJECT }
         .Native { name: "Symbol" } => ctx.symbol_ctor
         .Native { name: "BigInt" } => ctx.big_ctor
+        .Native { name: "Boolean" } => ctx.boolean_ctor
         .Native { name: "Number" } => ctx.number_ctor
         .Native { name: "String" } => ctx.string_ctor
         .Native { name: "Proxy" } => ctx.proxy_ctor
@@ -101,7 +102,6 @@ fn JSContext.instance_of(mut ctx: JSContext, value: JSValue, ctor: JSValue, dept
     if kind(ctor) != "function" { fail JsError { message: "Expected constructor", offset: at } }
     let i = ctx.object_id(value)
     if i >= ctx.heap.len() { return false }
-    if ctor is .Native { name: "String" | "Number" | "Boolean" } { return false }
     let prototype = ctx.read_member(ctor,"prototype",depth,at)?
     let proto = ctx.object_id(prototype)
     if proto >= ctx.heap.len() { fail JsError { message: "Invalid prototype", offset: at } }
@@ -123,6 +123,7 @@ fn JSContext.object_call(mut ctx: JSContext, name: str, args: Vec<JSValue>, at: 
     let id = ctx.object_id(first)
     match name {
         "Object" => {
+            if first is .Number { .. } || first is .Bool { .. } || kind(first) == "string" { return ctx.box_primitive(first,at)? }
             if first is .Symbol { .. } {
                 let box_id = ctx.store_object(Object { array: false, prototype: ctx.symbol_proto, symbol_data: .Some(first) })
                 return .Object { id: box_id }
@@ -148,6 +149,9 @@ fn JSContext.object_call(mut ctx: JSContext, name: str, args: Vec<JSValue>, at: 
             ctx.with_proto(id)
         }
         "getPrototypeOf" => {
+            if first is .Number { .. } { return .Object { id: ctx.number_proto } }
+            if first is .Bool { .. } { return .Object { id: ctx.boolean_proto } }
+            if kind(first) == "string" { return .Object { id: ctx.string_proto } }
             if first is .Symbol { .. } { return .Object { id: ctx.symbol_proto } }
             if id >= ctx.heap.len() { fail JsError { message: "Expected object", offset: at } }
             let proto = ctx.heap[id].prototype
@@ -170,7 +174,9 @@ fn JSContext.accessor(mut ctx: JSContext, id: u64, key: str, getter: bool, value
 fn JSContext.read_member(mut ctx: JSContext, obj: JSValue, key: str, depth: u64, at: u64) -> JSValue fails { JsError } {
     let base = if kind(obj) == "string" && key != "length" && !digit(byte_at(key,0)) {
         ctx.string_proto
-    } else if obj is .Symbol { .. } { ctx.symbol_proto }
+    } else if obj is .Number { .. } { ctx.number_proto }
+    else if obj is .Bool { .. } { ctx.boolean_proto }
+    else if obj is .Symbol { .. } { ctx.symbol_proto }
     else if obj is .Big { .. } { ctx.big_proto } else { ctx.object_id(obj) }
     ctx.read_from(base,obj,key,depth,at)?
 }

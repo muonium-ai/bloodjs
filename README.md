@@ -329,11 +329,17 @@ its usual settings. To compare an existing release build, run
   `BigInt()`, `asIntN`, `asUintN`, `valueOf` and `toString` in bases 2–36.
   Magnitudes are limited to 32,768 bits. Numeric separators and boxed BigInt
   objects are unsupported. Some native methods still use Number coercion.
+- [Primitive wrappers](blood/wrappers.blood) support `new Number`,
+  `new Boolean`, `new String` and boxing those primitives through `Object`.
+  String wrappers expose read-only UTF-16 indices and length. JSON serialization
+  converts wrappers after calling the replacer.
 - [Number formatting](blood/number_format.blood) rounds the exact binary64
   value for `toFixed`, `toExponential` and `toPrecision`.
   [Radix conversion](blood/radix.blood) supports bases 2 through 36.
 - [Function calls](blood/functions.blood) support `call`, `apply` and `bind`.
   Direct function declarations in scripts and function bodies are hoisted.
+  Closures created in default parameters retain a separate environment from
+  variables declared in the function body.
   Named function expressions have a private binding for recursion. A final
   rest parameter collects extra arguments in a fresh array and can destructure
   them with an array or object pattern. Array literals,
