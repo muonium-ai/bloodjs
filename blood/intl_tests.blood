@@ -43,3 +43,29 @@ test "Intl NumberFormat validates receivers and coerces arguments once" {
     assert evaluate("try{Intl.NumberFormat.prototype.formatToParts.call(new Intl.ListFormat('en'),2)}catch(e){e instanceof TypeError}")? == "true"
     assert evaluate("let f=Intl.NumberFormat('en',{style:'currency',currency:'JPY'});f.resolvedOptions().maximumFractionDigits===0 && f.formatToParts(1234).map(p=>p.type).join()==='currency,integer,group,integer'")? == "true"
 }
+
+test "Intl Collator comparison retains its receiver through GC" {
+    let ctx = JS_NewContext()
+    let _init = JS_Eval(mut ctx,"let c=Intl.Collator('de-u-co-phonebk',{sensitivity:'base'}),cmp=c.compare;c=null")?
+    let _gc = JS_RunGC(mut ctx,[])
+    assert JS_ToString(JS_Eval(mut ctx,"cmp.call({},'ä','ae')===0 && cmp('Straße','STRASSE')===0")?) == "true"
+}
+
+test "Intl Collator honors extension overrides and checks receiver brands" {
+    assert evaluate("let o=Intl.Collator('en-u-kf-upper',{caseFirst:'lower'}).resolvedOptions();o.locale==='en'&&o.caseFirst==='lower'")? == "true"
+    assert evaluate("try{Intl.Collator.prototype.resolvedOptions.call(Intl.NumberFormat())}catch(e){e instanceof TypeError}")? == "true"
+    assert evaluate("try{Intl.Collator().compare(Symbol(),'x')}catch(e){e instanceof TypeError}")? == "true"
+}
+
+test "localeCompare coerces strings in order and respects sensitivity" {
+    assert evaluate("let s='',a={toString(){s+='a';return 'É'}},b={toString(){s+='b';return 'e'}};String.prototype.localeCompare.call(a,b,'en',{sensitivity:'base'})===0&&s==='ab'")? == "true"
+    assert evaluate("'é'.localeCompare('e\\u0301')===0 && 'é'.localeCompare('e','en',{sensitivity:'accent'})!==0")? == "true"
+}
+
+test "Intl Collator charges normalization to the instruction limit" {
+    let ctx = JS_NewContext()
+    let _init = JS_Eval(mut ctx,"let cmp=Intl.Collator().compare,word='é'.repeat(500)")?
+    JS_SetInstructionLimit(mut ctx,100)
+    let result = try JS_Eval(mut ctx,"cmp(word,word)")
+    assert result is .Err(err) && err.fatal && err.message == "Normalization work limit"
+}

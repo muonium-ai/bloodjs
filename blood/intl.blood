@@ -16,7 +16,7 @@ fn JSContext.init_intl(mut ctx: JSContext) {
     ctx.scopes[0].vars.insert("Intl",intl.clone())
     let id = ctx.object_id(intl)
     ctx.heap[id].fields.insert(ctx.well_known("toStringTag"),string("Intl"))
-    for title in ["DateTimeFormat","NumberFormat","ListFormat"] {
+    for title in ["DateTimeFormat","NumberFormat","ListFormat","Collator"] {
         let name = "Intl.$title"
         let ctor = ctx.store_object(Object { array: false, prototype: OBJECT_PROTO, native_name: name.clone() })
         let proto = ctx.store_object(Object { array: false, prototype: OBJECT_PROTO })
@@ -26,9 +26,16 @@ fn JSContext.init_intl(mut ctx: JSContext) {
         let _ctor = JS_SetProperty(mut ctx,intl,title,native)
         ctx.heap[ctor].fields.insert("prototype",.Object { id: proto })
         ctx.heap[ctor].flags.insert("prototype",Attributes { writable: false, configurable: false })
-        ctx.heap[ctor].fields.insert("supportedLocalesOf",.Native { name: "Intl.supportedLocalesOf" })
+        ctx.register_native_method("$name.supportedLocalesOf","supportedLocalesOf",1.0)
+        ctx.register_native_method("$name.resolvedOptions","resolvedOptions",0.0)
+        ctx.heap[ctor].fields.insert("supportedLocalesOf",.Native { name: "$name.supportedLocalesOf" })
         ctx.heap[proto].fields.insert("constructor",native.clone())
         ctx.heap[proto].fields.insert(ctx.well_known("toStringTag"),string(name))
+        if title == "Collator" {
+            ctx.accessor(proto,"compare",true,.Native { name: "$name.getCompare" })
+            ctx.heap[proto].fields.insert("resolvedOptions",.Native { name: "$name.resolvedOptions" })
+            continue
+        }
         for method in ["resolvedOptions","formatToParts","format"] {
             if method == "format" && title != "ListFormat" {
                 ctx.accessor(proto,method,true,.Native { name: "$name.getFormat" })
@@ -47,6 +54,8 @@ fn intl_range(message: str, at: u64) -> JsError {
 fn intl_tag(tag: str, at: u64) -> str fails { JsError } {
     let items = std.text.split(std.text.ascii_lower_str(tag),"-")
     if items.is_empty() || items[0].len() < 2 { fail intl_range("Invalid language tag",at) }
+    let extension = ""
+    let canonical: Vec<str> = []
     for i in 0..items.len() {
         let part = items[i].clone()
         if part.is_empty() || part.len() > 8 || (i+1 == items.len() && part.len() == 1) {
@@ -57,10 +66,13 @@ fn intl_tag(tag: str, at: u64) -> str fails { JsError } {
                 fail intl_range("Invalid language tag",at)
             }
         }
-        if i > 0 && part.len() == 2 { items[i] = std.text.ascii_upper_str(part) }
+        if part.len() == 1 && extension != "x" { extension = part.clone() }
+        if extension == "u" && part == "true" && items[i-1] == "kn" { continue }
+        if extension.is_empty() && i > 0 && part.len() == 2 { items[i] = std.text.ascii_upper_str(part) }
         if i == 1 && part.len() == 4 { items[i] = "${std.text.ascii_upper_str(part[0..1].clone())}${part[1..part.len()].clone()}" }
+        canonical.push(items[i].clone())
     }
-    std.text.join(items,"-")
+    std.text.join(canonical,"-")
 }
 
 fn intl_match(tag: str) -> str {
@@ -104,9 +116,10 @@ fn JSContext.intl_option(mut ctx: JSContext, obj: JSValue, name: str, allowed: s
     text
 }
 
-fn JSContext.new_intl(mut ctx: JSContext, name: str, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
+fn JSContext.intl_options(mut ctx: JSContext, name: str, args: Vec<JSValue>, depth: u64, at: u64) -> IntlOptions fails { JsError } {
     let locale = "en-US"
     for tag in ctx.intl_locales(args.get_cloned(0) ?? JSValue.Undefined,depth,at)? {
+        if name == "Intl.Collator" { locale = tag.clone(); break }
         let found = intl_match(tag)
         if !found.is_empty() { locale = found.clone(); break }
     }
@@ -114,7 +127,9 @@ fn JSContext.new_intl(mut ctx: JSContext, name: str, args: Vec<JSValue>, depth: 
     if input is .Null { fail JsError { message: "Invalid Intl options", offset: at } }
     let opts = IntlOptions { brand: name.clone(), locale: locale.clone() }
     opts.fields.insert("locale",locale)
-    if name == "Intl.DateTimeFormat" {
+    if name == "Intl.Collator" {
+        ctx.collator_options(mut opts,input,depth,at)?
+    } else if name == "Intl.DateTimeFormat" {
         ctx.calendar_options(mut opts,input,depth,at)?
     } else if name == "Intl.NumberFormat" {
         ctx.number_options(mut opts,input,depth,at)?
@@ -122,6 +137,11 @@ fn JSContext.new_intl(mut ctx: JSContext, name: str, args: Vec<JSValue>, depth: 
         opts.fields.insert("type",ctx.intl_option(input,"type","conjunction|disjunction|unit","conjunction",depth,at)?)
         opts.fields.insert("style",ctx.intl_option(input,"style","long|short|narrow","long",depth,at)?)
     }
+    opts
+}
+
+fn JSContext.new_intl(mut ctx: JSContext, name: str, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
+    let opts = ctx.intl_options(name,args,depth,at)?
     let ctor = ctx.intl_ctors.lookup(name) ?? NO_OBJECT
     let proto = ctx.object_id(ctx.heap[ctor].fields.lookup("prototype") ?? JSValue.Undefined)
     let id = ctx.store_object(Object { array: false, prototype: proto, intl: .Some(opts) })
@@ -130,10 +150,14 @@ fn JSContext.new_intl(mut ctx: JSContext, name: str, args: Vec<JSValue>, depth: 
 
 fn JSContext.intl_method(mut ctx: JSContext, name: str, receiver: JSValue, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
     let input = args.get_cloned(0) ?? JSValue.Undefined
-    if name == "Intl.supportedLocalesOf" {
+    if name.ends_with(".supportedLocalesOf") {
+        let tags = ctx.intl_locales(input,depth,at)?
+        let options = args.get_cloned(1) ?? JSValue.Undefined
+        if options is .Null { fail JsError { message: "Invalid Intl options", offset: at } }
+        let _matcher = ctx.intl_option(options,"localeMatcher","lookup|best fit","best fit",depth,at)?
         let result = ctx.allocate(true)
-        for tag in ctx.intl_locales(input,depth,at)? {
-            if !intl_match(tag).is_empty() { ctx.append_item(result,string(tag),at)? }
+        for tag in tags {
+            if name == "Intl.Collator.supportedLocalesOf" || !intl_match(tag).is_empty() { ctx.append_item(result,string(tag),at)? }
         }
         return result
     }
@@ -145,7 +169,7 @@ fn JSContext.intl_method(mut ctx: JSContext, name: str, receiver: JSValue, args:
         let out = ctx.allocate(false)
         for key in opts.fields.keys_view() {
             let text = opts.field(key)
-            let value = if key == "hour12" { boolean(text == "true") }
+            let value = if key == "hour12" || key == "ignorePunctuation" || key == "numeric" { boolean(text == "true") }
                 else if key.ends_with("Digits") || key == "roundingIncrement" { num(numeric_text(text)) }
                 else if key == "useGrouping" && text == "false" { boolean(false) }
                 else { string(text) }
@@ -153,14 +177,21 @@ fn JSContext.intl_method(mut ctx: JSContext, name: str, receiver: JSValue, args:
         }
         return out
     }
-    if name.ends_with(".getFormat") {
+    let compare = name == "Intl.Collator.getCompare"
+    if compare || name.ends_with(".getFormat") {
         if ctx.heap[id].intl_bound == NO_OBJECT {
-            let call = BoundCall { target: .Native { name: "${opts.brand}.format" }, receiver: receiver.clone(), args: [] }
+            let method = if compare { "compare" } else { "format" }
+            let call = BoundCall { target: .Native { name: "${opts.brand}.$method" }, receiver: receiver.clone(), args: [] }
             let bound = ctx.store_object(Object { array: false, prototype: ctx.function_proto, bound: .Some(call) })
-            ctx.function_info(bound,"",1.0)
+            ctx.function_info(bound,"",if compare { 2.0 } else { 1.0 })
             ctx.heap[id].intl_bound = bound
         }
         return .Bound { id: ctx.heap[id].intl_bound }
+    }
+    if opts.brand == "Intl.Collator" {
+        let a = ctx.collation_input(input,depth,at)?
+        let b = ctx.collation_input(args.get_cloned(1) ?? JSValue.Undefined,depth,at)?
+        return opts.collate(a,b,mut ctx.remaining,at)?
     }
     let parts = name.ends_with(".formatToParts")
     if opts.brand == "Intl.ListFormat" { return ctx.intl_list(opts,input,parts,depth,at)? }

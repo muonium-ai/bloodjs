@@ -1,0 +1,156 @@
+namespace bloodjs
+
+fn collation_supported(name: str, language: str) -> bool {
+    name == "default" || name == "emoji" || name == "eor" || (name == "phonebk" && language == "de")
+}
+
+// Read the Unicode locale keys used by Collator. Explicit options override
+// extensions, and only matching extensions survive in the resolved locale.
+fn JSContext.collator_options(mut ctx: JSContext, mut opts: IntlOptions, input: JSValue, depth: u64, at: u64) fails { JsError } {
+    let tags = std.text.split(opts.locale,"-")
+    let base: Vec<str> = []
+    let i = 0u64
+    while i < tags.len() && tags[i].len() > 1 {
+        base.push(tags[i].clone())
+        i += 1
+    }
+    opts.locale = std.text.join(base,"-")
+    let language = tags[0]
+    let co = ""
+    let kn = ""
+    let kf = ""
+    if i < tags.len() && tags[i] == "u" {
+        i += 1
+        while i < tags.len() && tags[i].len() > 1 {
+            let key = tags[i]
+            i += 1
+            let begin = i
+            while i < tags.len() && tags[i].len() > 2 { i += 1 }
+            let value = std.text.join(tags.slice(begin,i),"-")
+            if key == "co" && collation_supported(value,language) { co = value.clone() }
+            if key == "kn" { kn = if value.is_empty() || value == "true" { "true" } else { "false" } }
+            if key == "kf" {
+                kf = if value == "lower" || value == "upper" { value.clone() } else { "false" }
+            }
+        }
+    }
+    let _matcher = ctx.intl_option(input,"localeMatcher","lookup|best fit","best fit",depth,at)?
+    opts.fields.insert("usage",ctx.intl_option(input,"usage","sort|search","sort",depth,at)?)
+    opts.fields.insert("sensitivity",ctx.intl_option(input,"sensitivity","base|accent|case|variant","variant",depth,at)?)
+    let ignore = language == "th"
+    let collation = if co.is_empty() { "default" } else { co.clone() }
+    let numeric = kn.clone()
+    if !(input is .Undefined) {
+        let punctuation = ctx.read_member(input,"ignorePunctuation",depth,at)?
+        if !(punctuation is .Undefined) { ignore = truth(punctuation) }
+        let requested = ctx.read_member(input,"collation",depth,at)?
+        if !(requested is .Undefined) {
+            let name = ctx.implicit_string(requested,depth,at)?
+            if name.len() < 3 || name.len() > 8 { fail intl_range("Invalid collation",at) }
+            for j in 0..name.len() {
+                if !std.text.is_ascii_alnum(name.byte(j)) { fail intl_range("Invalid collation",at) }
+            }
+            if collation_supported(name,language) { collation = name.clone() }
+        }
+        let number = ctx.read_member(input,"numeric",depth,at)?
+        if !(number is .Undefined) { numeric = if truth(number) { "true" } else { "false" } }
+    }
+    let first = ctx.intl_option(input,"caseFirst","upper|lower|false",kf,depth,at)?
+    opts.fields.insert("ignorePunctuation",if ignore { "true" } else { "false" })
+    opts.fields.insert("collation",collation.clone())
+    // QuickJS exposes numeric in resolvedOptions but compares digits lexically.
+    if !numeric.is_empty() { opts.fields.insert("numeric",numeric.clone()) }
+    if !first.is_empty() { opts.fields.insert("caseFirst",first.clone()) }
+    let suffix = ""
+    if !kn.is_empty() && numeric == kn { suffix.push(if kn == "true" { "-kn" } else { "-kn-false" }) }
+    if !kf.is_empty() && first == kf { suffix.push("-kf-$kf") }
+    if collation == co { suffix.push("-co-$co") }
+    if !suffix.is_empty() { opts.fields.insert("locale","${opts.locale}-u$suffix") }
+    else { opts.fields.insert("locale",opts.locale.clone()) }
+}
+
+fn JSContext.collation_input(mut ctx: JSContext, value: JSValue, depth: u64, at: u64) -> JSValue fails { JsError } {
+    let v = ctx.primitive(value,true,depth+1,at)?
+    if v is .Symbol { .. } { fail symbol_error(at) }
+    if kind(v) == "string" { return v }
+    string(JS_ToString(v))
+}
+
+fn collation_mark(c: u32) -> bool {
+    (c >= 0x300 && c <= 0x36f) || (c >= 0x1ab0 && c <= 0x1aff) ||
+        (c >= 0x1dc0 && c <= 0x1dff) || (c >= 0x20d0 && c <= 0x20ff) ||
+        (c >= 0xfe20 && c <= 0xfe2f)
+}
+
+struct CollationKey {
+    primary: Vec<u32> = []
+    original: Vec<u32> = []
+}
+
+fn IntlOptions.collation_key(opts: IntlOptions, codes: Vec<u32>) -> CollationKey {
+    let sensitivity = opts.field("sensitivity")
+    let accent = sensitivity == "accent" || sensitivity == "variant"
+    let ignore = opts.field("ignorePunctuation") == "true"
+    let language = std.text.split(opts.locale,"-")[0].clone()
+    let german = language == "de"
+    let phone = opts.field("collation") == "phonebk" || opts.field("usage") == "search"
+    let turkic = language == "tr" || language == "az"
+    let key = CollationKey {}
+    let i = 0u64
+    while i < codes.len() {
+        let c = codes[i]
+        i += 1
+        if ignore {
+            if c < 128 && !std.text.is_ascii_alnum(c.to_u8()) { continue }
+            if c >= 128 && (uc_properties(c) & 1024) == 0 { continue }
+        }
+        if !accent && collation_mark(c) { continue }
+        if sensitivity == "case" { key.primary.push(c); continue }
+        if sensitivity == "variant" { key.original.push(c) }
+        if german && i < codes.len() && codes[i] == 0x308 && c < 128 {
+            let lower = std.text.ascii_lower(c.to_u8())
+            if lower == 97 || lower == 111 || lower == 117 {
+                key.primary.push(lower.to_u32())
+                // Dictionary order puts an umlaut immediately after its
+                // vowel. Phonebook and search order expand it with an e.
+                key.primary.push(if phone { 101 } else { 1 })
+                if sensitivity == "variant" && !ignore { key.original.push(0x308) }
+                i += 1
+                continue
+            }
+        }
+        if turkic && c == 0x131 {
+            // Dotless i sorts between h and i in the reference engine.
+            key.primary.push(104)
+            key.primary.push(0xffff)
+            continue
+        }
+        let mapping = uc_lookup(UC_FOLD,c.to_u64(),4,8)
+        if mapping == 0 { key.primary.push(c) }
+        else {
+            for j in 0..uc_mapping_length(mapping) { key.primary.push(uc_mapping_point(mapping,j)) }
+        }
+    }
+    key
+}
+
+fn compare_weights(a: Vec<u32>, b: Vec<u32>, case_order: str) -> f64 {
+    for i in 0..std.num.min(a.len(),b.len()) {
+        let x = a[i]
+        let y = b[i]
+        if x == y { continue }
+        if case_order.is_empty() { return x.to_f64()-y.to_f64() }
+        if x >= 65 && x <= 90 && y >= 97 && y <= 122 { return if case_order == "upper" { -1.0 } else { 1.0 } }
+        if y >= 65 && y <= 90 && x >= 97 && x <= 122 { return if case_order == "upper" { 1.0 } else { -1.0 } }
+        return if x < y { -1.0 } else { 1.0 }
+    }
+    if a.len() == b.len() { 0.0 } else if a.len() < b.len() { -1.0 } else { 1.0 }
+}
+
+fn IntlOptions.collate(opts: IntlOptions, a: JSValue, b: JSValue, mut fuel: u64, at: u64) -> JSValue fails { JsError } {
+    let left = opts.collation_key(decomposed_points(text_units(a),false,mut fuel,at)?)
+    let right = opts.collation_key(decomposed_points(text_units(b),false,mut fuel,at)?)
+    let primary = compare_weights(left.primary,right.primary,"")
+    if primary != 0.0 || opts.field("sensitivity") != "variant" { return num(primary) }
+    num(compare_weights(left.original,right.original,opts.fields.lookup("caseFirst") ?? "false"))
+}

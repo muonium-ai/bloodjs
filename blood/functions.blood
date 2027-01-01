@@ -33,6 +33,12 @@ fn JSContext.init_functions(mut ctx: JSContext) {
     ctx.function_info(ctx.function_proto,"",0.0)
 }
 
+fn JSContext.register_native_method(mut ctx: JSContext, name: str, label: str, length: f64) {
+    let id = ctx.store_object(Object { array: false, prototype: ctx.function_proto, native_name: name.clone() })
+    ctx.function_info(id,label,length)
+    ctx.native_methods.insert(name.clone(),id)
+}
+
 fn JSContext.function_info(mut ctx: JSContext, id: u64, name: str, length: f64) {
     ctx.heap[id].fields.insert("name",string(name))
     ctx.heap[id].fields.insert("length",num(length))

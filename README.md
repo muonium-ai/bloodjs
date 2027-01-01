@@ -350,12 +350,20 @@ budget for that isolated RegExp fixture. To compare an existing release build, r
   to Number conversion. It uses Latin digits and rounds ties away from zero.
   Compact notation, unit styles, currency names, alternative rounding modes
   and number ranges remain unsupported.
-  The [locale tables](blood/intl_data.blood) cover `en`, `en-US`, `en-GB`, `de`,
+  The [formatter locale tables](blood/intl_data.blood) cover `en`, `en-US`, `en-GB`, `de`,
   `fr`, `es`, `ja`, `zh`, `zh-Hant`, `ar`, `ru`, `pt`, `pt-BR`, `it`, `ko` and `nl`.
   Locale matching tries the language and script or region, then the language
   alone, with `en-US` as the default. Locale validation is partial.
   Run `python3 blood/generate_intl.py` with the local QuickJS executable
   to refresh the tables. The BloodJS runtime uses the checked-in data.
+- [Intl.Collator](blood/intl_collator.blood) and `String.prototype.localeCompare`
+  follow the bundled QuickJS experimental Intl behavior. BloodJS enables
+  this by default. The bound `compare` function supports canonical
+  decomposition, Unicode case folding, sensitivity, case ordering and
+  punctuation filtering. Locale-specific rules include German phonebook
+  and search comparisons and Turkish and Azerbaijani dotless i. Locale
+  tailoring is partial. The `numeric` option appears in `resolvedOptions()`
+  when requested, but digit strings still sort lexically.
 - [Numeric parsing](blood/numbers.blood) supports binary, octal and
   hexadecimal literals, `parseInt`, `parseFloat`, and the Number predicates
   for finite values, NaN, integers and safe integers. Non-strict scripts

@@ -99,7 +99,7 @@ def cases():
             "test_using", "test_await_using",
         ):
             yield upstream_case(Path(tmp), "language", name)
-        for name in ("test_dateTimeFormat", "test_numberFormat", "test_listFormat"):
+        for name in ("test_dateTimeFormat", "test_numberFormat", "test_listFormat", "test_collator"):
             yield upstream_case(Path(tmp), "intl", name)
     for name in ("bigint", "builtin", "closure", "language", "loop"):
         yield ROOT / f"tests/test_{name}.js"
@@ -138,8 +138,8 @@ def main():
                 expected = run(QJS, "-m", path)
                 actual = run(BLOODJS, "-m", path)
             elif path.name in {
-                "test_dateTimeFormat.js", "test_numberFormat.js", "test_listFormat.js",
-                "intl.js", "intl_number.js",
+                "test_dateTimeFormat.js", "test_numberFormat.js", "test_listFormat.js", "test_collator.js",
+                "intl.js", "intl_number.js", "intl_collator.js",
             }:
                 expected = run(QJS, "--experimental", path)
                 actual = run(BLOODJS, path)

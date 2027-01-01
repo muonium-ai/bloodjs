@@ -10,9 +10,7 @@ fn JSContext.init_timers(mut ctx: JSContext) {
     let os = ctx.allocate(false)
     for method in ["setTimeout","clearTimeout","sleepAsync"] {
         let name = "os.$method"
-        let id = ctx.store_object(Object { array: false, prototype: ctx.function_proto, native_name: name.clone() })
-        ctx.function_info(id,method,if method == "setTimeout" { 2.0 } else { 1.0 })
-        ctx.timer_methods.insert(name.clone(),id)
+        ctx.register_native_method(name,method,if method == "setTimeout" { 2.0 } else { 1.0 })
         let _method = JS_SetProperty(mut ctx,os,method,.Native { name })
     }
     let _os = JS_SetProperty(mut ctx,.Object { id: ctx.global_id },"os",os)

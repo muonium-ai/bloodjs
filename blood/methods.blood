@@ -34,12 +34,13 @@ fn JSContext.init_string_proto(mut ctx: JSContext) {
     ctx.string_proto = proto
     ctx.heap[ctx.string_ctor].fields.insert("prototype",.Object { id: proto })
     ctx.heap[proto].fields.insert("constructor",.Native { name: "String" })
+    ctx.register_native_method("String.localeCompare","localeCompare",1.0)
     ctx.heap[proto].fields.insert("length",num(0.0))
     for name in [
         "match","search","replace","replaceAll","repeat","charAt","charCodeAt","codePointAt",
         "at","slice","substring","split","indexOf","lastIndexOf","startsWith","endsWith",
         "includes","concat","toUpperCase","toLowerCase","trim","trimStart","trimEnd","normalize",
-        "padStart","padEnd","toString","valueOf","isWellFormed","toWellFormed"
+        "padStart","padEnd","toString","valueOf","localeCompare","isWellFormed","toWellFormed"
     ] {
         ctx.heap[proto].fields.insert(name.clone(),.Native { name: "String.$name" })
     }
@@ -60,6 +61,12 @@ fn JSContext.string_call(mut ctx: JSContext, receiver: JSValue, name: str, args:
 }
 
 fn JSContext.string_operation(mut ctx: JSContext, value: JSValue, name: str, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
+    if name == "localeCompare" {
+        let other = ctx.collation_input(args.get_cloned(0) ?? JSValue.Undefined,depth,at)?
+        let settings = args.slice(std.num.min(1u64,args.len()),std.num.min(3u64,args.len()))
+        let opts = ctx.intl_options("Intl.Collator",settings,depth,at)?
+        return opts.collate(value,other,mut ctx.remaining,at)?
+    }
     if name == "charAt" || name == "charCodeAt" || name == "codePointAt" || name == "at" {
         let arg = args.get_cloned(0) ?? JSValue.Undefined
         let pos = integer(ctx.numeric_argument(arg,depth,at)?)

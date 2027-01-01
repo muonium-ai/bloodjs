@@ -86,7 +86,7 @@ struct Object {
 const DEFAULT_INSTRUCTION_LIMIT: u64 = 1000000
 
 pub struct JSContext {
-    timer_methods: Map<str,u64> = Map.new<str,u64>()
+    native_methods: Map<str,u64> = Map.new<str,u64>()
     timers: Vec<HostTimer> = []
     next_timer: u64 = 1
     timer_ms: Option<u64> = .None

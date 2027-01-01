@@ -94,9 +94,7 @@ fn uc_order(mut codes: Vec<u32>) {
     }
 }
 
-fn normalize_units(data: Vec<u32>, form: str, mut fuel: u64, at: u64) -> JSValue fails { JsError } {
-    let compat = form == "NFKC" || form == "NFKD"
-    let compose = form == "NFC" || form == "NFKC"
+fn decomposed_points(data: Vec<u32>, compat: bool, mut fuel: u64, at: u64) -> Vec<u32> fails { JsError } {
     let codes: Vec<u32> = []
     let i = 0u64
     while i < data.len() {
@@ -109,6 +107,13 @@ fn normalize_units(data: Vec<u32>, form: str, mut fuel: u64, at: u64) -> JSValue
         i += if code >= 65536 { 2 } else { 1 }
     }
     uc_order(mut codes)
+    codes
+}
+
+fn normalize_units(data: Vec<u32>, form: str, mut fuel: u64, at: u64) -> JSValue fails { JsError } {
+    let compat = form == "NFKC" || form == "NFKD"
+    let compose = form == "NFC" || form == "NFKC"
+    let codes = decomposed_points(data,compat,mut fuel,at)?
     let length = 0u64
     let starter = std.u64.MAX
     let prev = 0u64
