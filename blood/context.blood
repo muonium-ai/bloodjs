@@ -16,6 +16,9 @@ struct Scope {
 struct Initializer { name: str, function_id: u64 }
 
 struct Object {
+    table: u64 = NO_OBJECT
+    iter_source: u64 = NO_OBJECT
+    iter_kind: str = ""
     async_generator: bool = false
     requests: Vec<GeneratorRequest> = []
     request_head: u64 = 0
@@ -47,6 +50,9 @@ struct Object {
 }
 
 pub struct JSContext {
+    tables: Vec<Collection> = []
+    collection_ctors: Map<str,u64> = Map.new<str,u64>()
+    iterator_proto: u64 = 0
     module_directory: str = ""
     generator_proto: u64 = 0
     function_ctor: u64 = 0
@@ -91,6 +97,7 @@ pub fn JS_NewContext() -> JSContext {
     ctx.init_errors()
     ctx.init_regex()
     ctx.init_promises()
+    ctx.init_collections()
     ctx.init_functions()
     ctx.generator_proto = ctx.store_object(Object { array: false, prototype: OBJECT_PROTO })
     for name in ["next","throw","return"] {
@@ -133,6 +140,9 @@ pub fn JS_GetProperty(ctx: JSContext, obj: JSValue, key: str) -> JSValue {
         }
         if ctx.heap[owner].bindings.lookup(key) is .Some(b) {
             return ctx.scopes[b.scope].vars.lookup(b.name) ?? JSValue.Undefined
+        }
+        if key == "size" && ctx.heap[id].table != NO_OBJECT && ctx.heap[owner].getters.contains(key) {
+            return num(ctx.tables[ctx.heap[id].table].positions.len().to_f64())
         }
         if ctx.heap[owner].array && key == "length" { return num(ctx.heap[owner].length.to_f64()) }
         if ctx.heap[owner].fields.lookup(key) is .Some(v) {

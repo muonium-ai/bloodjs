@@ -45,6 +45,7 @@ struct Marks {
     functions: Vec<bool>
     scopes: Vec<bool>
     pending: Vec<Edge> = []
+    weak_tables: Vec<u64> = []
 }
 
 fn Marks.visit(mut m: Marks, edge: Edge) {
@@ -87,6 +88,16 @@ fn Marks.trace(mut m: Marks, ctx: JSContext) {
             .Object { id } => {
                 m.visit(.Object { id: ctx.heap[id].prototype })
                 m.visit(.Object { id: ctx.heap[id].resolver_target })
+                m.visit(.Object { id: ctx.heap[id].iter_source })
+                let t = ctx.heap[id].table
+                if t != NO_OBJECT {
+                    if ctx.tables[t].weak { m.weak_tables.push(t) }
+                    else {
+                        for entry in ctx.tables[t].entries {
+                            if entry.live { m.value(entry.key); m.value(entry.value) }
+                        }
+                    }
+                }
                 if ctx.heap[id].suspended is .Some(state) { m.continuation(state) }
                 for i in ctx.heap[id].request_head..ctx.heap[id].requests.len() {
                     m.visit(.Object { id: ctx.heap[id].requests[i].target })
@@ -182,6 +193,10 @@ pub fn JS_RunGC(mut ctx: JSContext, roots: Vec<JSValue>) -> GCStats {
     marks.visit(.Object { id: ctx.number_ctor })
     marks.visit(.Object { id: ctx.string_ctor })
     marks.visit(.Object { id: ctx.generator_proto })
+    marks.visit(.Object { id: ctx.iterator_proto })
+    for name in ctx.collection_ctors.keys_view() {
+        if ctx.collection_ctors.lookup(name) is .Some(id) { marks.visit(.Object { id }) }
+    }
     marks.visit(.Object { id: ctx.function_ctor })
     marks.visit(.Object { id: ctx.function_proto })
     marks.visit(.Object { id: ctx.promise_ctor })
@@ -214,6 +229,8 @@ pub fn JS_RunGC(mut ctx: JSContext, roots: Vec<JSValue>) -> GCStats {
     }
     for v in roots { marks.value(v) }
     marks.trace(ctx)
+    marks.trace_weak(ctx)
+    ctx.sweep_tables(marks)
     ctx.compact_code(marks)
     trim_arena(mut ctx.heap,marks.objects)
     trim_arena(mut ctx.scopes,marks.scopes)
@@ -258,4 +275,55 @@ fn Marks.reaction(mut m: Marks, reaction: Reaction) {
         .Resume { state } | .ModuleResume { state, .. } => m.continuation(state)
         .ImportReady | .WrapStep { .. } | .GeneratorResume { .. } | .Race => {}
     }
+}
+
+fn Marks.key_alive(m: Marks, key: JSValue) -> bool {
+    match key {
+        .Object { id } | .Bound { id } | .ArrayMethod { id, .. } => m.objects[id]
+        .Function { id } => m.functions[id]
+        .Resolver { gate, .. } => m.objects[gate]
+        // Native and primitive method handles have no collectible identity.
+        _ => true
+    }
+}
+
+// An ephemeron marks its value only after another path reaches its key.
+// Newly reached values can themselves expose more keys or weak tables.
+fn Marks.trace_weak(mut m: Marks, ctx: JSContext) {
+    while true {
+        for i in 0..m.weak_tables.len() {
+            let t = m.weak_tables[i]
+            if !ctx.tables[t].keyed { continue }
+            for entry in ctx.tables[t].entries {
+                if entry.live && m.key_alive(entry.key) { m.value(entry.value) }
+            }
+        }
+        if m.pending.is_empty() { break }
+        m.trace(ctx)
+    }
+}
+
+// Reclaim dead tables and remove weak keys before their handles are reused.
+// Strong tables retain entry offsets for suspended and explicit iterators.
+fn JSContext.sweep_tables(mut ctx: JSContext, marks: Marks) {
+    if ctx.tables.is_empty() { return }
+    let kept: Vec<Collection> = []
+    for id in 0..ctx.heap.len() {
+        let t = ctx.heap[id].table
+        if !marks.objects[id] || t == NO_OBJECT { continue }
+        ctx.heap[id].table = kept.len()
+        let table = std.mem.replace(mut ctx.tables[t],Collection { name: "", keyed: false, weak: false })
+        if table.weak {
+            let entries: Vec<CollectionEntry> = []
+            table.positions.clear()
+            for entry in table.entries {
+                if !entry.live || !marks.key_alive(entry.key) { continue }
+                table.positions.insert(collection_key(entry.key),entries.len())
+                entries.push(entry.clone())
+            }
+            table.entries = entries
+        }
+        kept.push(table)
+    }
+    ctx.tables = kept
 }

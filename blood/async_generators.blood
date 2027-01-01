@@ -61,8 +61,7 @@ fn JSContext.pump_generator(mut ctx: JSContext, id: u64, resume: str, value: JSV
 
 fn JSContext.open_async(mut ctx: JSContext, scope: u64, source: JSValue, at: u64) fails { JsError } {
     let id = ctx.object_id(source)
-    if kind(source) != "string" && (id >= ctx.heap.len() ||
-        !(ctx.heap[id].array || ctx.heap[id].generator || ctx.heap[id].async_generator)) {
+    if !ctx.sync_iterable(source) && (id >= ctx.heap.len() || !ctx.heap[id].async_generator) {
         fail JsError { message: "Value is not async iterable", offset: at }
     }
     ctx.scopes[scope].async_cursor = .Some(Cursor { source: source.clone(), scope, values: true })

@@ -1,0 +1,71 @@
+namespace bloodjs
+
+test "Map preserves key identity, SameValueZero and insertion order" {
+    assert evaluate("const k={},m=new Map([[k,1],[NaN,2],[-0,3],[0,4],['0',5]]);[m.size,m.get(k),m.has({}),m.get(NaN),m.get(-0),m.get('0')].join()")? == "4,1,false,2,4,5"
+    assert evaluate("const m=new Map();m.set('x',1).set('y',2).set('x',3);let a=[...m.values()];m.delete('x');m.set('x',4);[a.join(),[...m.keys()].join()].join('|')")? == "3,2|y,x"
+    assert evaluate("let m=new Map();m.set(m,m);m.has(m)&&m.get(m)===m&&m instanceof Map&&Object.keys(m).length===0")? == "true"
+    assert evaluate("let s=new Set([-0,0,NaN,NaN]);[s.size,1/s.values().next().value].join()")? == "2,Infinity"
+}
+
+test "collection iterators track additions, skip deletions and stay exhausted" {
+    assert evaluate("let s=new Set([1,2]),i=s.values(),a=[i.next().value];s.clear();s.add(3);a.push(i.next().value,i.next().done);s.add(4);a.push(i.next().done);a.join()")? == "1,3,true,true"
+    assert evaluate("let s=new Set([1,2]),a=[];s.forEach(x=>{a.push(x);if(x===1){s.clear();s.add(4)}});a.join()")? == "1,4"
+    assert evaluate("let s=new Set('a😀a');[...s.entries()].map(p=>p.join(':')).join()")? == "a:a,😀:😀"
+    assert evaluate("let m=new Map([[1,2],[3,4]]);const [[k,v],...r]=m;[k,v,r[0].join()].join()")? == "1,2,3,4"
+    assert evaluate("let m=new Map([[1,2],[3,4]]),out=[];m.forEach(function(v,k,t){out.push(this.n+v);if(k===1){t.delete(3);t.set(5,6)}},{n:1});out.join()")? == "3,7"
+    assert run_jobs("async function f(){for await(let n of new Set([1,2,2]))print(n)}f()")? == "1\n2\n"
+}
+
+test "collection constructors and prototype methods enforce receiver types" {
+    assert evaluate("class M extends Map{}let m=new M([[1,2]]);m instanceof Map&&m instanceof M&&m.size===1&&Map.prototype.get.call(m,1)===2")? == "true"
+    assert evaluate("class S extends Set{add(v){return super.add(v+1)}}let s=new S([1]);s.has(2)")? == "true"
+    assert evaluate("let closed=0;function* g(){try{yield 1}finally{closed++}}try{new Map(g())}catch(e){if(e instanceof TypeError)closed++}closed")? == "2"
+    for src in ["Map()", "new Map([1])", "Set.prototype.add.call(new Map(),1)", "new Set(4)", "new WeakSet([1])", "new WeakMap().set(null,1)", "[...new WeakMap()]"] {
+        assert (try evaluate(src)).is_err()
+    }
+}
+
+test "weak keys do not keep cycles alive or alias reused object handles" {
+    let ctx = JS_NewContext()
+    let _init = JS_Eval(mut ctx,"let m=new WeakMap(),s=new WeakSet()")?
+    let base = JS_RunGC(mut ctx,[])
+    for _i in 0..5 {
+        let _item = JS_Eval(mut ctx,"{let k={};m.set(k,{back:k});s.add(k)}")?
+        let live = JS_RunGC(mut ctx,[])
+        assert live.objects == base.objects
+        assert JS_ToString(JS_Eval(mut ctx,"!m.has({})&&!s.has({})")?) == "true"
+    }
+}
+
+test "weak values remain reachable through live chains until the first key dies" {
+    let ctx = JS_NewContext()
+    let _v = JS_Eval(mut ctx,"let wm=new WeakMap(),root={};{let second={};wm.set(second,{n:42});wm.set(root,second)}")?
+    let before = JS_RunGC(mut ctx,[])
+    assert JS_ToString(JS_Eval(mut ctx,"wm.get(wm.get(root)).n")?) == "42"
+    let _drop = JS_Eval(mut ctx,"root=null")?
+    let after = JS_RunGC(mut ctx,[])
+    assert after.objects+3 == before.objects
+}
+
+test "iterators retain strong collection entries across table and code relocation" {
+    let ctx = JS_NewContext()
+    let _v = JS_Eval(mut ctx,"new Set([0]);let iter=new Map([[{x:2},n=>n+3]]).entries()")?
+    let _gc = JS_RunGC(mut ctx,[])
+    assert ctx.tables.len() == 1
+    assert JS_ToString(JS_Eval(mut ctx,"let [o,f]=iter.next().value;f(o.x)")?) == "5"
+    let _end = JS_Eval(mut ctx,"iter.next()")?
+    let _again = JS_RunGC(mut ctx,[])
+    assert ctx.tables.is_empty()
+}
+
+test "Object.assign reads own enumerable properties and invokes setters in order" {
+    assert evaluate("let log='',o={set x(v){log+=v}};let r=Object.assign(o,null,{get x(){log+='g';return 1}},undefined,{x:2});[log,r===o].join()")? == "g12,true"
+    assert evaluate("let x=Object.create({a:1});x.b=2;JSON.stringify(Object.assign({},x))")? == "{\"b\":2}"
+    assert evaluate("let o=Object.assign({},'abc');o[0]+o[2]")? == "ac"
+}
+
+test "Object.fromEntries converts keys, replaces duplicates and closes invalid input" {
+    assert evaluate("let o=Object.fromEntries([['__proto__',2],[1,3],['1',4]]);[Object.hasOwn(o,'__proto__'),o.__proto__,o[1]].join()")? == "true,2,4"
+    assert evaluate("let n=0;function* g(){try{yield 1}finally{n++}}try{Object.fromEntries(g())}catch(e){if(e instanceof TypeError)n++}n")? == "2"
+    assert evaluate("[Object.is(NaN,NaN),Object.is(-0,0),Object.is('1',1),Object.is()].join()")? == "true,false,false,true"
+}

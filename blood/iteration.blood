@@ -169,6 +169,12 @@ fn Cursor.advance(mut c: Cursor, mut ctx: JSContext, depth: u64, at: u64) -> boo
         c.current = string(s[start..c.index].clone())
         return true
     }
+    if id < ctx.heap.len() && (ctx.heap[id].table != NO_OBJECT || !ctx.heap[id].iter_kind.is_empty()) {
+        let (step,index) = ctx.collection_step(id,c.index,at)?
+        c.current = step.value.clone()
+        c.index = index
+        return !step.done
+    }
     if id < ctx.heap.len() && ctx.heap[id].generator {
         let step = ctx.generator_step(id,"next",.Undefined,depth,at)?
         c.current = step.value.clone()

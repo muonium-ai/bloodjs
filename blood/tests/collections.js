@@ -1,0 +1,28 @@
+const key = {};
+const m = new Map([[key, "object"], [NaN, 2], [-0, 3], [NaN, 4]]);
+print(m.size, m.get(key), m.get(NaN), m.has(0), m.has({}));
+const s = new Set("abac");
+const iter = s.values();
+print(iter.next().value);
+s.delete("b");
+s.add("b");
+print(Array.from(iter).join(), [...s].join());
+for (const [k, v] of new Map([["x", 3], ["y", 4]])) print(k, v);
+const log = [];
+m.forEach((value, k, owner) => {
+    log.push(value);
+    if (k === key) owner.delete(NaN);
+});
+print(log.join());
+const weak = new WeakMap([[key, 9]]);
+const seen = new WeakSet([key]);
+print(weak.has(key), weak.get(key), seen.delete(key), seen.has(key));
+const pairs = new Map([["first", 1], ["second", 2]]);
+const obj = Object.fromEntries(pairs);
+print(JSON.stringify(Object.assign(obj, {second: 3})));
+print(Object.is(-0, 0), Object.is(NaN, NaN), Object.is(obj, obj));
+let total = 0;
+const large = new Map();
+for (let i = 0; i < 1000; i++) large.set(i, i);
+large.forEach((v, k) => { total += v; large.delete(k); });
+print(total, large.size);

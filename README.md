@@ -160,7 +160,7 @@ its usual settings. To compare an existing release build, run
 - [Binding patterns](blood/bindings.blood) support nested array and object
   destructuring, aliases, skipped array elements, defaults and rest names
   in declarations, function parameters and loop declarations. Array patterns
-  consume arrays, strings and synchronous generators. Default expressions
+  consume arrays, strings, synchronous generators and iterable collections. Default expressions
   run from left to right when the input is `undefined`.
 - [VM](blood/vm.blood) executes stack bytecode with lexical scopes,
   recursion, closures, short-circuit operators, `switch` with fallthrough,
@@ -253,7 +253,7 @@ its usual settings. To compare an existing release build, run
   Named function expressions have a private binding for recursion. A final
   rest parameter collects extra arguments in a fresh array. Array literals,
   calls, constructors and `super()` can spread arrays, strings and synchronous
-  generators. Calls with spread and `apply` accept up to 65,535 arguments.
+  generators as well as iterable collections. Calls with spread and `apply` accept up to 65,535 arguments.
   Bound constructors forward `new` and `instanceof` to the original target.
   `Function(...)` and `new Function(...)` compile parameter lists
   and a body in global scope using the existing script compiler.
@@ -267,13 +267,21 @@ its usual settings. To compare an existing release build, run
 - Classes support `extends`, implicit argument forwarding, `super(...)`,
   inherited static members, and reading, calling, assigning and updating
   base properties through `super`. Bases include user constructors, `Object`,
-  `Array` and the supported error constructors.
+  `Array`, collection constructors and the supported error constructors.
 - Public instance fields initialize per object before a base constructor
   body or after a derived constructor calls `super()`. Static fields and
   static initialization blocks run once in declaration order. Field names
   currently support identifiers only.
+- [Collections](blood/collections.blood) include `Map` and `Set` with
+  insertion order, SameValueZero keys, live iterators and `forEach`.
+  Loops, destructuring, spread and `Array.from` consume them directly.
+  `WeakMap` and `WeakSet` accept object and function keys. During
+  `JS_RunGC`, a weak map keeps a value alive only when its key is reachable.
+  Symbols, custom iterator protocols and Set algebra methods are unsupported.
 - Available helpers include `Object.create`, `Object.getPrototypeOf`,
-  `Object.hasOwn`, `hasOwnProperty` and `Array.isArray`.
+  `Object.hasOwn`, `Object.is`, `Object.fromEntries`, `hasOwnProperty` and
+  `Array.isArray`. `Object.assign` copies enumerable own properties to an
+  object target and invokes source getters and destination setters.
 - [Values](blood/value.blood), [contexts](blood/context.blood) and
   [methods](blood/methods.blood) implement primitive conversions, objects,
   arrays and selected string, array, Math and console operations.

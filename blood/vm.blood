@@ -388,6 +388,7 @@ fn JSContext.construct(mut ctx: JSContext, ctor: JSValue, args: Vec<JSValue>, de
         ctx.run_executor(target,args[0],.Undefined,depth,at)?
         return .Object { id: target }
     }
+    if ctor is .Native { name } && ctx.collection_ctors.contains(name) { return ctx.new_collection(name,.Undefined,args,depth,at)? }
     if ctor is .Native { name: "RegExp" } { return ctx.new_regex(args,true,at)? }
     if ctor is .Native { name } && (name == "Function" || name == "Object" || name == "Array" || ctx.error_ctors.contains(name)) {
         return ctx.call_value(ctor,.Undefined,args,depth,at)?
@@ -481,6 +482,9 @@ fn JSContext.super_member(mut ctx: JSContext, ins: Instruction, mut stack: Vec<J
 }
 
 fn JSContext.invoke_native(mut ctx: JSContext, name: str, callee: JSValue, receiver: JSValue, args: Vec<JSValue>, depth: u64, at: u64, constructing: bool) -> JSValue fails { JsError } {
+    if name.starts_with("Map.") || name.starts_with("Set.") || name.starts_with("WeakMap.") || name.starts_with("WeakSet.") {
+        return ctx.collection_method(name,receiver,args,depth,at)?
+    }
     if ctx.error_ctors.contains(name) {
         if args.is_empty() || args[0] is .Undefined {
             let proto = ctx.object_id(JS_GetProperty(ctx,callee,"prototype"))
@@ -490,6 +494,16 @@ fn JSContext.invoke_native(mut ctx: JSContext, name: str, callee: JSValue, recei
         return ctx.make_error(name,message)
     }
     match name {
+    "Map" | "Set" | "WeakMap" | "WeakSet" => {
+        if !constructing { fail JsError { message: "$name requires new", offset: at } }
+        ctx.new_collection(name,receiver,args,depth,at)?
+    }
+    "collectionNext" => {
+        let id = ctx.object_id(receiver)
+        if id >= ctx.heap.len() || ctx.heap[id].iter_kind.is_empty() { fail JsError { message: "Expected collection iterator", offset: at } }
+        let (step,_index) = ctx.collection_step(id,0,at)?
+        ctx.step_object(step)
+    }
     "Function" => ctx.dynamic_function(args,depth,at)?
     "FunctionPrototype" => .Undefined
     "call" | "apply" | "bind" => ctx.function_method(name,receiver,args,depth,at)?
@@ -511,6 +525,7 @@ fn JSContext.invoke_native(mut ctx: JSContext, name: str, callee: JSValue, recei
     "regexExec" | "regexTest" | "regexString" => ctx.regex_call(receiver,name,args,at)?
     "parse" => ctx.parse_json(args,depth,at)?
     "stringify" => ctx.stringify_json(args,depth,at)?
+    "assign" | "fromEntries" | "is" => ctx.object_static(name,args,depth,at)?
     "keys" | "entries" | "values" => ctx.collect_properties(name,args,depth,at)?
     "objectToString" => ctx.object_tag(receiver)
     "objectValueOf" => receiver.clone()

@@ -22,7 +22,7 @@ fn JSContext.init_objects(mut ctx: JSContext) {
         ctx.heap[root].fields.insert("constructor",ctor.clone())
         ctx.scopes[0].vars.insert(name.clone(),ctor)
     }
-    for key in ["create","getPrototypeOf","hasOwn","keys","values","entries"] {
+    for key in ["create","getPrototypeOf","hasOwn","keys","values","entries","fromEntries","assign","is"] {
         ctx.heap[ctx.object_ctor].fields.insert(key.clone(),.Native { name: key.clone() })
     }
     for name in [
@@ -54,7 +54,7 @@ fn JSContext.object_id(ctx: JSContext, value: JSValue) -> u64 {
         .Native { name: "RegExp" } => ctx.regex_ctor
         .Native { name: "Object" } => ctx.object_ctor
         .Native { name: "Array" } => ctx.array_ctor
-        .Native { name } => ctx.error_ctors.lookup(name) ?? NO_OBJECT
+        .Native { name } => ctx.collection_ctors.lookup(name) ?? ctx.error_ctors.lookup(name) ?? NO_OBJECT
         _ => NO_OBJECT
     }
 }
@@ -297,4 +297,40 @@ fn JSContext.initialize_fields(mut ctx: JSContext, class_id: u64, receiver: JSVa
         }
     }
     if shared { ctx.heap[class_id].static_fields.clear() }
+}
+
+// Object rest creates data properties, whereas Object.assign runs setters.
+fn JSContext.copy_properties(mut ctx: JSContext, target: JSValue, source: JSValue, keys: Vec<str>, assign: bool, depth: u64, at: u64) fails { JsError } {
+    let excluded = Set.new<str>()
+    for key in keys { let _ok = excluded.insert(key.clone()) }
+    let id = ctx.object_id(source)
+    for key in ctx.enumerable_keys(source,false) {
+        if excluded.contains(key) || (id < ctx.heap.len() && !ctx.owns(id,key)) { continue }
+        ctx.job_step(at)?
+        let value = ctx.read_member(source,key,depth+1,at)?
+        if assign { ctx.write_member(target,key,value,depth+1,at)? }
+        else { let _ok = JS_SetProperty(mut ctx,target,key,value) }
+    }
+}
+
+fn JSContext.object_static(mut ctx: JSContext, name: str, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
+    let first = args.get_cloned(0) ?? JSValue.Undefined
+    if name == "is" {
+        let second = args.get_cloned(1) ?? JSValue.Undefined
+        if first is .Number { n: a } && second is .Number { n: b } {
+            return boolean((a != a && b != b) || std.f64.to_bits(a) == std.f64.to_bits(b))
+        }
+        return boolean(equal(first,second,false))
+    }
+    if name == "fromEntries" {
+        let result = ctx.allocate(false)
+        ctx.consume_entries(result,first,.Undefined,true,depth,at)?
+        return result
+    }
+    if ctx.object_id(first) >= ctx.heap.len() { fail JsError { message: "Expected object target", offset: at } }
+    for i in 1..args.len() {
+        if args[i] is .Null || args[i] is .Undefined { continue }
+        ctx.copy_properties(first,args[i],[],true,depth,at)?
+    }
+    first
 }

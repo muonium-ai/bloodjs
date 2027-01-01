@@ -54,6 +54,7 @@ fn reference_value(v: JSValue) -> bool { v is .Object { .. } || kind(v) == "func
 
 fn JSContext.object_tag(ctx: JSContext, v: JSValue) -> JSValue {
     if v is .Object { id } {
+        if ctx.heap[id].table != NO_OBJECT { return string("[object ${ctx.tables[ctx.heap[id].table].name}]") }
         if ctx.heap[id].array { return string("[object Array]") }
         if ctx.heap[id].promise { return string("[object Promise]") }
         if ctx.heap[id].regex.is_some() { return string("[object RegExp]") }

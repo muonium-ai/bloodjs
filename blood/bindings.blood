@@ -125,16 +125,8 @@ fn Parser.pattern_declaration(mut p: Parser, kind: str) -> Vec<str> fails { JsEr
 }
 
 fn JSContext.object_rest(mut ctx: JSContext, source: JSValue, keys: Vec<str>, depth: u64, at: u64) -> JSValue fails { JsError } {
-    let excluded = Set.new<str>()
-    for key in keys { let _ok = excluded.insert(key.clone()) }
     let result = ctx.allocate(false)
-    let id = ctx.object_id(source)
-    for key in ctx.enumerable_keys(source,false) {
-        if excluded.contains(key) || (id < ctx.heap.len() && !ctx.owns(id,key)) { continue }
-        ctx.job_step(at)?
-        let value = ctx.read_member(source,key,depth,at)?
-        let _ok = JS_SetProperty(mut ctx,result,key,value)
-    }
+    ctx.copy_properties(result,source,keys,false,depth,at)?
     result
 }
 
@@ -236,8 +228,7 @@ fn JSContext.binding_op(mut ctx: JSContext, ins: Instruction, mut stack: Vec<JSV
         }
         .OpenPattern => {
             let source = pop_value(mut stack)?
-            let id = ctx.object_id(source)
-            if kind(source) != "string" && !(id < ctx.heap.len() && (ctx.heap[id].array || ctx.heap[id].generator)) {
+            if !ctx.sync_iterable(source) {
                 fail JsError { message: "Value is not iterable", offset: at }
             }
             cursors.push(Cursor { source, scope, values: true })
