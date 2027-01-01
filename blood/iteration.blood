@@ -5,6 +5,13 @@ namespace bloodjs
 fn Parser.iteration_head(p: Parser) -> Option<u64> {
     let i = p.pos
     if p.peek() == "let" || p.peek() == "const" || p.peek() == "var" { i += 1 }
+    if i != p.pos && !p.tokens[i].literal && (p.tokens[i].text == "[" || p.tokens[i].text == "{") {
+        let next = p.group_end(i)+1
+        if next < p.tokens.len() && !p.tokens[next].literal && (p.tokens[next].text == "of" || p.tokens[next].text == "in") {
+            return .Some(next)
+        }
+        return .None
+    }
     if !ident(byte_at(p.tokens[i].text,0)) || p.tokens[i].literal { return .None }
     i += 1
     let brackets = 0u64
@@ -28,6 +35,7 @@ fn Parser.iteration(mut p: Parser, separator: u64, label: str, asynchronous: boo
     let values = p.tokens[separator].text == "of"
     // Even an empty enumeration introduces a var binding. Redeclaring
     // an existing binding must leave its current value intact.
+    let reserve = p.code.len()
     if p.peek() == "var" { p.emit(.DeclareVar { name: p.tokens[lhs+1].text.clone() }) }
     p.pos = separator+1
     p.expr(1)?
@@ -55,9 +63,18 @@ fn Parser.iteration(mut p: Parser, separator: u64, label: str, asynchronous: boo
     let t = p.peek()
     if t == "let" || t == "const" || t == "var" {
         p.pos += 1
-        let name = p.name_token()?
-        p.emit(current.clone())
-        p.emit(.Define { name, fixed: t == "const", lexical: t != "var" })
+        if p.peek() == "[" || p.peek() == "{" {
+            let slot = if t == "var" { reserve } else { p.code.len() }
+            if t != "var" { p.emit(.Jump) }
+            p.emit(current.clone())
+            let names: Vec<str> = []
+            p.binding_pattern(t,mut names)?
+            p.code[slot].op = .ReservePattern { names, lexical: t != "var" }
+        } else {
+            let name = p.name_token()?
+            p.emit(current.clone())
+            p.emit(.Define { name, fixed: t == "const", lexical: t != "var" })
+        }
     } else if separator == lhs+1 {
         let name = p.name_token()?
         p.emit(current.clone())
@@ -158,7 +175,9 @@ fn Cursor.advance(mut c: Cursor, mut ctx: JSContext, depth: u64, at: u64) -> boo
         return !step.done
     }
     if id >= ctx.heap.len() || !ctx.heap[id].array { fail JsError { message: "Value is not iterable", offset: at } }
-    if c.index >= ctx.heap[id].length { return false }
+    // An exhausted array iterator stays done even if a later default
+    // initializer appends to its source.
+    if c.index >= ctx.heap[id].length { c.index = std.u64.MAX; return false }
     c.current = ctx.read_member(c.source,"${c.index}",depth,at)?
     c.index += 1
     true

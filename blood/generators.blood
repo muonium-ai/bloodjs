@@ -2,6 +2,13 @@ namespace bloodjs
 
 struct Step { value: JSValue, done: bool, awaiting: bool = false }
 
+// Parameter initialization executes at call time. Only the body is lazy.
+// A relative offset stays valid when GC relocates suspended bytecode.
+fn JSContext.generator_body(ctx: JSContext, entry: u64) -> u64 {
+    if ctx.code[entry].op is .Function { params, .. } { return entry+params.body_offset }
+    entry+1
+}
+
 fn JSContext.generator_step(mut ctx: JSContext, id: u64, method: str, input: JSValue, depth: u64, at: u64) -> Step fails { JsError } {
     if id >= ctx.heap.len() || (!ctx.heap[id].generator && !ctx.heap[id].async_generator) { fail JsError { message: "Expected generator", offset: at } }
     if ctx.heap[id].running { fail JsError { message: "Generator is already running", offset: at } }
@@ -23,7 +30,7 @@ fn JSContext.generator_step(mut ctx: JSContext, id: u64, method: str, input: JSV
                 ctx.heap[id].running = false
                 if ctx.heap[id].suspended.is_none() { let _parent = ctx.leave(frame) }
             }
-            let flow = ctx.run_region(entry+1,ctx.code[entry].target,depth+1,frame,frame,mut state)?
+            let flow = ctx.run_region(ctx.generator_body(entry),ctx.code[entry].target,depth+1,frame,frame,mut state)?
             if state.paused {
                 let value = std.mem.replace(mut state.value,.Undefined)
                 let awaiting = state.awaiting

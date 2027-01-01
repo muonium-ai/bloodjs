@@ -10,6 +10,9 @@ fn byte_at(s: str, i: u64) -> u8 { if i < s.len() { s.byte(i) } else { 0 } }
 
 fn lex(s: str) -> Vec<Token> fails { JsError } {
     let tokens: Vec<Token> = []
+    // Track ordinary braces inside each interpolation. Strings, comments
+    // and regex literals are consumed whole and never affect this stack.
+    let braces: Vec<u64> = []
     let i = 0u64
     while i < s.len() {
         let start = i
@@ -49,16 +52,43 @@ fn lex(s: str) -> Vec<Token> fails { JsError } {
             tokens.push(Token { text: "/pattern/", pattern: .Some(re), at: start })
             continue
         }
-        if c == 34 || c == 39 {
+        let resume = c == 125 && !braces.is_empty() && braces[braces.len()-1] == 0
+        if !braces.is_empty() && !resume {
+            if c == 123 { braces[braces.len()-1] += 1 }
+            if c == 125 { braces[braces.len()-1] -= 1 }
+        }
+        let template = c == 96 || resume
+        if c == 34 || c == 39 || template {
+            if template {
+                if resume { let _level = try braces.pop() }
+                tokens.push(Token { text: if resume { "}" } else { "`" }, at: start })
+            }
+            let quote = if template { 96u8 } else { c }
             let units: Vec<u32> = []
             let value = ""
             let mark = i
-            while i < s.len() && s.byte(i) != c {
-                if s.byte(i) == 10 || s.byte(i) == 13 { break }
+            while i < s.len() && s.byte(i) != quote {
+                if template && s.byte(i) == 36 && byte_at(s,i+1) == 123 { break }
+                if !template && (s.byte(i) == 10 || s.byte(i) == 13) { break }
+                if template && s.byte(i) == 13 {
+                    value.push(s[mark..i])
+                    value.push("\n")
+                    i += if byte_at(s,i+1) == 10 { 2 } else { 1 }
+                    mark = i
+                    continue
+                }
                 if s.byte(i) == 92 {
                     value.push(s[mark..i])
                     i += 1
                     let esc = byte_at(s,i)
+                    if esc == 10 || esc == 13 {
+                        i += if esc == 13 && byte_at(s,i+1) == 10 { 2 } else { 1 }
+                        mark = i
+                        continue
+                    }
+                    if template && digit(esc) && (esc != 48 || digit(byte_at(s,i+1))) {
+                        fail JsError { message: "Invalid numeric escape", offset: i }
+                    }
                     if esc == 120 || esc == 117 || esc == 98 || esc == 102 || esc == 118 || esc == 48 {
                         let (code,end) = if esc == 120 || esc == 117 { scalar_escape(s,i,true,i)? }
                             else { (0u32,i+1) }
@@ -83,14 +113,19 @@ fn lex(s: str) -> Vec<Token> fails { JsError } {
                         92 => "\\"
                         34 => "\""
                         39 => "'"
-                        _ => { fail JsError { message: "Unsupported escape", offset: i } }
+                        _ => {
+                            if !template || i >= s.len() { fail JsError { message: "Unsupported escape", offset: i } }
+                            mark = i
+                            i += 1
+                            continue
+                        }
                     }
                     value.push(escaped)
                     mark = i+1
                 }
                 i += 1
             }
-            if byte_at(s,i) != c { fail JsError { message: "Unclosed string", offset: start } }
+            if i >= s.len() || (!template && byte_at(s,i) != quote) { fail JsError { message: "Unclosed string", offset: start } }
             value.push(s[mark..i])
             if !units.is_empty() {
                 append_text(mut units,value)
@@ -98,6 +133,13 @@ fn lex(s: str) -> Vec<Token> fails { JsError } {
                 else { value = decode_units(units,true) ?? "" }
             }
             tokens.push(Token { text: value, units, literal: true, at: start })
+            if template && s.byte(i) == 36 {
+                tokens.push(Token { text: "#{", at: i })
+                braces.push(0)
+                i += 2
+                continue
+            }
+            if template { tokens.push(Token { text: "`", at: i }) }
             i += 1
             continue
         }
@@ -141,6 +183,7 @@ fn lex(s: str) -> Vec<Token> fails { JsError } {
         }
         tokens.push(Token { text: s[start..i].clone(), at: start })
     }
+    if !braces.is_empty() { fail JsError { message: "Unclosed interpolation", offset: i } }
     tokens.push(Token { text: "", at: i })
     for j in 1..tokens.len() {
         let span = s[tokens[j-1].at..tokens[j].at]
@@ -156,7 +199,7 @@ fn regex_allowed(tokens: Vec<Token>) -> bool {
     let n = tokens.len()-1
     if tokens[n].literal { return false }
     match tokens[n].text {
-        "..." | "(" | "[" | "{" | "," | ":" | ";" | "?" | "=" | "=>" | "return" | "throw" |
+        "#{" | "..." | "(" | "[" | "{" | "," | ":" | ";" | "?" | "=" | "=>" | "return" | "throw" |
         "case" | "yield" | "await" | "default" | "typeof" | "void" | "!" | "&&" | "||" | "+" | "-" | "*" | "/" | "%" |
         "==" | "===" | "!=" | "!==" | "<" | ">" | "<=" | ">=" | "+=" | "-=" | "*=" | "/=" | "%=" |
         "~" | "&" | "|" | "^" | "<<" | ">>" | ">>>" | "**" | "??" | "&&=" | "||=" | "??=" |

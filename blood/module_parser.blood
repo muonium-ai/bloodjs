@@ -157,6 +157,16 @@ fn parse_module(source: str, path: str = "") -> ModuleSource fails { JsError } {
         } else if t == "const" || t == "let" || t == "var" {
             p.pos += 1
             while true {
+                if p.peek() == "[" || p.peek() == "{" {
+                    let names = p.pattern_declaration(t)?
+                    for name in names {
+                        m.declare(name,at)?
+                        if exported { m.expose(name,name,at)? }
+                        if t == "var" { let _added = m.variables.insert(name.clone()) }
+                    }
+                    if p.eat(",") { continue }
+                    break
+                }
                 let name = p.name_token()?
                 m.declare(name,at)?
                 if exported { m.expose(name,name,at)? }

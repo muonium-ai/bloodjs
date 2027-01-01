@@ -155,7 +155,13 @@ its usual settings. To compare an existing release build, run
 
 - [Lexer](blood/lexer.blood) and [compiler](blood/compiler.blood) handle
   decimal numbers, quoted strings, comments, declarations, expressions,
-  branches, loops, functions and arrow functions.
+  branches, loops, functions and arrow functions. Untagged template literals
+  support nested interpolation, multiline strings and escapes.
+- [Binding patterns](blood/bindings.blood) support nested array and object
+  destructuring, aliases, skipped array elements, defaults and rest names
+  in declarations, function parameters and loop declarations. Array patterns
+  consume arrays, strings and synchronous generators. Default expressions
+  run from left to right when the input is `undefined`.
 - [VM](blood/vm.blood) executes stack bytecode with lexical scopes,
   recursion, closures, short-circuit operators, `switch` with fallthrough,
   `do…while` and labeled loop exits.
@@ -249,7 +255,7 @@ its usual settings. To compare an existing release build, run
   calls, constructors and `super()` can spread arrays, strings and synchronous
   generators. Calls with spread and `apply` accept up to 65,535 arguments.
   Bound constructors forward `new` and `instanceof` to the original target.
-  `Function(...)` and `new Function(...)` compile simple parameter lists
+  `Function(...)` and `new Function(...)` compile parameter lists
   and a body in global scope using the existing script compiler.
   Function name inference and native function metadata are partial.
   Borrowed array methods require an array receiver.
@@ -285,8 +291,9 @@ representation without running script code. Global and detached-call `this` beha
 primitive wrappers, property descriptors and argument aliasing are incomplete.
 The host property helpers access data directly. Script property reads and
 writes invoke getters and setters through the VM. Custom iterators,
-destructured loop targets, general statement labels and error stack traces
-are unsupported. Property enumeration snapshots keys before iteration.
+destructuring assignments, computed binding keys, tagged templates,
+general statement labels and error stack traces are unsupported.
+Property enumeration snapshots keys before iteration.
 JSON parsing is limited to 128 nested containers. Serialization and
 reviver traversal share the VM depth budget. JavaScript strings containing
 lone UTF-16 surrogates use a separate code-unit representation.

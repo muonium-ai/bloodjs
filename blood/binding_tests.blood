@@ -1,0 +1,52 @@
+namespace bloodjs
+
+test "template segments handle nested expressions, string conversion and newlines" {
+    let dollar = "$"
+    assert evaluate("let a={valueOf(){return 0},toString(){return 'ok'}};`x$dollar{a}-$dollar{`y$dollar{2+1}`}`")? == "xok-y3"
+    assert evaluate("`a\r\nb\rc`")? == "a\nb\nc"
+    assert evaluate("`$dollar{/}/.test('}') ? ({x:4}).x : 0}`")? == "4"
+    assert evaluate("`\\uD800$dollar{1}`.charCodeAt(0)")? == "55296"
+    for src in ["`a", "`a$dollar{}", "`$dollar{2", "`\\8`", "tag`x`"] {
+        assert (try evaluate(src)).is_err()
+    }
+}
+
+test "object patterns read properties once and exclude consumed keys from rest" {
+    assert evaluate("let log='';const {x:n,...r}={get x(){log+='x';return 2},get y(){log+='y';return 3}};[n,r.y,log,Object.keys(r)].join()")? == "2,3,xy,y"
+    assert evaluate("let {a:{b=4}={},c=8}={c:null};[b,c===null].join()")? == "4,true"
+    assert evaluate("try{const {}=null}catch(e){e instanceof TypeError}")? == "true"
+    assert evaluate("let x=5;try{let [x=x]=[]}catch(e){e instanceof ReferenceError}")? == "true"
+}
+
+test "array patterns consume only the needed values and close iterators" {
+    assert evaluate("let log='';function* g(){try{yield 1;log+='x';yield 2}finally{log+='f'}}let [v]=g();log+v")? == "f1"
+    assert evaluate("let [a,,...rest]='😀abc';[a,rest.join('')].join()")? == "😀,bc"
+    assert evaluate("let a=[];let [x=a.push(1),...rest]=a;rest.length")? == "0"
+    assert evaluate("try{const []={}}catch(e){e instanceof TypeError}")? == "true"
+    assert evaluate("let total=0;for(const [x,{y=x}] of [[1,{}],[2,{y:4}]])total+=x+y;total")? == "8"
+    assert evaluate("for(var [x,y] of []){}x===undefined && y===undefined")? == "true"
+}
+
+test "parameter defaults run lazily in order with arity and uninitialized later bindings" {
+    assert evaluate("let n=0;function f(a,b=++n,c=a+b){return c} [f.length,f(2),f(2,0),f(2,null),n].join()")? == "1,3,2,2,1"
+    assert evaluate("let b=7;try{((a=b,b=3)=>a)()}catch(e){e instanceof ReferenceError}")? == "true"
+    assert evaluate("function f(a=arguments.length){return a}f(undefined,3)")? == "2"
+    assert evaluate("let f=({x},[y],z=x+y,...r)=>z+r.length;[f.length,f({x:1},[2],undefined,4)].join()")? == "2,4"
+    assert evaluate("let f=Function('x=3','{n=x}={}','return n');f()")? == "3"
+    assert run_jobs("async function f({x=4}={}){let [y=await 3]=[];return x+y}f().then(print)")? == "7\n"
+}
+
+test "malformed binding patterns are rejected before execution" {
+    for src in ["const [x]", "let [...a,b]=[]", "let {x:}=o", "let {...x,}=o", "function f(a=1,a){}", "let f=(...x=1)=>x", "let [a=[{}]"] {
+        assert (try evaluate(src)).is_err()
+    }
+}
+
+test "generator parameter bindings run at creation and survive bytecode relocation" {
+    let ctx = JS_NewContext()
+    let _unused = JS_Eval(mut ctx,"(function(){})")?
+    assert JS_ToString(JS_Eval(mut ctx,"let n=0;function* g(x=++n){yield x}let it=g();n")?) == "1"
+    let _gc = JS_RunGC(mut ctx,[])
+    assert JS_ToString(JS_Eval(mut ctx,"[it.next().value,n].join()")?) == "1,1"
+    assert evaluate("async function* f({x}){yield x}try{f(null)}catch(e){e instanceof TypeError}")? == "true"
+}

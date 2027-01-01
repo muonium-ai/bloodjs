@@ -109,6 +109,15 @@ fn JSContext.dispatch(mut ctx: JSContext, start: u64, end: u64, depth: u64, fram
         pc += 1
         match ins.op {
             .Import { origin } => ctx.queue_import(mut stack,origin,depth,at)?
+            .ReservePattern { .. } | .RequireObject | .ObjectRest { .. } | .OpenPattern |
+            .IteratorValue | .IteratorRest | .Interpolate | .Enumerate { .. } | .Current |
+            .CloseIterator | .Hole | .Append { .. } => {
+                ctx.binding_op(ins,mut stack,mut cursors,scope,frame_id,depth)?
+            }
+            .DefaultValue => {
+                if stack[stack.len()-1] is .Undefined { let _v = pop_value(mut stack)? }
+                else { pc = ins.target }
+            }
             .Regex { pattern } => {
                 rx_charge(mut ctx.remaining,pattern.code.len(),at)?
                 stack.push(ctx.regex_object(pattern.clone()))
@@ -121,11 +130,6 @@ fn JSContext.dispatch(mut ctx: JSContext, start: u64, end: u64, depth: u64, fram
                 if !ctx.scopes[frame_id].vars.contains(name) {
                     ctx.scopes[frame_id].vars.insert(name.clone(),.Undefined)
                 }
-            }
-            .Enumerate { values } => {
-                let source = pop_value(mut stack)?
-                let keys = if values { Vec.new<str>() } else { ctx.enumerable_keys(source,true) }
-                cursors.push(Cursor { source, values, keys, scope })
             }
             .AsyncOpen => ctx.open_async(scope,pop_value(mut stack)?,at)?
             .AsyncNext | .AsyncClose => {
@@ -146,10 +150,6 @@ fn JSContext.dispatch(mut ctx: JSContext, start: u64, end: u64, depth: u64, fram
             .Advance => {
                 let i = cursors.len()-1
                 if !cursors[i].advance(mut ctx,depth,at)? { pc = ins.target }
-            }
-            .Current => stack.push(cursors[cursors.len()-1].current.clone())
-            .CloseIterator => {
-                if (try cursors.pop()).ok() is .Some(cursor) { cursor.close(mut ctx,depth,at)? }
             }
             .Enter => { scope = ctx.enter_block(scope) }
             .NextIteration => { scope = ctx.iteration_scope(scope) }
@@ -172,17 +172,6 @@ fn JSContext.dispatch(mut ctx: JSContext, start: u64, end: u64, depth: u64, fram
                 let ctor = stack[stack.len()-1].clone()
                 let class_id = ctx.object_id(ctor)
                 ctx.initialize_fields(class_id,ctor,true,depth,at)?
-            }
-            .Hole => {
-                let id = ctx.object_id(stack[stack.len()-1])
-                if ctx.heap[id].length >= 4294967295 { fail array_length_error(at) }
-                ctx.heap[id].length += 1
-            }
-            .Append { spread } => {
-                let item = pop_value(mut stack)?
-                let dest = stack[stack.len()-1].clone()
-                if spread { ctx.spread_into(dest,item,depth,at)? }
-                else { ctx.append_item(dest,item,at)? }
             }
             .SuperCall { count, packed } => {
                 let args = ctx.call_arguments(mut stack,count,packed,at)?
@@ -371,7 +360,7 @@ fn JSContext.invoke(mut ctx: JSContext, callee: JSValue, receiver: JSValue, args
             let call = ctx.enter_call(id,receiver,args)
             let child = call.scope
             if is_generator(call.form) {
-                return ctx.make_generator(id,callee,child,is_async(call.form))
+                return ctx.make_generator(id,callee,child,is_async(call.form),depth+1)?
             }
             if is_async(call.form) {
                 let target = ctx.pending_promise()
@@ -437,7 +426,7 @@ fn JSContext.make_function(mut ctx: JSContext, pc: u64, scope: u64, form: Functi
     let label = ""
     if end < ctx.code.len() && ctx.code[end].op is .Define { name, .. } { label = name.clone() }
     if ctx.code[pc-1].op is .Function { params, .. } {
-        ctx.function_info(object,label,params.len().to_f64())
+        ctx.function_info(object,label,params.arity.to_f64())
     }
     if is_generator(form) {
         let proto = ctx.with_proto(ctx.generator_proto)
@@ -538,7 +527,16 @@ fn JSContext.invoke_native(mut ctx: JSContext, name: str, callee: JSValue, recei
     }
 }
 
-fn JSContext.make_generator(mut ctx: JSContext, id: u64, callee: JSValue, frame: u64, asynchronous: bool) -> JSValue {
+fn JSContext.make_generator(mut ctx: JSContext, id: u64, callee: JSValue, frame: u64, asynchronous: bool, depth: u64) -> JSValue fails { JsError } {
+    let entry = ctx.functions[id].entry
+    let body = ctx.generator_body(entry)
+    if body > entry+1 {
+        let init = try ctx.region(entry+1,body,depth,frame,frame)
+        if init is .Err(err) {
+            let _parent = ctx.leave(frame)
+            fail err.clone()
+        }
+    }
     let state = Continuation { function: id, frame }
     let proto = ctx.object_id(JS_GetProperty(ctx,callee,"prototype"))
     let obj = Object { array: false, generator: !asynchronous, async_generator: asynchronous, suspended: .Some(state),
@@ -628,7 +626,7 @@ fn JSContext.enter_call(mut ctx: JSContext, id: u64, receiver: JSValue, args: Ve
     let entry = closure.entry
     let kind = FunctionKind.Ordinary
     let frame = Scope { parent: ctx.functions[id].environment }
-    if ctx.code[entry].op.clone() is .Function { params, rest, form, arguments } {
+    if ctx.code[entry].op.clone() is .Function { params, form, arguments } {
         kind = form
         if !(form is .Arrow || form is .AsyncArrow) {
             frame.function_id = id
@@ -641,16 +639,20 @@ fn JSContext.enter_call(mut ctx: JSContext, id: u64, receiver: JSValue, args: Ve
             for i in 0..args.len() { let _ok = JS_SetProperty(mut ctx,values,"$i",args[i]) }
             frame.vars.insert("arguments",values)
         }
-        if !rest.is_empty() {
+        for name in params.pending {
+            frame.vars.insert(name.clone(),.Undefined)
+            let _pending = frame.uninitialized.insert(name.clone())
+        }
+        if !params.rest.is_empty() {
             let tail = ctx.allocate(true)
-            for i in params.len()..args.len() {
-                let index = i-params.len()
+            for i in params.slots.len()..args.len() {
+                let index = i-params.slots.len()
                 let _set = JS_SetProperty(mut ctx,tail,"$index",args[i])
             }
-            frame.vars.insert(rest.clone(),tail)
+            frame.vars.insert(params.rest.clone(),tail)
         }
-        for i in 0..params.len() {
-            frame.vars.insert(params[i].clone(), args.get_cloned(i) ?? JSValue.Undefined)
+        for i in 0..params.slots.len() {
+            frame.vars.insert(params.slots[i].clone(), args.get_cloned(i) ?? JSValue.Undefined)
         }
     }
     CallFrame { scope: ctx.enter(frame), form: kind }

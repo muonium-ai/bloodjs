@@ -1,0 +1,276 @@
+namespace bloodjs
+
+// Skip a balanced pattern or parameter list without compiling its defaults.
+// The lexer has already isolated strings, regexes and interpolation braces.
+fn Parser.group_end(p: Parser, start: u64) -> u64 {
+    let level = 0u64
+    for i in start..p.tokens.len() {
+        if p.tokens[i].literal { continue }
+        match p.tokens[i].text {
+            "(" | "[" | "{" | "#{" => { level += 1 }
+            ")" | "]" | "}" => {
+                if level <= 1 { return i }
+                level -= 1
+            }
+            _ => {}
+        }
+    }
+    p.tokens.len()-1
+}
+
+fn Parser.binding_default(mut p: Parser) fails { JsError } {
+    if p.eat("=") {
+        let branch = p.code.len()
+        p.emit(.DefaultValue)
+        p.expr(1)?
+        p.patch(branch)
+    }
+}
+
+fn Parser.bind_name(mut p: Parser, kind: str, name: str, mut names: Vec<str>) {
+    names.push(name.clone())
+    p.emit(.Define { name: name.clone(), fixed: kind == "const", lexical: kind != "var" })
+}
+
+// Consume one value from the operand stack. A nested pattern can itself
+// have a default, which must run before reading any of its children.
+fn Parser.binding_target(mut p: Parser, kind: str, mut names: Vec<str>) fails { JsError } {
+    if p.peek() == "[" || p.peek() == "{" {
+        let start = p.pos
+        p.pos = p.group_end(start)
+        if p.peek() == "" { fail p.error_at("Unclosed binding pattern") }
+        p.pos += 1
+        p.binding_default()?
+        let after = p.pos
+        p.pos = start
+        p.binding_pattern(kind,mut names)?
+        p.pos = after
+    } else {
+        let name = p.name_token()?
+        p.binding_default()?
+        p.bind_name(kind,name,mut names)
+    }
+}
+
+fn Parser.binding_pattern(mut p: Parser, kind: str, mut names: Vec<str>) fails { JsError } {
+    if p.depth >= 128 { fail p.error_at("Nesting limit") }
+    p.depth += 1
+    if p.eat("[") {
+        p.emit(.OpenPattern)
+        while !p.eat("]") {
+            if p.eat("...") {
+                let name = p.name_token()?
+                p.emit(.IteratorRest)
+                p.bind_name(kind,name,mut names)
+                p.expect("]")?
+                break
+            }
+            p.emit(.IteratorValue)
+            if p.eat(",") { p.emit(.Drop); continue }
+            p.binding_target(kind,mut names)?
+            if !p.eat(",") { p.expect("]")?; break }
+        }
+        p.emit(.CloseIterator)
+    } else {
+        p.expect("{")?
+        p.emit(.RequireObject)
+        let keys: Vec<str> = []
+        while !p.eat("}") {
+            if p.eat("...") {
+                let name = p.name_token()?
+                p.emit(.ObjectRest { keys: keys.clone() })
+                p.bind_name(kind,name,mut names)
+                p.expect("}")?
+                break
+            }
+            let plain = !p.tokens[p.pos].literal && ident(byte_at(p.peek(),0))
+            if !plain && !p.tokens[p.pos].literal && !digit(byte_at(p.peek(),0)) {
+                fail p.error_at("Expected binding property")
+            }
+            let key = p.tokens[p.pos].text.clone()
+            p.pos += 1
+            keys.push(key.clone())
+            p.emit(.Dup)
+            p.emit(.Push { value: string(key) })
+            p.emit(.Get)
+            if p.eat(":") { p.binding_target(kind,mut names)? }
+            else {
+                if !plain { fail p.error_at("Expected binding name") }
+                p.binding_default()?
+                p.bind_name(kind,key,mut names)
+            }
+            if !p.eat(",") { p.expect("}")?; break }
+        }
+        p.emit(.Drop)
+    }
+    p.depth -= 1
+}
+
+fn Parser.pattern_declaration(mut p: Parser, kind: str) -> Vec<str> fails { JsError } {
+    let start = p.pos
+    p.pos = p.group_end(start)
+    if p.peek() == "" { fail p.error_at("Unclosed binding pattern") }
+    p.pos += 1
+    p.expect("=")?
+    let reserve = p.code.len()
+    p.emit(.Jump)
+    p.expr(1)?
+    let after = p.pos
+    p.pos = start
+    let names: Vec<str> = []
+    p.binding_pattern(kind,mut names)?
+    p.code[reserve].op = .ReservePattern { names: names.clone(), lexical: kind != "var" }
+    p.pos = after
+    names
+}
+
+fn JSContext.object_rest(mut ctx: JSContext, source: JSValue, keys: Vec<str>, depth: u64, at: u64) -> JSValue fails { JsError } {
+    let excluded = Set.new<str>()
+    for key in keys { let _ok = excluded.insert(key.clone()) }
+    let result = ctx.allocate(false)
+    let id = ctx.object_id(source)
+    for key in ctx.enumerable_keys(source,false) {
+        if excluded.contains(key) || (id < ctx.heap.len() && !ctx.owns(id,key)) { continue }
+        ctx.job_step(at)?
+        let value = ctx.read_member(source,key,depth,at)?
+        let _ok = JS_SetProperty(mut ctx,result,key,value)
+    }
+    result
+}
+
+fn Cursor.take_binding(mut c: Cursor, mut ctx: JSContext, rest: bool, depth: u64, at: u64) -> JSValue fails { JsError } {
+    if !rest {
+        if c.advance(mut ctx,depth+1,at)? { return c.current.clone() }
+        return .Undefined
+    }
+    let result = ctx.allocate(true)
+    while c.advance(mut ctx,depth+1,at)? {
+        ctx.job_step(at)?
+        ctx.append_item(result,c.current,at)?
+    }
+    result
+}
+
+struct Parameters {
+    slots: Vec<str> = []
+    pending: Vec<str> = []
+    rest: str = ""
+    arity: u64 = 0
+    body_offset: u64 = 1
+}
+
+// Plain leading names bind directly at call entry. Once an initializer or
+// pattern appears, keep the remaining input values in private slots and
+// initialize the public bindings in order using the function's bytecode.
+fn Parser.parameters(mut p: Parser, end: str) -> Parameters fails { JsError } {
+    let args = Parameters {}
+    let complex = false
+    let defaulted = false
+    while p.peek() != end {
+        let tail = p.eat("...")
+        let pattern = p.peek() == "[" || p.peek() == "{"
+        let param = if pattern { "" } else { p.name_token()? }
+        match param {
+            "break" | "case" | "catch" | "class" | "const" | "continue" | "debugger" | "default" |
+            "delete" | "do" | "else" | "enum" | "export" | "extends" | "false" | "finally" | "for" |
+            "function" | "if" | "import" | "in" | "instanceof" | "new" | "null" | "return" | "super" |
+            "switch" | "this" | "throw" | "true" | "try" | "typeof" | "var" | "void" | "while" | "with" => {
+                fail p.error_at("Invalid parameter name")
+            }
+            _ => {}
+        }
+        let index = args.slots.len()
+        if tail && (pattern || p.peek() != end) { fail p.error_at("Rest parameter must be last") }
+        let after = if pattern { p.group_end(p.pos)+1 } else { p.pos }
+        if after >= p.tokens.len() { fail p.error_at("Unclosed parameter") }
+        if !p.tokens[after].literal && p.tokens[after].text == "=" { defaulted = true }
+        if !defaulted && !tail { args.arity += 1 }
+        complex = complex || defaulted || pattern
+        let slot = if complex { "#arg$index" } else { param.clone() }
+        if tail { args.rest = slot.clone() }
+        else { args.slots.push(slot.clone()) }
+        if complex {
+            p.emit(.Load { name: slot })
+            if pattern { p.binding_target("let",mut args.pending)? }
+            else {
+                p.binding_default()?
+                p.bind_name("let",param,mut args.pending)
+            }
+        }
+        if p.peek() != end { p.expect(",")? }
+    }
+    if complex || !args.rest.is_empty() {
+        let seen = Set.new<str>()
+        for name in args.slots {
+            if !seen.insert(name.clone()) { fail p.error_at("Duplicate parameter") }
+        }
+        for name in args.pending {
+            if !seen.insert(name.clone()) { fail p.error_at("Duplicate parameter") }
+        }
+        if seen.contains(args.rest) { fail p.error_at("Duplicate rest parameter") }
+    }
+    args
+}
+
+// Keep cursor and binding temporaries out of recursive dispatch frames.
+fn JSContext.binding_op(mut ctx: JSContext, ins: Instruction, mut stack: Vec<JSValue>, mut cursors: Vec<Cursor>, scope: u64, frame_id: u64, depth: u64) fails { JsError } {
+    let at = ins.at
+    match ins.op {
+        .ReservePattern { names, lexical } => {
+            let owner = if lexical { scope } else { frame_id }
+            for name in names {
+                if !ctx.scopes[owner].vars.contains(name) {
+                    ctx.scopes[owner].vars.insert(name.clone(),.Undefined)
+                    if lexical { let _added = ctx.scopes[owner].uninitialized.insert(name.clone()) }
+                }
+            }
+        }
+        .RequireObject => {
+            if stack[stack.len()-1] is .Null || stack[stack.len()-1] is .Undefined {
+                fail JsError { message: "Cannot destructure null or undefined", offset: at }
+            }
+        }
+        .ObjectRest { keys } => {
+            let source = stack[stack.len()-1].clone()
+            stack.push(ctx.object_rest(source,keys,depth,at)?)
+        }
+        .OpenPattern => {
+            let source = pop_value(mut stack)?
+            let id = ctx.object_id(source)
+            if kind(source) != "string" && !(id < ctx.heap.len() && (ctx.heap[id].array || ctx.heap[id].generator)) {
+                fail JsError { message: "Value is not iterable", offset: at }
+            }
+            cursors.push(Cursor { source, scope, values: true })
+        }
+        .IteratorValue | .IteratorRest => {
+            let i = cursors.len()-1
+            stack.push(cursors[i].take_binding(mut ctx,ins.op is .IteratorRest,depth,at)?)
+        }
+        .Interpolate => {
+            let value = ctx.primitive(pop_value(mut stack)?,true,depth,at)?
+            let prefix = pop_value(mut stack)?
+            stack.push(text_concat(prefix,value))
+        }
+        .Enumerate { values } => {
+            let source = pop_value(mut stack)?
+            let keys = if values { Vec.new<str>() } else { ctx.enumerable_keys(source,true) }
+            cursors.push(Cursor { source, values, keys, scope })
+        }
+        .Current => stack.push(cursors[cursors.len()-1].current.clone())
+        .CloseIterator => {
+            if (try cursors.pop()).ok() is .Some(cursor) { cursor.close(mut ctx,depth,at)? }
+        }
+        .Hole => {
+            let id = ctx.object_id(stack[stack.len()-1])
+            if ctx.heap[id].length >= 4294967295 { fail array_length_error(at) }
+            ctx.heap[id].length += 1
+        }
+        .Append { spread } => {
+            let item = pop_value(mut stack)?
+            let dest = stack[stack.len()-1].clone()
+            if spread { ctx.spread_into(dest,item,depth,at)? }
+            else { ctx.append_item(dest,item,at)? }
+        }
+        _ => { fail JsError { message: "Invalid binding operation", fatal: true, offset: at } }
+    }
+}

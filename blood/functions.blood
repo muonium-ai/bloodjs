@@ -118,10 +118,12 @@ fn JSContext.invoke_bound(mut ctx: JSContext, id: u64, args: Vec<JSValue>, depth
 
 // Parse the two inputs separately so neither can close the other's delimiters.
 fn dynamic_code(parameters: str, body: str) -> Vec<Instruction> fails { JsError } {
-    let names = Parser { tokens: lex(parameters)? }
-    let (params,rest) = names.parameters("")?
-    let p = Parser { tokens: lex("{\n$body\n}")? }
-    p.compile_function(params,.Ordinary,rest)?
+    let tokens = lex(parameters)?
+    // A synthetic separator cannot be supplied by the caller.
+    tokens[tokens.len()-1].text = "#end"
+    for token in lex("{\n$body\n}")? { tokens.push(token.clone()) }
+    let p = Parser { tokens }
+    p.compile_function([],.Ordinary,"#end")?
     if p.peek() != "" { fail p.error_at("Unexpected token after function body") }
     p.code
 }
