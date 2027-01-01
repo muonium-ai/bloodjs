@@ -572,3 +572,22 @@ benchmarks: run_sunspider_like run_octane
 	./run_octane $(BENCHMARKDIR)/
 
 -include $(wildcard $(OBJDIR)/*.d)
+
+# Standalone Blood port. The original QuickJS targets remain unchanged.
+BLOOD ?= $(if $(wildcard $(HOME)/.blood/bin/blood),$(HOME)/.blood/bin/blood,blood)
+MUON_JS ?= ../muon-js
+.PHONY: blood-build blood-release blood-test blood-compare blood-muon-test
+blood-build:
+	cd blood && "$(BLOOD)" build --dev -o bloodjs
+
+blood-release:
+	cd blood && "$(BLOOD)" build --release -o bloodjs
+
+blood-test:
+	cd blood && "$(BLOOD)" test
+
+blood-compare: blood-build qjs$(EXE)
+	python3 blood/compare.py
+
+blood-muon-test: blood-build qjs$(EXE)
+	python3 blood/compare.py "$(MUON_JS)"

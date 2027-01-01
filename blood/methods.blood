@@ -1,0 +1,126 @@
+namespace bloodjs
+
+fn JSContext.array_method(mut ctx: JSContext, id: u64, name: str, args: Vec<JSValue>, at: u64, depth: u64) -> JSValue fails { JsError } {
+    let length = ctx.heap[id].length
+    if name == "push" {
+        for arg in args {
+            let index = ctx.heap[id].length
+            if index >= 4294967295 { fail JsError { message: "Invalid array length", offset: at } }
+            ctx.heap[id].fields.insert("$index",arg.clone())
+            ctx.heap[id].length += 1
+        }
+        return num(ctx.heap[id].length.to_f64())
+    }
+    if name == "pop" {
+        if length == 0 { return .Undefined }
+        ctx.heap[id].length -= 1
+        return ctx.heap[id].fields.remove("${length-1}") ?? JSValue.Undefined
+    }
+    if length > ctx.remaining { fail JsError { message: "Instruction limit", offset: at } }
+    ctx.remaining -= length
+    if name != "join" {
+        if args.is_empty() || kind(args[0]) != "function" { fail JsError { message: "Expected callback", offset: at } }
+        let result = if name == "map" || name == "filter" { ctx.allocate(true) } else { JSValue.Undefined }
+        let acc = args.get_cloned(1) ?? JSValue.Undefined
+        let initialized = args.len() >= 2
+        let next = 0u64
+        for i in 0..length {
+            let .Some(v) = ctx.heap[id].fields.lookup("$i") else { continue }
+            let params: Vec<JSValue> = []
+            if name == "reduce" {
+                if !initialized { acc = v.clone(); initialized = true; continue }
+                params.push(acc.clone())
+            }
+            params.push(v.clone())
+            params.push(num(i.to_f64()))
+            params.push(.Object { id })
+            let value = ctx.call_value(args[0],params,depth+1,at)?
+            if name == "reduce" { acc = value }
+            else if name == "map" {
+                let _ok = JS_SetProperty(mut ctx,result,"$i",value)
+            } else if name == "filter" && truth(value) {
+                let _ok = JS_SetProperty(mut ctx,result,"$next",v)
+                next += 1
+            }
+        }
+        if name == "reduce" {
+            if !initialized { fail JsError { message: "Empty reduce", offset: at } }
+            return acc
+        }
+        if result is .Object { id: dest } && name == "map" { ctx.heap[dest].length = length }
+        return result
+    }
+    let sep = if args.is_empty() || args[0] is .Undefined { "," } else { JS_ToString(args[0]) }
+    let out = ""
+    for i in 0..length {
+        if i > 0 { out.push(sep) }
+        if ctx.heap[id].fields.lookup("$i") is .Some(v) {
+            if !(v is .Null || v is .Undefined) { out.push(JS_ToString(v)) }
+        }
+    }
+    string(out)
+}
+
+// Map UTF-16 positions to UTF-8 boundaries. A surrogate pair stays intact.
+fn byte_position(s: str, pos: f64) -> u64 {
+    let i = 0u64
+    let units = 0u64
+    while i < s.len() && units.to_f64() < std.f64.trunc(pos) {
+        units += if s.byte(i) >= 240 { 2 } else { 1 }
+        i += 1
+        while !s.is_char_boundary(i) { i += 1 }
+    }
+    i
+}
+
+fn JSContext.string_method(mut ctx: JSContext, s: str, name: str, args: Vec<JSValue>) -> JSValue {
+    let first = args.get_cloned(0) ?? JSValue.Undefined
+    let second = args.get_cloned(1) ?? JSValue.Undefined
+    match name {
+        "toUpperCase" => string(std.text.upper(s))
+        "toLowerCase" => string(std.text.lower(s))
+        "trim" => string(s.trim())
+        "charAt" => {
+            let x = number(first)
+            if x <= -1.0 { return string("") }
+            let i = byte_position(s,x)
+            if i == s.len() { return string("") }
+            let end = i+1
+            while !s.is_char_boundary(end) { end += 1 }
+            string(s[i..end].clone())
+        }
+        "substring" => {
+            let i = byte_position(s,number(first))
+            let j = if second is .Undefined { s.len() } else { byte_position(s,number(second)) }
+            string(s[std.num.min(i,j)..std.num.max(i,j)].clone())
+        }
+        "indexOf" => {
+            let start = byte_position(s,number(second))
+            let .Some(i) = (try s.find_from(JS_ToString(first),start)).ok() else { return num(-1.0) }
+            JS_GetProperty(ctx,string(s[0..i].clone()),"length")
+        }
+        _ => {
+            let array = ctx.allocate(true)
+            let sep = JS_ToString(first)
+            if first is .Undefined {
+                let _ok = JS_SetProperty(mut ctx,array,"0",string(s))
+            } else if sep.is_empty() {
+                let i = 0u64
+                let index = 0u64
+                while i < s.len() {
+                    let start = i
+                    i += 1
+                    while !s.is_char_boundary(i) { i += 1 }
+                    let _ok = JS_SetProperty(mut ctx,array,"$index",string(s[start..i].clone()))
+                    index += 1
+                }
+            } else {
+                let parts = s.split(sep)
+                for i in 0..parts.len() {
+                    let _ok = JS_SetProperty(mut ctx,array,"$i",string(parts[i]))
+                }
+            }
+            array
+        }
+    }
+}

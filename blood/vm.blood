@@ -1,0 +1,191 @@
+namespace bloodjs
+
+fn pop_value(mut stack: Vec<JSValue>) -> JSValue fails { JsError } {
+    let .Some(v) = (try stack.pop()).ok() else { fail JsError { message: "Invalid operand stack", offset: 0 } }
+    v
+}
+
+@derive(Copy)
+struct Closure { entry: u64, environment: u64 }
+
+// Scopes form a parent chain. Only frames reachable from a closure need
+// to survive a return. A released slot can be reused by the next call.
+fn JSContext.enter(mut ctx: JSContext, move scope: Scope) -> u64 {
+    if (try ctx.free_scopes.pop()).ok() is .Some(id) {
+        ctx.scopes[id] = scope
+        return id
+    }
+    ctx.scopes.push(scope)
+    ctx.scopes.len()-1
+}
+
+fn JSContext.leave(mut ctx: JSContext, id: u64) -> u64 {
+    let parent = ctx.scopes[id].parent
+    if id != 0 && !ctx.scopes[id].captured {
+        ctx.scopes[id] = Scope {}
+        ctx.free_scopes.push(id)
+    }
+    parent
+}
+
+fn JSContext.resolve(ctx: JSContext, scope: u64, name: str) -> u64 {
+    let i = scope
+    while i != 0 && !ctx.scopes[i].vars.contains(name) { i = ctx.scopes[i].parent }
+    i
+}
+
+fn JSContext.execute(mut ctx: JSContext, start: u64, depth: u64, frame_id: u64) -> JSValue fails { JsError } {
+    let scope = frame_id
+    defer {
+        while scope != frame_id { scope = ctx.leave(scope) }
+        let _parent = ctx.leave(frame_id)
+    }
+    let stack: Vec<JSValue> = []
+    let result = JSValue.Undefined
+    let pc = start
+    while pc < ctx.code.len() {
+        let ins = ctx.code[pc].clone()
+        let at = ins.at
+        if ctx.remaining == 0 { fail JsError { message: "Instruction limit", offset: at } }
+        ctx.remaining -= 1
+        pc += 1
+        match ins.op {
+            .Push { value } => stack.push(value.clone())
+            .Dup => stack.push(stack[stack.len()-1].clone())
+            .Drop => { let _unused = pop_value(mut stack)? }
+            .Result => { result = pop_value(mut stack)? }
+            .Enter => { scope = ctx.enter(Scope { parent: scope }) }
+            .NextIteration => {
+                // A closure created in a for body sees that iteration's let bindings.
+                if ctx.scopes[scope].captured {
+                    let next = ctx.scopes[scope].clone()
+                    next.captured = false
+                    scope = ctx.enter(next)
+                }
+            }
+            .Leave => { scope = ctx.leave(scope) }
+            .Load { name } => {
+                let i = ctx.resolve(scope,name)
+                if ctx.scopes[i].vars.lookup(name) is .Some(v) { stack.push(v.clone()) }
+                else if pc < ctx.code.len() && ctx.code[pc].op is .Unary { op: "typeof" } { stack.push(.Undefined) }
+                else { fail JsError { message: "$name is not defined", offset: at } }
+            }
+            .Define { name, fixed, lexical } => {
+                let v = pop_value(mut stack)?
+                let i = if lexical { scope } else { frame_id }
+                if ctx.scopes[i].fixed.contains(name) || (lexical && ctx.scopes[i].vars.contains(name)) {
+                    fail JsError { message: "Duplicate declaration", offset: at }
+                }
+                ctx.scopes[i].vars.insert(name.clone(),v)
+                if fixed { let _added = ctx.scopes[i].fixed.insert(name.clone()) }
+            }
+            .Store { name } => {
+                let v = pop_value(mut stack)?
+                let i = ctx.resolve(scope,name)
+                if ctx.scopes[i].fixed.contains(name) {
+                    fail JsError { message: "Assignment to constant", offset: at }
+                }
+                ctx.scopes[i].vars.insert(name.clone(),v.clone())
+                stack.push(v)
+            }
+            .New { array } => stack.push(ctx.allocate(array))
+            .Get => {
+                let key = JS_ToString(pop_value(mut stack)?)
+                let obj = pop_value(mut stack)?
+                if obj is .Null || obj is .Undefined { fail JsError { message: "Cannot read property", offset: at } }
+                stack.push(JS_GetProperty(ctx,obj,key))
+            }
+            .Set => {
+                let v = pop_value(mut stack)?
+                let key = JS_ToString(pop_value(mut stack)?)
+                let obj = pop_value(mut stack)?
+                if !JS_SetProperty(mut ctx,obj,key,v) { fail JsError { message: "Cannot set property", offset: at } }
+                stack.push(v)
+            }
+            .Unary { op } => {
+                let a = pop_value(mut stack)?
+                match op {
+                    "!" => stack.push(boolean(!truth(a)))
+                    "-" => stack.push(num(-number(a)))
+                    "typeof" => stack.push(string(kind(a)))
+                    _ => stack.push(num(number(a)))
+                }
+            }
+            .Binary { op } => {
+                let b = pop_value(mut stack)?
+                let a = pop_value(mut stack)?
+                stack.push(binary(op,a,b))
+            }
+            .Jump => { pc = ins.target }
+            .Unless => { if !truth(pop_value(mut stack)?) { pc = ins.target } }
+            .And | .Or => {
+                let a = pop_value(mut stack)?
+                if truth(a) == (ins.op is .Or) { stack.push(a); pc = ins.target }
+            }
+            .Function { .. } => {
+                let i = scope
+                while i != 0 && !ctx.scopes[i].captured {
+                    ctx.scopes[i].captured = true
+                    i = ctx.scopes[i].parent
+                }
+                stack.push(.Function { id: ctx.functions.len() })
+                ctx.functions.push(Closure { entry: pc-1, environment: scope })
+                pc = ins.target
+            }
+            .Call { count } => {
+                if count >= stack.len() { fail JsError { message: "Missing callee", offset: at } }
+                let args = stack.slice(stack.len()-count, stack.len())
+                for _i in 0..count { let _arg = pop_value(mut stack)? }
+                let callee = pop_value(mut stack)?
+                stack.push(ctx.call_value(callee,args,depth,at)?)
+            }
+            .Return => { return pop_value(mut stack)? }
+        }
+    }
+    result
+}
+
+pub fn JS_Eval(mut ctx: JSContext, source: str) -> JSValue fails { JsError } {
+    let p = Parser { tokens: lex(source)? }
+    while p.peek() != "" { p.statement()? }
+    let base = ctx.code.len()
+    for ins in p.code {
+        let item = ins.clone()
+        item.target += base
+        ctx.code.push(item)
+    }
+    ctx.remaining = 1000000
+    let before = ctx.functions.len()
+    defer {
+        // Scripts that created no functions leave no live bytecode references.
+        if ctx.functions.len() == before {
+            while ctx.code.len() > base { let _ins = try ctx.code.pop() }
+        }
+    }
+    ctx.execute(base,0,0)?
+}
+
+fn JSContext.call_value(mut ctx: JSContext, callee: JSValue, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
+    if depth >= 128 { fail JsError { message: "Call depth limit", offset: at } }
+    match callee {
+        .StringMethod { s, name } => ctx.string_method(s,name,args)
+        .ArrayMethod { id, name } => {
+            if id >= ctx.heap.len() { fail JsError { message: "Invalid array", offset: at } }
+            ctx.array_method(id,name,args,at,depth)?
+        }
+        .Native { name } => ctx.native_call(name,args)
+        .Function { id } => {
+            if id >= ctx.functions.len() { fail JsError { message: "Invalid function", offset: at } }
+            let entry = ctx.functions[id].entry
+            let frame = Scope { parent: ctx.functions[id].environment }
+            if ctx.code[entry].op is .Function { params } {
+                for i in 0..params.len() {
+                    frame.vars.insert(params[i].clone(), args.get_cloned(i) ?? JSValue.Undefined)
+                }
+            }
+            let child = ctx.enter(frame)
+            ctx.execute(entry+1, depth+1, child)?
+        }
+        _ => { fail JsError { message: "Not a function", offset: at } }
+    }
+}

@@ -1,0 +1,104 @@
+namespace bloodjs
+
+pub struct JsError { message: str, offset: u64 }
+
+pub enum JSValue {
+    Undefined, Null, Bool { b: bool }, Number { n: f64 }, Text { s: str },
+    Object { id: u64 }, Function { id: u64 }, Native { name: str }, ArrayMethod { id: u64, name: str }, StringMethod { s: str, name: str }
+}
+
+fn num(n: f64) -> JSValue { .Number { n } }
+fn boolean(b: bool) -> JSValue { .Bool { b } }
+fn string(s: str) -> JSValue { .Text { s: s.clone() } }
+
+pub fn JS_ToString(v: JSValue) -> str {
+    match v {
+        .Undefined => "undefined"
+        .Null => "null"
+        .Bool { b } => if b { "true" } else { "false" }
+        .Number { n } => {
+            if n != n { return "NaN" }
+            if std.f64.is_infinite(n) { return if n < 0.0 { "-Infinity" } else { "Infinity" } }
+            if std.f64.abs(n) < 9.0e18 && n == std.f64.trunc(n) { return "${n.to_i64()}" }
+            "$n"
+        }
+        .Text { s } => s.clone()
+        .Object { .. } => "[object Object]"
+        _ => "function"
+    }
+}
+
+fn number(v: JSValue) -> f64 {
+    match v {
+        .Number { n } => n
+        .Null => 0.0
+        .Bool { b } => if b { 1.0 } else { 0.0 }
+        .Text { s } => if s.trim().is_empty() { 0.0 } else { (try std.num.parse_f64(s.trim())).ok() ?? std.f64.NAN }
+        _ => std.f64.NAN
+    }
+}
+
+fn truth(v: JSValue) -> bool {
+    match v {
+        .Null | .Undefined => false
+        .Bool { b } => b
+        .Number { n } => n != 0.0 && n == n
+        .Text { s } => !s.is_empty()
+        _ => true
+    }
+}
+
+fn kind(v: JSValue) -> str {
+    match v {
+        .Undefined => "undefined"
+        .Number { .. } => "number"
+        .Bool { .. } => "boolean"
+        .Text { .. } => "string"
+        .Null | .Object { .. } => "object"
+        _ => "function"
+    }
+}
+
+fn equal(a: JSValue, b: JSValue, loose: bool) -> bool {
+    if a is .Undefined || a is .Null || b is .Undefined || b is .Null {
+        return (a is .Undefined && b is .Undefined) || (a is .Null && b is .Null) ||
+            (loose && (a is .Undefined || a is .Null) && (b is .Undefined || b is .Null))
+    }
+    if kind(a) != kind(b) { return loose && number(a) == number(b) }
+    match (a, b) {
+        (.Object { id: x }, .Object { id: y }) => x == y
+        (.Function { id: x }, .Function { id: y }) => x == y
+        (.Native { name: x }, .Native { name: y }) => x == y
+        (.Text { s: x }, .Text { s: y }) => x == y
+        _ => number(a) == number(b)
+    }
+}
+
+fn binary(op: str, a: JSValue, b: JSValue) -> JSValue {
+    if op == "+" && (a is .Text { .. } || b is .Text { .. }) {
+        return string("${JS_ToString(a)}${JS_ToString(b)}")
+    }
+    if op == "==" || op == "===" { return boolean(equal(a,b,op == "==")) }
+    if op == "!=" || op == "!==" { return boolean(!equal(a,b,op == "!=")) }
+    if a is .Text { s: left } {
+        if b is .Text { s: right } {
+            if op == "<" { return boolean(left < right) }
+            if op == ">" { return boolean(left > right) }
+            if op == "<=" { return boolean(left <= right) }
+            if op == ">=" { return boolean(left >= right) }
+        }
+    }
+    let (x,y) = (number(a),number(b))
+    match op {
+        "+" => num(x+y)
+        "-" => num(x-y)
+        "*" => num(x*y)
+        "/" => num(x/y)
+        "%" => num(x%y)
+        "**" => num(std.f64.pow(x,y))
+        "<" => boolean(x < y)
+        ">" => boolean(x > y)
+        "<=" => boolean(x <= y)
+        _ => boolean(x >= y)
+    }
+}

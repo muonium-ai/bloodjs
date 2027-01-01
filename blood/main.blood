@@ -1,0 +1,21 @@
+namespace bloodjs
+
+pub fn main() fails { std.sys.IoError, std.Malformed, JsError } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let show = args.len() == 2 && args[0] == "-p"
+        let source = if show { std.sys.Fs.read_text(args[1])? }
+            else if args.len() == 2 && args[0] == "-e" { args[1].clone() }
+            else if args.len() == 1 && args[0] != "-e" { std.sys.Fs.read_text(args[0])? }
+            else if args.is_empty() { std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()? }
+            else { fail JsError { message: "Usage: bloodjs [-e script | -p file | file]", offset: 0 } }
+        let ctx = JS_NewContext()
+        let result = try JS_Eval(mut ctx,source)
+        std.sys.Stdio.write_out(JS_TakeOutput(mut ctx))?
+        if show && result is .Ok(v) { std.sys.Stdio.write_out("${JS_ToString(v)}\n")? }
+        if result is .Err(err) {
+            std.sys.Stdio.eprintln("At byte ${err.offset}: ${err.message}")
+            fail err.clone()
+        }
+    }
+}

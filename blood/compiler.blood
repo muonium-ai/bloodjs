@@ -1,0 +1,369 @@
+namespace bloodjs
+
+enum Op {
+    Push { value: JSValue }, Load { name: str }, Define { name: str, fixed: bool, lexical: bool },
+    Store { name: str }, Get, Set, New { array: bool }, Enter, Leave, NextIteration, Dup, Drop, Result,
+    Binary { op: str }, Unary { op: str }, Jump, Unless, And, Or,
+    Function { params: Vec<str> }, Call { count: u64 }, Return
+}
+
+struct Instruction { op: Op, target: u64 = 0, at: u64 }
+struct Loop { update: u64, blocks: u64, exits: Vec<u64> = [] }
+struct Parser {
+    loops: Vec<Loop> = []
+    blocks: u64 = 0
+    loop_base: u64 = 0
+    tokens: Vec<Token>
+    pos: u64 = 0
+    code: Vec<Instruction> = []
+    depth: u64 = 0
+    in_function: bool = false
+}
+
+fn Parser.peek(p: Parser) -> str {
+    if p.tokens[p.pos].literal { return "quoted literal" }
+    p.tokens[p.pos].text.clone()
+}
+fn Parser.error_at(p: Parser, message: str) -> JsError {
+    JsError { message: message.clone(), offset: p.tokens[p.pos].at }
+}
+fn Parser.eat(mut p: Parser, t: str) -> bool {
+    if p.peek() != t { return false }
+    p.pos += 1
+    true
+}
+fn Parser.expect(mut p: Parser, t: str) fails { JsError } {
+    if !p.eat(t) { fail p.error_at("Expected '$t'") }
+}
+fn Parser.name_token(mut p: Parser) -> str fails { JsError } {
+    let t = p.peek()
+    if p.tokens[p.pos].literal || !ident(byte_at(t,0)) { fail p.error_at("Expected identifier") }
+    p.pos += 1
+    t
+}
+fn Parser.emit(mut p: Parser, move op: Op) {
+    p.code.push(Instruction { op, at: p.tokens[if p.pos > 0 { p.pos-1 } else { 0 }].at })
+}
+fn Parser.jump_to(mut p: Parser, pc: u64) {
+    p.emit(.Jump)
+    p.code[p.code.len()-1].target = pc
+}
+fn Parser.patch(mut p: Parser, pc: u64) { p.code[pc].target = p.code.len() }
+
+fn precedence(t: str) -> u64 {
+    match t {
+        "=" | "+=" | "-=" | "*=" | "/=" => 1
+        "?" => 2
+        "||" => 3
+        "&&" => 4
+        "==" | "===" | "!=" | "!==" => 5
+        "<" | "<=" | ">" | ">=" => 6
+        "+" | "-" => 7
+        "*" | "/" | "%" => 8
+        "**" => 9
+        _ => 0
+    }
+}
+
+fn Parser.primary(mut p: Parser) fails { JsError } {
+    let start = p.code.len()
+    let t = p.peek()
+    if p.tokens[p.pos].literal {
+        let v = string(p.tokens[p.pos].text)
+        p.pos += 1
+        p.emit(.Push { value: v })
+    } else if t == "(" && p.arrow_params() {
+        p.function_body(true)?
+    } else if p.eat("(") {
+        p.expr(1)?
+        p.expect(")")?
+    } else if t == "++" || t == "--" {
+        p.pos += 1
+        let name = p.name_token()?
+        p.emit(.Load { name: name.clone() })
+        p.emit(.Unary { op: "+" })
+        p.emit(.Push { value: num(1.0) })
+        p.emit(.Binary { op: t[0..1].clone() })
+        p.emit(.Store { name })
+    } else if t == "+" || t == "-" || t == "!" || t == "typeof" {
+        p.pos += 1
+        p.expr(10)?
+        p.emit(.Unary { op: t })
+    } else if t == "[" || t == "{" {
+        let array = t == "["
+        let end = if array { "]" } else { "}" }
+        p.pos += 1
+        p.emit(.New { array })
+        let index = 0u64
+        while !p.eat(end) {
+            p.emit(.Dup)
+            let key = "$index"
+            if !array {
+                if p.tokens[p.pos].literal || digit(byte_at(p.peek(),0)) {
+                    key = p.tokens[p.pos].text.clone()
+                    p.pos += 1
+                } else { key = p.name_token()? }
+                p.expect(":")?
+            }
+            p.emit(.Push { value: string(key) })
+            p.expr(1)?
+            p.emit(.Set)
+            p.emit(.Drop)
+            index += 1
+            if !p.eat(",") { p.expect(end)?; break }
+        }
+    } else if digit(byte_at(t,0)) || t.starts_with(".") {
+        let .Some(n) = (try std.num.parse_f64(t)).ok() else { fail p.error_at("Bad number") }
+        p.pos += 1
+        p.emit(.Push { value: num(n) })
+    } else if p.eat("function") {
+        p.function_body(false)?
+    } else {
+        let name = p.name_token()?
+        if !p.tokens[p.pos].newline && p.eat("=>") {
+            let params: Vec<str> = []
+            params.push(name)
+            p.compile_function(params,true)?
+            return
+        }
+        match name {
+            "true" | "false" => p.emit(.Push { value: boolean(name == "true") })
+            "null" => p.emit(.Push { value: .Null })
+            _ => p.emit(.Load { name })
+        }
+    }
+    while true {
+        if p.eat(".") {
+            let key = p.name_token()?
+            p.emit(.Push { value: string(key) })
+            p.emit(.Get)
+        } else if p.eat("[") {
+            p.expr(1)?
+            p.expect("]")?
+            p.emit(.Get)
+        } else if p.eat("(") {
+            let count = 0u64
+            if !p.eat(")") {
+                while true {
+                    p.expr(1)?
+                    count += 1
+                    if !p.eat(",") { break }
+                }
+                p.expect(")")?
+            }
+            p.emit(.Call { count })
+        } else if !p.tokens[p.pos].newline && (p.peek() == "++" || p.peek() == "--") {
+            if p.code.len() != start+1 { fail p.error_at("Expected variable") }
+            let .Load { name } = p.code[p.code.len()-1].op.clone() else { fail p.error_at("Expected variable") }
+            let op = p.peek()[0..1].clone()
+            p.pos += 1
+            p.emit(.Unary { op: "+" })
+            p.emit(.Dup)
+            p.emit(.Push { value: num(1.0) })
+            p.emit(.Binary { op })
+            p.emit(.Store { name })
+            p.emit(.Drop)
+            break
+        } else { break }
+    }
+}
+
+fn Parser.expr(mut p: Parser, min_prec: u64) fails { JsError } {
+    if p.depth >= 128 { fail p.error_at("Nesting limit") }
+    p.depth += 1
+    let start = p.code.len()
+    p.primary()?
+    while true {
+        let op = p.peek()
+        let prec = precedence(op)
+        if prec < min_prec { break }
+        p.pos += 1
+        if prec == 1 {
+            let last = p.code.len()-1
+            match p.code[last].op.clone() {
+                .Load { name } => {
+                    if last != start { fail p.error_at("Invalid assignment") }
+                    if op == "=" { let _old = (try p.code.pop()) }
+                    p.expr(1)?
+                    if op != "=" { p.emit(.Binary { op: op[0..1].clone() }) }
+                    p.emit(.Store { name })
+                }
+                .Get => {
+                    if op != "=" { fail p.error_at("Unsupported property update") }
+                    let _old = (try p.code.pop())
+                    p.expr(1)?
+                    p.emit(.Set)
+                }
+                _ => { fail p.error_at("Invalid assignment") }
+            }
+        } else if op == "?" {
+            let branch = p.code.len()
+            p.emit(.Unless)
+            p.expr(1)?
+            p.expect(":")?
+            let done = p.code.len()
+            p.emit(.Jump)
+            p.patch(branch)
+            p.expr(1)?
+            p.patch(done)
+        } else if op == "&&" || op == "||" {
+            let branch = p.code.len()
+            p.emit(if op == "&&" { Op.And } else { Op.Or })
+            p.expr(prec+1)?
+            p.patch(branch)
+        } else {
+            p.expr(if op == "**" { prec } else { prec+1 })?
+            p.emit(.Binary { op })
+        }
+    }
+    p.depth -= 1
+}
+
+fn Parser.finish(mut p: Parser) fails { JsError } {
+    if !p.tokens[p.pos].newline && p.peek() != "" && p.peek() != "}" { p.expect(";")? }
+}
+
+fn Parser.block(mut p: Parser) fails { JsError } {
+    p.expect("{")?
+    while !p.eat("}") { p.statement()? }
+}
+
+// A parenthesized expression and an arrow parameter list share a prefix.
+fn Parser.arrow_params(p: Parser) -> bool {
+    let i = p.pos+1
+    while i < p.tokens.len() && !p.tokens[i].literal {
+        let t = p.tokens[i].text.clone()
+        if t == ")" {
+            return !p.tokens[i+1].newline && !p.tokens[i+1].literal && p.tokens[i+1].text == "=>"
+        }
+        if t != "," && !ident(byte_at(t,0)) { return false }
+        i += 1
+    }
+    false
+}
+
+fn Parser.function_body(mut p: Parser, arrow: bool) fails { JsError } {
+    p.expect("(")?
+    let params: Vec<str> = []
+    if !p.eat(")") {
+        while true {
+            params.push(p.name_token()?)
+            if !p.eat(",") { break }
+        }
+        p.expect(")")?
+    }
+    if arrow { p.expect("=>")? }
+    p.compile_function(params,arrow)?
+}
+
+fn Parser.compile_function(mut p: Parser, move params: Vec<str>, arrow: bool) fails { JsError } {
+    let outer = p.in_function
+    let base = p.loop_base
+    let pc = p.code.len()
+    p.emit(.Function { params })
+    p.loop_base = p.loops.len()
+    p.in_function = true
+    if arrow && p.peek() != "{" { p.expr(1)? }
+    else { p.block()?; p.emit(.Push { value: .Undefined }) }
+    p.loop_base = base
+    p.in_function = outer
+    p.emit(.Return)
+    p.patch(pc)
+}
+
+fn Parser.statement(mut p: Parser) fails { JsError } {
+    if p.depth >= 128 { fail p.error_at("Nesting limit") }
+    p.depth += 1
+    let t = p.peek()
+    if p.eat(";") {
+        // Empty statement.
+    } else if t == "{" {
+        p.emit(.Enter)
+        p.blocks += 1
+        p.block()?
+        p.blocks -= 1
+        p.emit(.Leave)
+    } else if p.eat("break") || p.eat("continue") {
+        if p.loops.len() == p.loop_base { fail p.error_at("Outside loop") }
+        let i = p.loops.len()-1
+        for _j in p.loops[i].blocks..p.blocks { p.emit(.Leave) }
+        if t == "continue" { p.jump_to(p.loops[i].update) }
+        else {
+            p.loops[i].exits.push(p.code.len())
+            p.emit(.Jump)
+        }
+        p.finish()?
+    } else if p.eat("function") {
+        let name = p.name_token()?
+        p.function_body(false)?
+        p.emit(.Define { name, fixed: false, lexical: false })
+    } else if p.eat("return") {
+        if !p.in_function { fail p.error_at("Illegal return") }
+        if p.tokens[p.pos].newline || p.peek() == ";" || p.peek() == "}" { p.emit(.Push { value: .Undefined }) }
+        else { p.expr(1)? }
+        p.emit(.Return)
+        p.finish()?
+    } else if t == "var" || t == "let" || t == "const" {
+        p.pos += 1
+        while true {
+            let name = p.name_token()?
+            if p.eat("=") { p.expr(1)? }
+            else if t == "const" { fail p.error_at("Missing initializer") }
+            else { p.emit(.Push { value: .Undefined }) }
+            p.emit(.Define { name, fixed: t == "const", lexical: t != "var" })
+            if !p.eat(",") { break }
+        }
+        p.finish()?
+    } else if p.eat("if") || p.eat("while") {
+        p.expect("(")?
+        let start = p.code.len()
+        p.expr(1)?
+        p.expect(")")?
+        let branch = p.code.len()
+        p.emit(.Unless)
+        if t == "while" { p.loop_body(start)? } else { p.statement()? }
+        if t == "if" && p.eat("else") {
+            let done = p.code.len()
+            p.emit(.Jump)
+            p.patch(branch)
+            p.statement()?
+            p.patch(done)
+        } else { p.patch(branch) }
+    } else if p.eat("for") {
+        p.emit(.Enter)
+        p.blocks += 1
+        p.expect("(")?
+        if p.peek() == "let" || p.peek() == "var" || p.peek() == "const" { p.statement()? }
+        else if !p.eat(";") { p.expr(1)?; p.emit(.Drop); p.expect(";")? }
+        let start = p.code.len()
+        if p.peek() == ";" { p.emit(.Push { value: boolean(true) }) }
+        else { p.expr(1)? }
+        p.expect(";")?
+        let done = p.code.len()
+        p.emit(.Unless)
+        p.emit(.Jump)
+        let update = p.code.len()
+        p.emit(.NextIteration)
+        if !p.eat(")") { p.expr(1)?; p.emit(.Drop); p.expect(")")? }
+        p.jump_to(start)
+        p.patch(done+1)
+        p.loop_body(update)?
+        p.patch(done)
+        p.blocks -= 1
+        p.emit(.Leave)
+    } else {
+        p.expr(1)?
+        p.emit(.Result)
+        p.finish()?
+    }
+    p.depth -= 1
+}
+
+fn Parser.loop_body(mut p: Parser, update: u64) fails { JsError } {
+    p.loops.push(Loop { update, blocks: p.blocks })
+    p.statement()?
+    p.jump_to(update)
+    if (try p.loops.pop()).ok() is .Some(frame) {
+        for pc in frame.exits { p.patch(pc) }
+    }
+}

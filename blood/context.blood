@@ -1,0 +1,132 @@
+namespace bloodjs
+
+struct Scope {
+    parent: u64 = 0
+    captured: bool = false
+    vars: Map<str,JSValue> = Map.new<str,JSValue>()
+    fixed: Set<str> = Set.new<str>()
+}
+struct Object {
+    fields: Map<str,JSValue> = Map.new<str,JSValue>()
+    array: bool
+    length: u64 = 0
+}
+
+pub struct JSContext {
+    scopes: Vec<Scope> = []
+    free_scopes: Vec<u64> = []
+    functions: Vec<Closure> = []
+    heap: Vec<Object> = []
+    code: Vec<Instruction> = []
+    output: str = ""
+    remaining: u64 = 0
+}
+
+pub fn JS_NewContext() -> JSContext {
+    let ctx = JSContext {}
+    ctx.scopes.push(Scope {})
+    ctx.scopes[0].vars.insert("undefined", .Undefined)
+    ctx.scopes[0].vars.insert("NaN", num(std.f64.NAN))
+    ctx.scopes[0].vars.insert("Infinity", num(std.f64.INFINITY))
+    for name in ["print","Number","String","Boolean","isNaN"] {
+        ctx.scopes[0].vars.insert(name.clone(), .Native { name: name.clone() })
+    }
+    let console = ctx.allocate(false)
+    ctx.heap[0].fields.insert("log", .Native { name: "print" })
+    ctx.scopes[0].vars.insert("console",console)
+    let math = ctx.allocate(false)
+    ctx.heap[1].fields.insert("PI",num(std.f64.PI))
+    for name in ["abs","floor","ceil","round","sqrt","pow","min","max"] {
+        ctx.heap[1].fields.insert(name.clone(), .Native { name: name.clone() })
+    }
+    ctx.scopes[0].vars.insert("Math",math)
+    ctx
+}
+
+fn JSContext.allocate(mut ctx: JSContext, array: bool) -> JSValue {
+    let id = ctx.heap.len()
+    ctx.heap.push(Object { array })
+    .Object { id }
+}
+
+pub fn JS_GetProperty(ctx: JSContext, obj: JSValue, key: str) -> JSValue {
+    if obj is .Object { id } {
+        if id >= ctx.heap.len() { return .Undefined }
+        if ctx.heap[id].array && key == "length" { return num(ctx.heap[id].length.to_f64()) }
+        if ctx.heap[id].fields.lookup(key) is .Some(v) { return v.clone() }
+        if ctx.heap[id].array && (key == "push" || key == "join" || key == "pop" || key == "map" || key == "filter" || key == "reduce" || key == "forEach") {
+            return .ArrayMethod { id, name: key.clone() }
+        }
+        return .Undefined
+    }
+    if obj is .Text { s } {
+        match key {
+            "charAt" | "substring" | "split" | "indexOf" | "toUpperCase" | "toLowerCase" | "trim" =>
+                { return .StringMethod { s: s.clone(), name: key.clone() } }
+            _ => {}
+        }
+        let index = (try std.num.parse_u64(key)).ok() ?? std.u64.MAX
+        let n = 0u64
+        let i = 0u64
+        while i < s.len() {
+            let start = i
+            i += 1
+            while !s.is_char_boundary(i) { i += 1 }
+            if index == n { return string(s[start..i].clone()) }
+            n += if i-start == 4 { 2 } else { 1 }
+        }
+        if key == "length" { return num(n.to_f64()) }
+    }
+    .Undefined
+}
+
+pub fn JS_SetProperty(mut ctx: JSContext, obj: JSValue, key: str, value: JSValue) -> bool {
+    let .Object { id } = obj else { return false }
+    if id >= ctx.heap.len() { return false }
+    if ctx.heap[id].array {
+        if key == "length" { return false }
+        if (try std.num.parse_u64(key)).ok() is .Some(index) {
+            if index < 4294967295 && "$index" == key && index >= ctx.heap[id].length {
+                ctx.heap[id].length = index+1
+            }
+        }
+    }
+    ctx.heap[id].fields.insert(key.clone(),value.clone())
+    true
+}
+
+pub fn JS_TakeOutput(mut ctx: JSContext) -> str { std.mem.replace(mut ctx.output,"") }
+
+fn JSContext.native_call(mut ctx: JSContext, name: str, args: Vec<JSValue>) -> JSValue {
+    if name == "print" {
+        for i in 0..args.len() {
+            if i > 0 { ctx.output.push(" ") }
+            ctx.output.push(JS_ToString(args[i]))
+        }
+        ctx.output.push("\n")
+        return .Undefined
+    }
+    let first = args.get_cloned(0) ?? JSValue.Undefined
+    let x = number(first)
+    match name {
+        "String" => string(if args.is_empty() { "" } else { JS_ToString(first) })
+        "Boolean" => boolean(truth(first))
+        "Number" => num(if args.is_empty() { 0.0 } else { x })
+        "isNaN" => boolean(x != x)
+        "sqrt" => num(std.f64.sqrt(x))
+        "abs" => num(std.f64.abs(x))
+        "round" => num(std.f64.floor(x+0.5))
+        "floor" => num(std.f64.floor(x))
+        "ceil" => num(std.f64.ceil(x))
+        "pow" => num(std.f64.pow(x,number(args.get_cloned(1) ?? JSValue.Undefined)))
+        _ => {
+            let best = if name == "min" { std.f64.INFINITY } else { std.f64.NEG_INFINITY }
+            for arg in args {
+                let y = number(arg)
+                if y != y { return num(y) }
+                if (name == "min" && y < best) || (name == "max" && y > best) { best = y }
+            }
+            num(best)
+        }
+    }
+}

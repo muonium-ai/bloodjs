@@ -1,0 +1,106 @@
+namespace bloodjs
+
+fn evaluate(source: str) -> str fails { JsError } {
+    let ctx = JS_NewContext()
+    JS_ToString(JS_Eval(mut ctx,source)?)
+}
+
+test "operator precedence and numeric conversions" {
+    assert evaluate("1 + 2 * 3 ** 2")? == "19"
+    assert evaluate("2 ** 3 ** 2")? == "512"
+    assert evaluate("+'4' + true + null")? == "5"
+    assert evaluate("1 / 0")? == "Infinity"
+    assert evaluate("0 / 0")? == "NaN"
+    assert evaluate("null == undefined && null !== undefined && !('1' === 1)")? == "true"
+}
+
+test "logical operators and conditional branches skip side effects" {
+    assert evaluate("let n=1; false && (n=2); true || missing(); n ? n : missing()")? == "1"
+    assert evaluate("0 || '' || 'ok'")? == "ok"
+}
+
+test "globals and compiled functions survive evaluations" {
+    let ctx = JS_NewContext()
+    let _a = JS_Eval(mut ctx,"let start=2;")?
+    let _b = JS_Eval(mut ctx,"function fib(n){if(n<2)return n;return fib(n-1)+fib(n-2)}")?
+    assert JS_ToString(JS_Eval(mut ctx,"fib(10)+start")?) == "57"
+    assert JS_ToString(JS_Eval(mut ctx,"start+=3")?) == "5"
+}
+
+test "block scope and loop exits" {
+    assert evaluate("let s=0; for(let i=0;i<8;i++){const x=i; if(x===1)continue; if(x===4)break; s+=x;} s")? == "5"
+    assert evaluate("let i=3; {let i=5; i++;} i")? == "3"
+    assert evaluate("let i=0; while(i<4){while(true){break} i++} i")? == "4"
+}
+
+test "objects share identity across host and script" {
+    let ctx = JS_NewContext()
+    let obj = JS_Eval(mut ctx,"const a={x:1}; let b=a; b.x=3; a")?
+    assert JS_ToString(JS_GetProperty(ctx,obj,"x")) == "3"
+    assert JS_SetProperty(mut ctx,obj,"x",num(7.0))
+    assert JS_ToString(JS_Eval(mut ctx,"b.x")?) == "7"
+}
+
+test "array indices and methods" {
+    assert evaluate("let a=[1,2]; a[4]=5; a.push(6); a.pop()+a.length")? == "11"
+    assert evaluate("let a=[[1,2],[3,4]]; a[1][0]=5; a[1].join('-')")? == "5-4"
+}
+
+test "strings comments and line breaks" {
+    assert evaluate("let s='hi there'\n// comment\ns.split(' ')[1].substring(1).toUpperCase()")? == "HERE"
+    assert evaluate("/* x */ 'é🙂'.length")? == "3"
+    assert evaluate("function f(){return\n42} f()")? == "undefined"
+    assert evaluate("'a\\nb'.indexOf('b')")? == "2"
+    assert evaluate("'+' + '!'")? == "+!"
+}
+
+test "captured output drains once" {
+    let ctx = JS_NewContext()
+    let _v = JS_Eval(mut ctx,"console.log('answer', 6*7); print('done')")?
+    assert JS_TakeOutput(mut ctx) == "answer 42\ndone\n"
+    assert JS_TakeOutput(mut ctx) == ""
+}
+
+test "compile errors precede execution" {
+    let ctx = JS_NewContext()
+    assert (try JS_Eval(mut ctx,"print(1); let bad = ;")).is_err()
+    assert JS_TakeOutput(mut ctx) == ""
+    for src in ["'oops","/*","break","continue","return 1","f(","let = 2","[1,","1=2","null.x","const x=1; x=2","missing()"] {
+        assert (try evaluate(src)).is_err()
+    }
+}
+
+test "bounded execution" {
+    assert (try evaluate("function f(){return f()} f()")).is_err()
+    assert (try evaluate("while(true){}")).is_err()
+}
+
+test "closures retain distinct lexical environments across evaluations" {
+    let ctx = JS_NewContext()
+    let _a = JS_Eval(mut ctx,"function counter(n){return function(){n+=1;return n}}")?
+    let _b = JS_Eval(mut ctx,"let a=counter(2), b=counter(10)")?
+    assert JS_ToString(JS_Eval(mut ctx,"a()+a()+b()")?) == "18"
+    assert JS_ToString(JS_Eval(mut ctx,"a()")?) == "5"
+}
+
+test "uncaptured frames and temporary bytecode are reused" {
+    let ctx = JS_NewContext()
+    let _a = JS_Eval(mut ctx,"function inc(x){return x+1}")?
+    let size = ctx.code.len()
+    let _b = JS_Eval(mut ctx,"for(let i=0;i<100;i++){inc(i)}")?
+    assert ctx.code.len() == size
+    assert ctx.scopes.len() <= 4
+    assert (try JS_Eval(mut ctx,"{missing()}")).is_err()
+    assert ctx.code.len() == size
+    assert JS_ToString(JS_Eval(mut ctx,"inc(5)")?) == "6"
+}
+
+test "array callbacks receive values and indices" {
+    assert evaluate("[1,2,3].map((n,i)=>n+i).filter(n=>n>1).reduce((a,b)=>a+b)")? == "8"
+    assert evaluate("const f=n=>()=>++n; let a=f(2); a()+a()")? == "7"
+    assert (try evaluate("[].reduce((a,b)=>a+b)")).is_err()
+}
+
+test "for let creates separate captured bindings" {
+    assert evaluate("let f=[]; for(let i=0;i<3;i++){f.push(()=>i)} f[0]()+f[1]()+f[2]()")? == "3"
+}
