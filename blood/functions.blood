@@ -1,0 +1,144 @@
+namespace bloodjs
+
+struct BoundCall {
+    target: JSValue
+    receiver: JSValue
+    args: Vec<JSValue>
+}
+
+fn JSContext.init_functions(mut ctx: JSContext) {
+    ctx.function_proto = ctx.store_object(Object { array: false, prototype: OBJECT_PROTO, native_name: "FunctionPrototype" })
+    ctx.function_ctor = ctx.store_object(Object { array: false, prototype: ctx.function_proto, native_name: "Function" })
+    let ctor = JSValue.Native { name: "Function" }
+    ctx.scopes[0].vars.insert("Function",ctor.clone())
+    ctx.heap[ctx.function_ctor].fields.insert("prototype",.Native { name: "FunctionPrototype" })
+    ctx.heap[ctx.function_proto].fields.insert("constructor",ctor)
+    for name in ["call","apply","bind"] {
+        ctx.heap[ctx.function_proto].fields.insert(name.clone(),.Native { name: name.clone() })
+    }
+    for i in 0..ctx.heap.len() {
+        if i != ctx.function_proto && !ctx.heap[i].native_name.is_empty() && ctx.heap[i].prototype == OBJECT_PROTO {
+            ctx.heap[i].prototype = ctx.function_proto
+        }
+    }
+    ctx.function_info(ctx.function_ctor,"Function",1.0)
+    ctx.function_info(ctx.function_proto,"",0.0)
+}
+
+fn JSContext.function_info(mut ctx: JSContext, id: u64, name: str, length: f64) {
+    ctx.heap[id].fields.insert("name",string(name))
+    ctx.heap[id].fields.insert("length",num(length))
+    let _name = ctx.heap[id].hidden.insert("name")
+    let _length = ctx.heap[id].hidden.insert("length")
+}
+
+fn JSContext.apply_args(mut ctx: JSContext, list: JSValue, depth: u64, at: u64) -> Vec<JSValue> fails { JsError } {
+    if list is .Null || list is .Undefined { return [] }
+    if !reference_value(list) { fail JsError { message: "Expected array-like object", offset: at } }
+    let length = ctx.read_member(list,"length",depth,at)?
+    let n = integer(ctx.primitive(length,false,depth,at)?)
+    if n <= 0.0 { return [] }
+    if n > 65535.0 { fail JsError { category: "RangeError", message: "Too many arguments", offset: at } }
+    let values: Vec<JSValue> = []
+    for i in 0..n.to_u64() {
+        ctx.job_step(at)?
+        values.push(ctx.read_member(list,"$i",depth,at)?)
+    }
+    values
+}
+
+fn JSContext.function_method(mut ctx: JSContext, name: str, target: JSValue, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
+    if kind(target) != "function" { fail JsError { message: "Expected callable receiver", offset: at } }
+    let receiver = args.get_cloned(0) ?? JSValue.Undefined
+    let values = if name == "apply" {
+        ctx.apply_args(args.get_cloned(1) ?? JSValue.Undefined,depth+1,at)?
+    } else { args.slice(if args.is_empty() { 0 } else { 1 },args.len()) }
+    if name != "bind" { return ctx.call_explicit(target,receiver,values,depth+1,at)? }
+
+    let arity = ctx.read_member(target,"length",depth+1,at)?
+    let label = ctx.read_member(target,"name",depth+1,at)?
+    let length = 0.0
+    if arity is .Number { n } && n > values.len().to_f64() { length = std.f64.trunc(n)-values.len().to_f64() }
+    let title = if label is .Text { s } { "bound $s" } else { "bound " }
+    // Flatten successive binds so the first receiver wins and calls use one frame.
+    let call = BoundCall { target: target.clone(), receiver, args: [] }
+    if target is .Bound { id } && ctx.heap[id].bound is .Some(previous) { call = previous.clone() }
+    for v in values { call.args.push(v.clone()) }
+    let id = ctx.store_object(Object { array: false, prototype: ctx.function_proto, bound: .Some(call) })
+    ctx.function_info(id,title,length)
+    .Bound { id }
+}
+
+// Detached built-in methods carry their original value. An explicit this
+// takes precedence when borrowing a method from another value.
+fn JSContext.call_explicit(mut ctx: JSContext, target: JSValue, receiver: JSValue, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
+    if target is .ArrayMethod { name, .. } {
+        if receiver is .Object { id } && ctx.heap[id].array {
+            return ctx.call_value(.ArrayMethod { id, name: name.clone() },receiver,args,depth,at)?
+        }
+        fail JsError { message: "Expected array receiver", offset: at }
+    }
+    if target is .NumberMethod { name, .. } {
+        if receiver is .Number { n } { return number_method(n,name,args,at)? }
+        fail JsError { message: "Expected number receiver", offset: at }
+    }
+    if target is .StringMethod { name, .. } | .UnitMethod { name, .. } {
+        if receiver is .Null || receiver is .Undefined { fail JsError { message: "Missing string receiver", offset: at } }
+        let text = ctx.primitive(receiver,true,depth,at)?
+        let value = if kind(text) == "string" { text.clone() } else { string(JS_ToString(text)) }
+        return ctx.call_value(JS_GetProperty(ctx,value,name),value,args,depth,at)?
+    }
+    ctx.call_value(target,receiver,args,depth,at)?
+}
+
+fn JSContext.invoke_bound(mut ctx: JSContext, id: u64, args: Vec<JSValue>, depth: u64, at: u64, constructing: bool) -> JSValue fails { JsError } {
+    if id < ctx.heap.len() && ctx.heap[id].bound is .Some(b) {
+        let call = b.clone()
+        for v in args { call.args.push(v.clone()) }
+        if constructing { return ctx.construct(call.target,call.args,depth,at)? }
+        return ctx.call_explicit(call.target,call.receiver,call.args,depth+1,at)?
+    }
+    fail JsError { message: "Invalid bound function", offset: at }
+}
+
+// Parse the two inputs separately so neither can close the other's delimiters.
+fn dynamic_code(parameters: str, body: str) -> Vec<Instruction> fails { JsError } {
+    let names = Parser { tokens: lex(parameters)? }
+    let params: Vec<str> = []
+    while names.peek() != "" {
+        let param = names.name_token()?
+        match param {
+            "break" | "case" | "catch" | "class" | "const" | "continue" | "debugger" | "default" |
+            "delete" | "do" | "else" | "enum" | "export" | "extends" | "false" | "finally" | "for" |
+            "function" | "if" | "import" | "in" | "instanceof" | "new" | "null" | "return" | "super" |
+            "switch" | "this" | "throw" | "true" | "try" | "typeof" | "var" | "void" | "while" | "with" => {
+                fail names.error_at("Invalid parameter name")
+            }
+            _ => {}
+        }
+        params.push(param)
+        if names.peek() != "" { names.expect(",")? }
+    }
+    let p = Parser { tokens: lex("{\n$body\n}")? }
+    p.compile_function(params,.Ordinary)?
+    if p.peek() != "" { fail p.error_at("Unexpected token after function body") }
+    p.code
+}
+
+fn JSContext.dynamic_function(mut ctx: JSContext, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
+    let parameters: Vec<str> = []
+    let body = ""
+    for i in 0..args.len() {
+        let text = ctx.property_key(args[i],depth+1,at)?
+        if i+1 == args.len() { body = text } else { parameters.push(text) }
+    }
+    let parsed = try dynamic_code(std.text.join(parameters,","),body)
+    if parsed is .Ok(code) {
+        let entry = ctx.install_code(code)
+        let f = ctx.make_function(entry+1,0,.Ordinary)
+        let id = ctx.object_id(f)
+        ctx.heap[id].fields.insert("name",string("anonymous"))
+        return f
+    }
+    fail JsError { category: "SyntaxError", message: "Invalid function source", offset: at }
+}

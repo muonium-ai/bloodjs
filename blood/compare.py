@@ -37,9 +37,9 @@ def language_cases(tests, directory):
         yield path
 
     source = (tests / "mquickjs/test_builtin.js").read_text()
-    for name in ("test_array", "test_string", "test_string2", "test_math", "test_number", "test_json", "test_regexp"):
+    for name in ("test_function", "test_enum", "test_array", "test_string", "test_string2", "test_math", "test_number", "test_json", "test_regexp"):
         path = directory / f"{name}.js"
-        helpers = ("throw_error", "assert", "repeat", name)
+        helpers = ("throw_error", "assert", "my_func" if name == "test_function" else "repeat", name)
         path.write_text("\n".join(function(fn) for fn in helpers) + f"\n{name}();")
         yield path
 

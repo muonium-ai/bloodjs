@@ -321,6 +321,7 @@ fn JSContext.invoke(mut ctx: JSContext, callee: JSValue, receiver: JSValue, args
     }
     if depth >= 128 { fail JsError { message: "Call depth limit", category: "RangeError", offset: at } }
     match callee {
+        .Bound { id } => ctx.invoke_bound(id,args,depth,at,false)?
         .Resolver { gate, reject } => {
             let target = ctx.heap[gate].resolver_target
             if target != NO_OBJECT {
@@ -383,6 +384,7 @@ fn JSContext.invoke(mut ctx: JSContext, callee: JSValue, receiver: JSValue, args
 }
 
 fn JSContext.construct(mut ctx: JSContext, ctor: JSValue, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
+    if ctor is .Bound { id } { return ctx.invoke_bound(id,args,depth,at,true)? }
     if ctor is .Native { name: "Promise" } {
         if args.is_empty() || kind(args[0]) != "function" { fail JsError { message: "Expected executor", offset: at } }
         let target = ctx.pending_promise()
@@ -390,7 +392,7 @@ fn JSContext.construct(mut ctx: JSContext, ctor: JSValue, args: Vec<JSValue>, de
         return .Object { id: target }
     }
     if ctor is .Native { name: "RegExp" } { return ctx.new_regex(args,true,at)? }
-    if ctor is .Native { name } && (name == "Object" || name == "Array" || ctx.error_ctors.contains(name)) {
+    if ctor is .Native { name } && (name == "Function" || name == "Object" || name == "Array" || ctx.error_ctors.contains(name)) {
         return ctx.call_value(ctor,.Undefined,args,depth,at)?
     }
     if ctor is .Function { id } {
@@ -423,6 +425,12 @@ fn JSContext.make_function(mut ctx: JSContext, pc: u64, scope: u64, form: Functi
     }
     let f = ctx.store_function(pc-1,scope)
     let object = ctx.object_id(f)
+    let end = ctx.code[pc-1].target
+    let label = ""
+    if end < ctx.code.len() && ctx.code[end].op is .Define { name, .. } { label = name.clone() }
+    if ctx.code[pc-1].op is .Function { params, .. } {
+        ctx.function_info(object,label,params.len().to_f64())
+    }
     if is_generator(form) {
         let proto = ctx.with_proto(ctx.generator_proto)
         let _hidden = ctx.heap[object].hidden.insert("prototype")
@@ -485,6 +493,9 @@ fn JSContext.invoke_native(mut ctx: JSContext, name: str, callee: JSValue, recei
         return ctx.make_error(name,message)
     }
     match name {
+    "Function" => ctx.dynamic_function(args,depth,at)?
+    "FunctionPrototype" => .Undefined
+    "call" | "apply" | "bind" => ctx.function_method(name,receiver,args,depth,at)?
     "next" | "throw" | "return" => {
         let id = ctx.object_id(receiver)
         let input = args.get_cloned(0) ?? JSValue.Undefined

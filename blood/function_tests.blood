@@ -1,0 +1,42 @@
+namespace bloodjs
+
+test "apply reads an array-like length once and gets each argument in order" {
+    assert evaluate("let log='',a={get length(){log+='L';return 2.9},get 0(){log+='a';return 4},get '1'(){log+='b';return 5}};function f(a,b){return this.n+a+b}let r=f.apply({n:1},a);log+r")? == "Lab10"
+    assert evaluate("function f(){return arguments.length}f.apply(null,null)+f.apply(null)+f.apply(null,{length:-2})")? == "0"
+    assert evaluate("try{Math.max.apply(null,'abc')}catch(e){e instanceof TypeError}")? == "true"
+    assert evaluate("try{Math.max.apply(null,{length:Infinity})}catch(e){e instanceof RangeError}")? == "true"
+    assert evaluate("try{Function.prototype.call.call({},null)}catch(e){e instanceof TypeError}")? == "true"
+}
+
+test "borrowed methods use explicit receivers" {
+    assert evaluate("let a=[1,2];Array.prototype.push.call(a,3);Array.prototype.join.apply(a,['-'])")? == "1-2-3"
+    assert evaluate("'abc'.slice.bind('hello',1)(4)")? == "ell"
+    assert evaluate("(0).toString.call(255,16)")? == "ff"
+    assert evaluate("function f(){return (()=>this.x).call({x:0})}f.call({x:5})")? == "5"
+}
+
+test "binding preserves the original receiver and prepends arguments" {
+    assert evaluate("function f(a,b,c){return this.x+a+b+c}let g=f.bind({x:1},2).bind({x:0},3);[g.call(null,4),g.name,g.length,Object.keys(g).length].join()")? == "10,bound bound f,1,0"
+    assert evaluate("function f(){}[f instanceof Function, f.constructor===Function, Object.getPrototypeOf(f)===Function.prototype,typeof Function.prototype,typeof Function.prototype()].join()")? == "true,true,true,function,undefined"
+}
+
+test "constructing a bound function ignores the receiver and preserves instanceof" {
+    assert evaluate("class A{constructor(x){this.x=x}}let o={},B=A.bind(o,6),b=new B();[b.x,b instanceof A,b instanceof B,typeof B.prototype,typeof o.x].join()")? == "6,true,true,undefined,undefined"
+    assert evaluate("let f=(()=>1).bind(null);try{new f()}catch(e){e instanceof TypeError}")? == "true"
+}
+
+test "dynamic code has global scope and validates both inputs before execution" {
+    assert evaluate("let x=2;function f(x){return new Function('a,b','return x+a+b // end')}let g=f(9);[g(3,4),g.name,g.length].join()")? == "9,anonymous,2"
+    assert evaluate("try{Function('a){}','return 1')}catch(e){e instanceof SyntaxError}")? == "true"
+    assert evaluate("try{Function('return','')}catch(e){e instanceof SyntaxError}")? == "true"
+    assert evaluate("try{Function('} print(1); {')}catch(e){e instanceof SyntaxError}")? == "true"
+    assert evaluate("let f=Function('x','this.x=x');let o=new f(42);o.x")? == "42"
+}
+
+test "bound targets, receivers and arguments survive collection and code relocation" {
+    let ctx = JS_NewContext()
+    let _unused = JS_Eval(mut ctx,"(function(){return 0})")?
+    let _setup = JS_Eval(mut ctx,"let g=Function('o','return this.x+o.y').bind({x:3},{y:4})")?
+    let _gc = JS_RunGC(mut ctx,[])
+    assert JS_ToString(JS_Eval(mut ctx,"g()")?) == "7"
+}

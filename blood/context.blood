@@ -34,6 +34,7 @@ struct Object {
     regex: Option<Pattern> = .None
     instance_fields: Vec<Initializer> = []
     static_fields: Vec<Initializer> = []
+    bound: Option<BoundCall> = .None
     native_name: str = ""
     function_id: u64 = NO_OBJECT
     hidden: Set<str> = Set.new<str>()
@@ -48,6 +49,8 @@ struct Object {
 pub struct JSContext {
     module_directory: str = ""
     generator_proto: u64 = 0
+    function_ctor: u64 = 0
+    function_proto: u64 = 0
     promise_ctor: u64 = 0
     promise_proto: u64 = 0
     unhandled: Set<u64> = Set.new<u64>()
@@ -88,6 +91,7 @@ pub fn JS_NewContext() -> JSContext {
     ctx.init_errors()
     ctx.init_regex()
     ctx.init_promises()
+    ctx.init_functions()
     ctx.generator_proto = ctx.store_object(Object { array: false, prototype: OBJECT_PROTO })
     for name in ["next","throw","return"] {
         ctx.heap[ctx.generator_proto].fields.insert(name.clone(),.Native { name: name.clone() })
@@ -137,6 +141,7 @@ pub fn JS_GetProperty(ctx: JSContext, obj: JSValue, key: str) -> JSValue {
         }
         return .Undefined
     }
+    if kind(obj) == "function" { return JS_GetProperty(ctx,.Object { id: ctx.function_proto },key) }
     if obj is .Number { n } {
         match key {
             "toFixed" | "toPrecision" | "toExponential" | "toString" | "valueOf" => { return .NumberMethod { n, name: key.clone() } }

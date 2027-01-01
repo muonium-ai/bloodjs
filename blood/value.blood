@@ -13,7 +13,7 @@ pub enum JSValue {
     NumberMethod { n: f64, name: str },
     Resolver { gate: u64, reject: bool },
     Undefined, Null, Bool { b: bool }, Number { n: f64 }, Text { s: str },
-    Object { id: u64 }, Function { id: u64 }, Native { name: str }, ArrayMethod { id: u64, name: str }, StringMethod { s: str, name: str }
+    Bound { id: u64 }, Object { id: u64 }, Function { id: u64 }, Native { name: str }, ArrayMethod { id: u64, name: str }, StringMethod { s: str, name: str }
 }
 
 fn num(n: f64) -> JSValue { .Number { n } }
@@ -78,6 +78,7 @@ fn equal(a: JSValue, b: JSValue, loose: bool) -> bool {
     match (a, b) {
         (.Resolver { gate: x, reject: a1 }, .Resolver { gate: y, reject: b1 }) => x == y && a1 == b1
         (.Object { id: x }, .Object { id: y }) => x == y
+        (.Bound { id: x }, .Bound { id: y }) => x == y
         (.Function { id: x }, .Function { id: y }) => x == y
         (.Native { name: x }, .Native { name: y }) => x == y
         (.Text { s: x }, .Text { s: y }) => x == y

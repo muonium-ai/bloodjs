@@ -674,7 +674,9 @@ fn Parser.close_loop(mut p: Parser) {
 
 fn Parser.accessor_kind(mut p: Parser) -> str {
     let word = p.peek()
-    if (word == "get" || word == "set") && ident(byte_at(p.tokens[p.pos+1].text,0)) {
+    if word != "get" && word != "set" { return "" }
+    let next = p.tokens[p.pos+1]
+    if next.literal || ident(byte_at(next.text,0)) || digit(byte_at(next.text,0)) {
         p.pos += 1
         return word
     }

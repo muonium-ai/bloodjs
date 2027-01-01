@@ -44,7 +44,9 @@ fn JSContext.init_objects(mut ctx: JSContext) {
 
 fn JSContext.object_id(ctx: JSContext, value: JSValue) -> u64 {
     match value {
-        .Object { id } => id
+        .Object { id } | .Bound { id } => id
+        .Native { name: "Function" } => ctx.function_ctor
+        .Native { name: "FunctionPrototype" } => ctx.function_proto
         .Function { id } => if id < ctx.functions.len() { ctx.functions[id].object } else { NO_OBJECT }
         .Native { name: "Number" } => ctx.number_ctor
         .Native { name: "String" } => ctx.string_ctor
@@ -75,6 +77,9 @@ fn JSContext.with_proto(mut ctx: JSContext, proto: u64) -> JSValue {
 }
 
 fn JSContext.instance_of(ctx: JSContext, value: JSValue, ctor: JSValue, at: u64) -> bool fails { JsError } {
+    if ctor is .Bound { id } && ctx.heap[id].bound is .Some(b) {
+        return ctx.instance_of(value,b.target,at)?
+    }
     if kind(ctor) != "function" { fail JsError { message: "Expected constructor", offset: at } }
     let i = ctx.object_id(value)
     if i >= ctx.heap.len() { return false }

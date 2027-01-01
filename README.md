@@ -141,7 +141,7 @@ no Rust build. It extracts eight functions from the sibling
 operators, conversions, equality, updates, object operations, prototypes
 and arguments. It runs the full
 `tests/mquickjs/test_loop.js` fixture unchanged, including its eight
-exception tests, and the `test_array`, `test_string`, `test_string2`,
+exception tests, and the `test_function`, `test_enum`, `test_array`, `test_string`, `test_string2`,
 `test_math`, `test_number`, `test_json` and `test_regexp` functions from
 `test_builtin.js`. These cover array mutation and stable sorting, UTF-16
 indexing, number formatting, a 100-level JSON round trip and a pattern
@@ -241,6 +241,13 @@ its usual settings. To compare an existing release build, run
 - [Number formatting](blood/number_format.blood) rounds the exact binary64
   value for `toFixed`, `toExponential` and `toPrecision`.
   [Radix conversion](blood/radix.blood) supports bases 2 through 36.
+- [Function calls](blood/functions.blood) support `call`, `apply` and `bind`.
+  `apply` reads up to 65,535 arguments from an array-like object. Bound
+  constructors forward `new` and `instanceof` to the original target.
+  `Function(...)` and `new Function(...)` compile simple parameter lists
+  and a body in global scope using the existing script compiler.
+  Function name inference and native function metadata are partial.
+  Borrowed array methods require an array receiver.
 - [Objects](blood/objects.blood) support constructor functions, class
   declarations, static and instance methods, getters, setters, prototype
   lookup, `new`, `instanceof`, `in` and property deletion. Direct method calls

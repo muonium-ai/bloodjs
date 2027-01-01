@@ -13,7 +13,7 @@ fn JSContext.store_object(mut ctx: JSContext, move obj: Object) -> u64 {
 
 fn JSContext.store_function(mut ctx: JSContext, entry: u64, environment: u64) -> JSValue {
     let id = (try ctx.free_functions.pop()).ok() ?? ctx.functions.len()
-    let object = ctx.store_object(Object { array: false, prototype: OBJECT_PROTO, function_id: id })
+    let object = ctx.store_object(Object { array: false, prototype: ctx.function_proto, function_id: id })
     let closure = Closure { object, entry, environment }
     if id == ctx.functions.len() { ctx.functions.push(closure) }
     else { ctx.functions[id] = closure }
@@ -68,7 +68,7 @@ fn Marks.visit(mut m: Marks, edge: Edge) {
 fn Marks.value(mut m: Marks, v: JSValue) {
     match v {
         .Resolver { gate, .. } => m.visit(.Object { id: gate })
-        .Object { id } | .ArrayMethod { id, .. } => m.visit(.Object { id })
+        .Object { id } | .Bound { id } | .ArrayMethod { id, .. } => m.visit(.Object { id })
         .Function { id } => m.visit(.Function { id })
         _ => {}
     }
@@ -94,6 +94,11 @@ fn Marks.trace(mut m: Marks, ctx: JSContext) {
                 }
                 m.value(ctx.heap[id].outcome)
                 for reaction in ctx.heap[id].reactions { m.reaction(reaction) }
+                if ctx.heap[id].bound is .Some(b) {
+                    m.value(b.target)
+                    m.value(b.receiver)
+                    for arg in b.args { m.value(arg) }
+                }
                 m.visit(.Function { id: ctx.heap[id].function_id })
                 for init in ctx.heap[id].instance_fields { m.visit(.Function { id: init.function_id }) }
                 m.bindings(ctx.heap[id].bindings)
@@ -177,6 +182,8 @@ pub fn JS_RunGC(mut ctx: JSContext, roots: Vec<JSValue>) -> GCStats {
     marks.visit(.Object { id: ctx.number_ctor })
     marks.visit(.Object { id: ctx.string_ctor })
     marks.visit(.Object { id: ctx.generator_proto })
+    marks.visit(.Object { id: ctx.function_ctor })
+    marks.visit(.Object { id: ctx.function_proto })
     marks.visit(.Object { id: ctx.promise_ctor })
     marks.visit(.Object { id: ctx.promise_proto })
     for id in ctx.unhandled.items_view() { marks.visit(.Object { id }) }
