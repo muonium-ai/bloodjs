@@ -21,6 +21,9 @@ fn JSContext.init_functions(mut ctx: JSContext) {
             ctx.heap[i].prototype = ctx.function_proto
         }
     }
+    ctx.eval_fn = ctx.store_object(Object { array: false, prototype: ctx.function_proto, native_name: "eval" })
+    ctx.function_info(ctx.eval_fn,"eval",1.0)
+    ctx.scopes[0].vars.insert("eval",.Native { name: "eval" })
     ctx.function_info(ctx.function_ctor,"Function",1.0)
     ctx.function_info(ctx.function_proto,"",0.0)
 }

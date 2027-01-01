@@ -1,0 +1,74 @@
+namespace bloodjs
+
+struct EvalDeclarations {
+    vars: Set<str> = Set.new<str>()
+    lexical: Set<str> = Set.new<str>()
+}
+
+// Only top-level lexical declarations belong to the eval scope. Variables
+// in blocks and loops still belong to the enclosing variable environment.
+fn Parser.eval_declaration(mut p: Parser, kind: str, name: str) fails { JsError } {
+    if !p.evaluating || p.in_function || !(p.enclosing is .Ordinary) { return }
+    if kind == "var" {
+        if p.declarations.lexical.contains(name) { fail p.error_at("Conflicting declaration: $name") }
+        let _added = p.declarations.vars.insert(name.clone())
+    } else if p.depth == 1 {
+        if p.declarations.vars.contains(name) || !p.declarations.lexical.insert(name.clone()) {
+            fail p.error_at("Duplicate declaration: $name")
+        }
+    }
+}
+
+struct EvalProgram { code: Vec<Instruction>, declarations: EvalDeclarations, strict: bool }
+
+fn eval_code(source: str, strict: bool, origin: str) -> EvalProgram fails { JsError } {
+    let p = Parser { tokens: lex(source)?, strict, origin: origin.clone(), evaluating: true }
+    p.declaration_body("")?
+    // The entry jump carries effective strictness including source directives.
+    let isolated = p.code[0].strict
+    EvalProgram { code: p.code, declarations: p.declarations, strict: isolated }
+}
+
+fn JSContext.eval_scope(mut ctx: JSContext, declarations: EvalDeclarations, scope: u64, frame: u64, isolated: bool, at: u64) -> Scope fails { JsError } {
+    let root = Scope { parent: scope, lexical: declarations.lexical.clone(), uninitialized: declarations.lexical.clone() }
+    for name in declarations.lexical.items_view() {
+        root.vars.insert(name.clone(),.Undefined)
+    }
+    // Check every name before introducing any variables into the caller.
+    for name in declarations.vars.items_view() {
+        if isolated { root.vars.insert(name.clone(),.Undefined); continue }
+        let i = scope
+        while true {
+            if ctx.scopes[i].lexical.contains(name) {
+                fail JsError { category: "SyntaxError", message: "Conflicting eval declaration: $name", offset: at }
+            }
+            if i == frame || i == 0 { break }
+            i = ctx.scopes[i].parent
+        }
+    }
+    if isolated { return root }
+    for name in declarations.vars.items_view() {
+        if !ctx.scopes[frame].vars.contains(name) { ctx.scopes[frame].vars.insert(name.clone(),.Undefined) }
+    }
+    root
+}
+
+fn JSContext.eval_source(mut ctx: JSContext, args: Vec<JSValue>, scope: u64, frame: u64, strict: bool, origin: str, depth: u64, at: u64) -> JSValue fails { JsError } {
+    if depth >= 128 { fail JsError { category: "RangeError", message: "Call depth limit", offset: at } }
+    let input = args.get_cloned(0) ?? JSValue.Undefined
+    if kind(input) != "string" { return input }
+    let source = JS_ToString(input)
+    if source.len() > ctx.remaining { fail JsError { message: "Instruction limit", offset: at, fatal: true } }
+    ctx.remaining -= source.len()
+    let program = match try eval_code(source,strict,origin) {
+        .Ok(script) => script.clone()
+        .Err(err) => { fail JsError { category: "SyntaxError", message: err.message.clone(), offset: err.offset, fatal: err.fatal } }
+    }
+    let isolated = program.strict
+    let local = ctx.eval_scope(program.declarations,scope,frame,isolated,at)?
+    let root = ctx.enter(local)
+    let owner = if isolated { root } else { frame }
+    // dispatch releases a block root. A strict eval owns a full frame.
+    defer { if isolated { let _parent = ctx.leave(root) } }
+    ctx.run_script(program.code,depth+1,owner,root)?
+}

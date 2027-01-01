@@ -217,6 +217,7 @@ pub fn JS_RunGC(mut ctx: JSContext, roots: Vec<JSValue>) -> GCStats {
             }
         }
     }
+    marks.visit(.Object { id: ctx.eval_fn })
     marks.visit(.Object { id: ctx.date_ctor })
     marks.visit(.Object { id: ctx.date_proto })
     marks.visit(.Object { id: ctx.regex_ctor })

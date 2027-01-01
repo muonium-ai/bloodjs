@@ -1,0 +1,64 @@
+namespace bloodjs
+
+test "direct eval uses the calling scope receiver and arguments" {
+    assert evaluate("function f(n) { let x=1; { let y=3; (eval)('x+=y+arguments[0]') } return x } f(6)")? == "10"
+    assert evaluate("let obj={n:4,f(x){return (()=>eval('this.n+arguments[0]'))()}};obj.f(3)")? == "7"
+    assert evaluate("function f(eval){return eval(...[3,4])} f((x,y)=>x+y)")? == "7"
+    assert evaluate("let a={toString(){throw 1}};eval(a)===a && eval()===undefined && eval(42)===42")? == "true"
+}
+
+test "indirect eval uses the global environment" {
+    assert evaluate("var x=1;function f(x){let e=eval;return [eval('x'),e('x'),(0,eval)('x'),eval?.('x'),({eval}).eval('x'),eval.call(null,'x')].join()}f(7)")? == "7,1,1,1,1,1"
+    assert evaluate("function f(){let x=9;(0,eval)('var x=4');return x}f()+x")? == "13"
+    assert evaluate("eval.name==='eval' && eval.length===1 && eval instanceof Function")? == "true"
+}
+
+test "eval separates lexical declarations from var and preserves strictness" {
+    assert evaluate("function f(){eval('var a=1;let b=2;function g(){return a+b}');return g()+':'+typeof b}f()")? == "3:undefined"
+    assert evaluate("function f(){'use strict';let a=1;eval('a++; var b=3');return a+':'+typeof b}f()")? == "2:undefined"
+    assert evaluate("eval(\"'use strict';var hidden=4\");typeof hidden")? == "undefined"
+    assert evaluate("try{eval(\"'use strict';unknown=1\")}catch(e){e instanceof ReferenceError}")? == "true"
+    assert evaluate("eval('let result=typeof x;var x=3;result')")? == "undefined"
+    assert evaluate("let z=1;try{eval('z;let z=2')}catch(e){e instanceof ReferenceError}")? == "true"
+}
+
+test "eval rejects malformed code and conflicting declarations before execution" {
+    assert evaluate("let x=1;try{eval('x=7;var x')}catch(e){e instanceof SyntaxError && x===1}")? == "true"
+    assert evaluate("let n=0;try{eval('n=1;let y;var y')}catch(e){e instanceof SyntaxError && n===0}")? == "true"
+    assert evaluate("try{eval('return 1')}catch(e){e instanceof SyntaxError}")? == "true"
+    assert evaluate("let marker={};try{eval('throw marker')}catch(e){e===marker}")? == "true"
+    assert evaluate("eval('let a=2;eval(\\\"a+5\\\")')")? == "7"
+}
+
+test "eval closures survive collection and temporary scripts release their code" {
+    let ctx = JS_NewContext()
+    let _start = JS_Eval(mut ctx,"function make(n){return eval('let i=n;()=>++i')}let next=make(40)")?
+    let before = JS_RunGC(mut ctx,[])
+    assert JS_ToString(JS_Eval(mut ctx,"next()")?) == "41"
+    let _again = JS_Eval(mut ctx,"for(let i=0;i<20;i++)eval('let x=i;x*2')")?
+    assert JS_GetGCStats(ctx).instructions == before.instructions
+    let _gc = JS_RunGC(mut ctx,[])
+    assert JS_ToString(JS_Eval(mut ctx,"next()")?) == "42"
+}
+
+test "eval shares instruction and recursion limits" {
+    let result = try evaluate("try{eval('1'.repeat(1000001))}catch(e){false}")
+    let .Err(err) = result else { assert false; return }
+    assert err.fatal
+    assert evaluate("let s='eval(s)';try{eval(s)}catch(e){e instanceof RangeError}")? == "true"
+}
+
+test "comma expressions preserve evaluation order and discard references" {
+    assert evaluate("let i=0,j=0;for(i=1,j=2;i<4;i++,j+=2){}[i,j].join()")? == "4,8"
+    assert evaluate("let n=0;function f(){return n++,n+1}f()")? == "2"
+    assert evaluate("let a=[5,6];a[0,1]")? == "6"
+    assert evaluate("let o={f(){return this}};(0,o.f)()===undefined")? == "true"
+    assert (try evaluate("let x={};(0,x.a)=4")).is_err()
+}
+
+test "eval declarations follow lexical scopes across loop and handler paths" {
+    assert evaluate("eval('let a=0;for(let n of [1,2])a+=n;let n=3;a+n')")? == "6"
+    assert evaluate("eval('for(var [key] of []){}; try{let a=1;throw a}catch(e){let a=e} let a=4;a');key===undefined")? == "true"
+    assert evaluate("eval('class A {m(){var inner=1}};new A().m()');typeof inner")? == "undefined"
+    assert evaluate("eval('let [x,y]=[3,4]; x+y')")? == "7"
+}

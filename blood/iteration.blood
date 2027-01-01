@@ -38,7 +38,7 @@ fn Parser.iteration(mut p: Parser, separator: u64, label: str, asynchronous: boo
     let reserve = p.code.len()
     if p.peek() == "var" { p.emit(.DeclareVar { name: p.tokens[lhs+1].text.clone() }) }
     p.pos = separator+1
-    p.expr(1)?
+    if values { p.expr(1)? } else { p.sequence()? }
     p.expect(")")?
     let body = p.pos
     // The loop scope owns the iterator across both the body and the
@@ -69,9 +69,11 @@ fn Parser.iteration(mut p: Parser, separator: u64, label: str, asynchronous: boo
             p.emit(current.clone())
             let names: Vec<str> = []
             p.binding_pattern(t,mut names)?
+            if t == "var" { for name in names { p.eval_declaration(t,name)? } }
             p.code[slot].op = .ReservePattern { names, lexical: t != "var" }
         } else {
             let name = p.name_token()?
+            if t == "var" { p.eval_declaration(t,name)? }
             p.emit(current.clone())
             p.emit(.Define { name, fixed: t == "const", lexical: t != "var" })
         }

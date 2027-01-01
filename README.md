@@ -281,6 +281,15 @@ its usual settings. To compare an existing release build, run
   `Function(...)` and `new Function(...)` compile parameter lists
   and a body in global scope using the existing script compiler.
   Function name inference and native function metadata are partial.
+- [Direct eval](blood/eval.blood) reads caller bindings, including local
+  `this` and `arguments`. Aliases, optional calls and `(0, eval)(source)`
+  evaluate in global scope. Lexical declarations stay local to the evaluated
+  script. Strict eval also isolates `var` and function declarations.
+  Non-string inputs pass through unchanged. Evaluated code uses the same
+  syntax subset as scripts and cannot reference an enclosing method's `super`.
+- Comma expressions evaluate operands from left to right and return the
+  last value. They work in parentheses, loop headers, computed property
+  access, template substitutions, conditions, return and throw statements.
   Borrowed array methods require an array receiver.
 - [Objects](blood/objects.blood) support constructor functions, class
   declarations, static and instance methods, getters, setters, prototype
@@ -358,8 +367,9 @@ across alternatives. Literal detection uses the previous
 token and can misclassify a slash after a control statement. Patterns
 allow 256 captures and up to 64 matcher levels including lookahead and lookbehind.
 
-Each evaluation has a one-million-instruction budget. Regex input and
-backtracking work count against this budget. Parse nesting and
+Each host evaluation has a one-million-instruction budget. Nested `eval`
+calls share it and charge for source bytes and executed instructions.
+Regex input and backtracking work also count against this budget. Parse nesting and
 combined call and handler depth are limited to 128. Syntax failures occur
 before execution. Instruction exhaustion bypasses script handlers and
 cleanup blocks. Collection does not run during script execution and there

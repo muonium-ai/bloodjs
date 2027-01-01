@@ -11,6 +11,7 @@ struct Scope {
     parent: u64 = 0
     captured: bool = false
     vars: Map<str,JSValue> = Map.new<str,JSValue>()
+    lexical: Set<str> = Set.new<str>()
     fixed: Set<str> = Set.new<str>()
 }
 struct Initializer { name: str, function_id: u64 }
@@ -88,6 +89,7 @@ pub struct JSContext {
     array_ctor: u64 = 0
     now_ms: f64 = 0.0
     zone_ms: f64 = 0.0
+    eval_fn: u64 = 0
     date_ctor: u64 = 0
     date_proto: u64 = 0
     regex_ctor: u64 = 0

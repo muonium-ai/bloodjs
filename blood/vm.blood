@@ -161,7 +161,7 @@ fn JSContext.dispatch(mut ctx: JSContext, start: u64, end: u64, depth: u64, fram
                 ctx.define_binding(mut stack,name,if lexical { scope } else { frame_id },fixed,lexical,at)?
             }
             .Store { name } => {
-                ctx.store_binding(mut stack,name,scope,at)?
+                ctx.store_binding(mut stack,name,scope,ins.strict,at)?
             }
             .Class { members, ctor, derived, implicit } => {
                 let parent = if derived { stack[stack.len()-members.len()-1].clone() } else { JSValue.Undefined }
@@ -268,11 +268,18 @@ fn JSContext.dispatch(mut ctx: JSContext, start: u64, end: u64, depth: u64, fram
             .Optional { receiver } => {
                 if optional_skip(mut stack,receiver,ctx.code[ins.target].op is .ChainEnd { deleting: true })? { pc = ins.target }
             }
-            .ChainEnd { .. } => {}
+            .ChainEnd { .. } | .SequenceEnd => {}
             .Function { form, .. } => {
                 let f = ctx.make_function(pc,scope,form)
                 stack.push(f)
                 pc = ins.target
+            }
+            .EvalCall { count, packed, origin } => {
+                let args = ctx.call_arguments(mut stack,count,packed,at)?
+                let callee = pop_value(mut stack)?
+                if callee is .Native { name: "eval" } {
+                    stack.push(ctx.eval_source(args,scope,frame_id,ins.strict,origin,depth,at)?)
+                } else { stack.push(ctx.call_value(callee,.Undefined,args,depth,at)?) }
             }
             .Call { count, packed, method, construct } => {
                 let args = ctx.call_arguments(mut stack,count,packed,at)?
@@ -294,8 +301,12 @@ pub fn JS_Eval(mut ctx: JSContext, source: str) -> JSValue fails { JsError } {
 pub fn JS_EvalScript(mut ctx: JSContext, source: str, path: str) -> JSValue fails { JsError } {
     let p = Parser { tokens: lex(source)?, origin: path.clone() }
     p.declaration_body("")?
-    let base = ctx.install_code(p.code)
     ctx.remaining = 1000000
+    ctx.run_script(p.code,0,0,0)?
+}
+
+fn JSContext.run_script(mut ctx: JSContext, code: Vec<Instruction>, depth: u64, frame: u64, root: u64) -> JSValue fails { JsError } {
+    let base = ctx.install_code(code)
     let before = ctx.functions.len()-ctx.free_functions.len()
     defer {
         // Scripts that created no functions leave no live bytecode references.
@@ -303,7 +314,9 @@ pub fn JS_EvalScript(mut ctx: JSContext, source: str, path: str) -> JSValue fail
             while ctx.code.len() > base { let _ins = try ctx.code.pop() }
         }
     }
-    ctx.execute(base,0,0)?
+    let flow = ctx.region(base,ctx.code.len(),depth,frame,root)?
+    let .Normal { value } = flow else { fail JsError { message: "Invalid script completion", offset: 0, fatal: true } }
+    value
 }
 
 fn JSContext.call_value(mut ctx: JSContext, callee: JSValue, receiver: JSValue, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
@@ -515,6 +528,7 @@ fn JSContext.invoke_native(mut ctx: JSContext, name: str, receiver: JSValue, arg
         let (step,_index) = ctx.collection_step(id,0,at)?
         ctx.step_object(step)
     }
+    "eval" => ctx.eval_source(args,0,0,false,"",depth,at)?
     "Function" => ctx.dynamic_function(args,depth,at)?
     "FunctionPrototype" => .Undefined
     "call" | "apply" | "bind" => ctx.function_method(name,receiver,args,depth,at)?
@@ -630,14 +644,15 @@ priv fn JSContext.define_binding(mut ctx: JSContext, mut stack: Vec<JSValue>, na
         fail JsError { message: "Duplicate declaration", offset: at }
     }
     ctx.scopes[i].vars.insert(name.clone(),v)
+    if lexical { let _lexical = ctx.scopes[i].lexical.insert(name.clone()) }
     if fixed { let _added = ctx.scopes[i].fixed.insert(name.clone()) }
 }
 
-fn JSContext.store_binding(mut ctx: JSContext, mut stack: Vec<JSValue>, name: str, scope: u64, at: u64) fails { JsError } {
+fn JSContext.store_binding(mut ctx: JSContext, mut stack: Vec<JSValue>, name: str, scope: u64, strict: bool, at: u64) fails { JsError } {
     let v = pop_value(mut stack)?
     let i = ctx.resolve(scope,name)
     if ctx.scopes[i].uninitialized.contains(name) { fail uninitialized_export(name,at) }
-    if i == 0 && !ctx.scopes[0].vars.contains(name) && ctx.in_module(scope) {
+    if i == 0 && !ctx.scopes[0].vars.contains(name) && (strict || ctx.in_module(scope)) {
         fail JsError { category: "ReferenceError", message: "$name is not defined", offset: at }
     }
     if ctx.scopes[i].fixed.contains(name) {

@@ -45,6 +45,7 @@ fn JSContext.init_objects(mut ctx: JSContext) {
 fn JSContext.object_id(ctx: JSContext, value: JSValue) -> u64 {
     match value {
         .Object { id } | .Bound { id } => id
+        .Native { name: "eval" } => ctx.eval_fn
         .Native { name: "Function" } => ctx.function_ctor
         .Native { name: "FunctionPrototype" } => ctx.function_proto
         .Function { id } => if id < ctx.functions.len() { ctx.functions[id].object } else { NO_OBJECT }
