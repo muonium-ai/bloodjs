@@ -176,7 +176,7 @@ fn ModuleGraph.link(graph: ModuleGraph, mut ctx: JSContext) fails { JsError } {
 }
 
 pub fn JS_EvalModule(mut ctx: JSContext, path: str) -> JSValue needs { std.sys.Fs } fails { JsError } {
-    ctx.remaining = 1000000
+    ctx.remaining = ctx.instruction_limit
     let file = std.path.normalize(path)
     let key = module_key(file,"js")
     let ns = ctx.begin_module(file,"js",true)?

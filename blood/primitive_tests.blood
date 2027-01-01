@@ -68,3 +68,9 @@ test "parameter closures retain their environment across body declarations and s
     assert evaluate("function* f(x=1,g=()=>x){yield g;eval('var x=3');yield x} let it=f(),get=it.next().value;it.next().value+get()")? == "4"
     assert evaluate("function f(a=eval('var c=1'),g=()=>c){var c=2;return c+g()} f()")? == "3"
 }
+
+test "UTF-16 concatenation repairs only the surrogates at the join" {
+    assert evaluate("let h='💡'[0],l='💡'[1],s=h+h+l+l; s.length===4&&!s.isWellFormed()&&s[0]===h&&s[3]===l&&s.codePointAt(1)===128161")? == "true"
+    assert evaluate("let h='💡'[0],l='💡'[1]; ('a'+h)+(l+'b')==='a💡b' && (h+l).isWellFormed()")? == "true"
+    assert evaluate("let s='abc💡';s.at(-2)===s[3]&&s.charCodeAt(-1)!==s.charCodeAt(-1)&&s.codePointAt(4)===56481")? == "true"
+}

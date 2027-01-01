@@ -81,6 +81,8 @@ struct Object {
     length: u64 = 0
 }
 
+const DEFAULT_INSTRUCTION_LIMIT: u64 = 1000000
+
 pub struct JSContext {
     timer_methods: Map<str,u64> = Map.new<str,u64>()
     timers: Vec<HostTimer> = []
@@ -144,7 +146,13 @@ pub struct JSContext {
     code: Vec<Instruction> = []
     trace: Vec<TraceFrame> = []
     output: str = ""
+    instruction_limit: u64 = DEFAULT_INSTRUCTION_LIMIT
     remaining: u64 = 0
+}
+
+/// Set the shared budget for each subsequent script or module evaluation.
+pub fn JS_SetInstructionLimit(mut ctx: JSContext, limit: u64) {
+    ctx.instruction_limit = limit
 }
 
 pub fn JS_NewContext() -> JSContext {
@@ -242,28 +250,11 @@ fn get_stored(ctx: JSContext, obj: JSValue, key: str) -> JSValue {
     if obj is .Big { .. } { return get_stored(ctx,.Object { id: ctx.big_proto },key) }
     if obj is .Number { .. } { return get_stored(ctx,.Object { id: ctx.number_proto },key) }
     if obj is .Bool { .. } { return get_stored(ctx,.Object { id: ctx.boolean_proto },key) }
-    if kind(obj) == "string" && key != "length" && !digit(byte_at(key,0)) {
-        return get_stored(ctx,.Object { id: ctx.string_proto },key)
-    }
-    if obj is .Text { s } {
-        let index = (try std.num.parse_u64(key)).ok() ?? std.u64.MAX
-        if key != "length" && (index == std.u64.MAX || "$index" != key) { return .Undefined }
-        let n = 0u64
-        for ch in s.chars() {
-            let code: u32 = ch
-            let width = if code >= 65536 { 2u64 } else { 1u64 }
-            if index < n+width {
-                let u = if width == 1 { code } else if index == n { 55296+(code-65536)/1024 } else { 56320+(code-65536)%1024 }
-                return unit_string([u])
-            }
-            n += width
-        }
-        if key == "length" { return num(n.to_f64()) }
-    }
-    if obj is .Units { data } {
-        if key == "length" { return num(data.len().to_f64()) }
-        if (try std.num.parse_u64(key)).ok() is .Some(i) && i < data.len() && "$i" == key {
-            return unit_string([data[i]])
+    if kind(obj) == "string" {
+        if key == "length" { return num(string_length(obj).to_f64()) }
+        if !digit(byte_at(key,0)) { return get_stored(ctx,.Object { id: ctx.string_proto },key) }
+        if (try std.num.parse_u64(key)).ok() is .Some(i) && "$i" == key && string_code(obj,i,false) is .Some(u) {
+            return unit_string([u])
         }
     }
     .Undefined

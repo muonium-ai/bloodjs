@@ -12,8 +12,8 @@ BLOODJS = ROOT / "blood/bloodjs"
 QJS = ROOT / "qjs"
 
 
-def run(*args):
-    result = subprocess.run(args, capture_output=True, check=True, timeout=15)
+def run(*args, timeout=15):
+    result = subprocess.run(args, capture_output=True, check=True, timeout=timeout)
     # QuickJS reports thrown timer callbacks on stderr but exits successfully.
     if "--std" in args and result.stderr:
         raise subprocess.CalledProcessError(result.returncode, args, stderr=result.stderr)
@@ -98,7 +98,7 @@ def cases():
             "test_using", "test_await_using",
         ):
             yield upstream_case(Path(tmp), "language", name)
-    for name in ("bigint", "closure", "language", "loop"):
+    for name in ("bigint", "builtin", "closure", "language", "loop"):
         yield ROOT / f"tests/test_{name}.js"
     yield ROOT / "examples/hello.js"
     yield ROOT / "examples/hello_module.js"
@@ -134,6 +134,10 @@ def main():
             if path.suffix == ".mjs" or path.name == "hello_module.js":
                 expected = run(QJS, "-m", path)
                 actual = run(BLOODJS, "-m", path)
+            elif path == ROOT / "tests/test_builtin.js":
+                # The rope stress case alone runs four 100,000-iteration loops.
+                expected = run(QJS, "--std", path)
+                actual = run(BLOODJS, "--std", "--max-steps", "16000000", path, timeout=60)
             elif path.name in {
                 "test_weak_map.js", "test_weak_map_cycles.js", "test_weak_ref.js",
                 "test_finalization_registry.js", "weak.js", "timers.js",

@@ -63,8 +63,8 @@ PROBES = {
 }
 
 
-def run(engine, *args):
-    return subprocess.run([engine, *args], cwd=ROOT, capture_output=True, timeout=15)
+def run(engine, *args, timeout=15):
+    return subprocess.run([engine, *args], cwd=ROOT, capture_output=True, timeout=timeout)
 
 
 if __name__ == "__main__":
@@ -83,5 +83,8 @@ if __name__ == "__main__":
         path = f"tests/test_{suite}.js"
         flags = {"builtin": ["--std"], "intl": ["--experimental"]}.get(suite, [])
         ref = run(qjs, *flags, path)
-        other = run(blood, *flags, path) if suite == "builtin" else run(blood, path)
+        if suite == "builtin":
+            other = run(blood, "--std", "--max-steps", "16000000", path, timeout=60)
+        else:
+            other = run(blood, path)
         print(path, ref.returncode, other.returncode, other.stderr.decode().splitlines()[:1])

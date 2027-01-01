@@ -47,16 +47,30 @@ fn JSContext.init_string_proto(mut ctx: JSContext) {
 
 fn JSContext.string_call(mut ctx: JSContext, receiver: JSValue, name: str, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
     if nullish(receiver) { fail JsError { message: "Missing string receiver", offset: at } }
-    let value = receiver.clone()
     if name == "toString" || name == "valueOf" {
-        value = ctx.unbox(receiver)
-        if kind(value) != "string" { fail JsError { message: "Expected string receiver", offset: at } }
-        return value
+        let raw = ctx.unbox(receiver)
+        if kind(raw) != "string" { fail JsError { message: "Expected string receiver", offset: at } }
+        return raw
     }
-    if kind(value) != "string" {
-        value = ctx.primitive(receiver,true,depth+1,at)?
-        if value is .Symbol { .. } { fail symbol_error(at) }
-        if kind(value) != "string" { value = string(JS_ToString(value)) }
+    if kind(receiver) == "string" { return ctx.string_operation(receiver,name,args,depth,at)? }
+    let value = ctx.primitive(receiver,true,depth+1,at)?
+    if value is .Symbol { .. } { fail symbol_error(at) }
+    if kind(value) != "string" { value = string(JS_ToString(value)) }
+    ctx.string_operation(value,name,args,depth,at)?
+}
+
+fn JSContext.string_operation(mut ctx: JSContext, value: JSValue, name: str, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
+    if name == "charAt" || name == "charCodeAt" || name == "codePointAt" || name == "at" {
+        let arg = args.get_cloned(0) ?? JSValue.Undefined
+        let pos = integer(ctx.numeric_argument(arg,depth,at)?)
+        if name == "at" && pos < 0.0 { pos += string_length(value).to_f64() }
+        if pos >= 0.0 && pos < std.u64.MAX.to_f64() && string_code(value,pos.to_u64(),name == "codePointAt") is .Some(code) {
+            if name == "charAt" || name == "at" { return unit_string([code]) }
+            return num(code.to_f64())
+        }
+        if name == "charAt" { return string("") }
+        if name == "charCodeAt" { return num(std.f64.NAN) }
+        return .Undefined
     }
     if name == "normalize" {
         let arg = args.get_cloned(0) ?? JSValue.Undefined
@@ -64,7 +78,7 @@ fn JSContext.string_call(mut ctx: JSContext, receiver: JSValue, name: str, args:
         if form != "NFC" && form != "NFD" && form != "NFKC" && form != "NFKD" {
             fail JsError { category: "RangeError", message: "Invalid normalization form", offset: at }
         }
-        if value is .Text { s } && std.text.is_ascii(s) { return value }
+        if value is .Text { s } && std.text.is_ascii(s) { return value.clone() }
         return normalize_units(text_units(value),form,mut ctx.remaining,at)?
     }
     if name == "toLowerCase" || name == "toUpperCase" {
@@ -99,19 +113,6 @@ fn JSContext.unit_method(mut ctx: JSContext, data: Vec<u32>, name: str, args: Ve
     let second = args.get_cloned(1) ?? JSValue.Undefined
     let length = data.len()
     match name {
-        "charAt" | "charCodeAt" | "codePointAt" | "at" => {
-            let pos = integer(first)
-            if name == "at" && pos < 0.0 { pos += length.to_f64() }
-            if pos < 0.0 || pos >= length.to_f64() {
-                if name == "charAt" { return string("") }
-                if name == "charCodeAt" { return num(std.f64.NAN) }
-                return .Undefined
-            }
-            let i = pos.to_u64()
-            if name == "charCodeAt" { return num(data[i].to_f64()) }
-            if name == "codePointAt" { return num(point_at(data,i).to_f64()) }
-            unit_string([data[i]])
-        }
         "slice" | "substring" => {
             let start = if name == "slice" { array_position(first,length) } else { unit_position(number(first),length) }
             let end = if second is .Undefined { length } else if name == "slice" { array_position(second,length) }

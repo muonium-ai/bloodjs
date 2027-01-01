@@ -3,10 +3,25 @@ namespace bloodjs
 pub fn main() fails { std.sys.IoError, std.Malformed, JsError } {
     provide { std.sys.Host } {
         let raw = std.os.args()
-        let stats = !raw.is_empty() && raw[0] == "--gc-stats"
-        let options = if stats { raw.slice(1,raw.len()) } else { raw }
-        let standard = !options.is_empty() && options[0] == "--std"
-        let args = if standard { options.slice(1,options.len()) } else { options }
+        let stats = false
+        let standard = false
+        let limit = DEFAULT_INSTRUCTION_LIMIT
+        let i = 0u64
+        while i < raw.len() {
+            if raw[i] == "--gc-stats" { stats = true }
+            else if raw[i] == "--std" { standard = true }
+            else if raw[i] == "--max-steps" {
+                i += 1
+                let arg = raw.get_cloned(i) ?? ""
+                let .Some(n) = (try std.num.parse_u64(arg)).ok() else {
+                    std.sys.Stdio.eprintln("Expected unsigned --max-steps value")
+                    fail JsError { message: "Expected unsigned --max-steps value", offset: 0 }
+                }
+                limit = n
+            } else { break }
+            i += 1
+        }
+        let args = raw.slice(i,raw.len())
         let show = args.len() == 2 && args[0] == "-p"
         let module = (args.len() == 2 && args[0] == "-m") || (args.len() == 1 && args[0].ends_with(".mjs"))
         let source = if module { args[args.len()-1].clone() }
@@ -14,8 +29,9 @@ pub fn main() fails { std.sys.IoError, std.Malformed, JsError } {
             else if args.len() == 2 && args[0] == "-e" { args[1].clone() }
             else if args.len() == 1 && args[0] != "-e" && args[0] != "-p" && args[0] != "-m" { std.sys.Fs.read_text(args[0])? }
             else if args.is_empty() { std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()? }
-            else { fail JsError { message: "Usage: bloodjs [--gc-stats] [--std] [-e script | -p file | -m module | file]", offset: 0 } }
+            else { fail JsError { message: "Usage: bloodjs [--gc-stats] [--std] [--max-steps N] [-e script | -p file | -m module | file]", offset: 0 } }
         let ctx = JS_NewContext()
+        JS_SetInstructionLimit(mut ctx,limit)
         if standard { ctx.enable_std() }
         let now = std.sys.Clock.wall()
         let offset = (try std.sys.Clock.zone_offset(now)).ok() ?? 0

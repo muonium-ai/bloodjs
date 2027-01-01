@@ -66,11 +66,63 @@ fn unit_compare(a: JSValue, b: JSValue) -> i64 {
     x.len().to_i64()-y.len().to_i64()
 }
 
+fn join_units(left: Vec<u32>, right: Vec<u32>) -> JSValue {
+    // At least one operand has an isolated surrogate. Only a high/low
+    // pair across the join could restore a well-formed UTF-8 string.
+    let repair = !left.is_empty() && !right.is_empty() && high_unit(left[left.len()-1]) && low_unit(right[0])
+    let data = Vec.with_capacity<u32>(left.len()+right.len())
+    data.append_copy(left)
+    data.append_copy(right)
+    if repair { return unit_string(data) }
+    .Units { data }
+}
+
 fn text_concat(a: JSValue, b: JSValue) -> JSValue {
-    if !(a is .Units { .. } || b is .Units { .. }) { return string("${JS_ToString(a)}${JS_ToString(b)}") }
-    let data = text_units(a)
-    for u in text_units(b) { data.push(u) }
-    unit_string(data)
+    if a is .Units { data: left } {
+        if b is .Units { data: right } { return join_units(left,right) }
+        return join_units(left,text_units(b))
+    }
+    if b is .Units { data } { return join_units(text_units(a),data) }
+    if a is .Text { s: x } && b is .Text { s: y } { return .Text { s: "$x$y" } }
+    .Text { s: "${JS_ToString(a)}${JS_ToString(b)}" }
+}
+
+fn string_length(value: JSValue) -> u64 {
+    if value is .Units { data } { return data.len() }
+    let n = 0u64
+    if value is .Text { s } {
+        if std.text.is_ascii(s) { return s.len() }
+        for ch in s.chars() {
+            let code: u32 = ch
+            n += if code >= 65536 { 2 } else { 1 }
+        }
+    }
+    n
+}
+
+// Stop at the requested UTF-16 position. A low surrogate indexed on
+// its own stays a single unit even for codePointAt.
+fn string_code(value: JSValue, index: u64, point: bool) -> Option<u32> {
+    if value is .Units { data } && index < data.len() {
+        return .Some(if point { point_at(data,index) } else { data[index] })
+    }
+    if value is .Text { s } && index < s.len() {
+        if std.text.is_ascii(s) { return .Some(s.byte(index).to_u32()) }
+        let n = 0u64
+        for ch in s.chars() {
+            let code: u32 = ch
+            if n == index {
+                if point || code < 65536 { return .Some(code) }
+                return .Some(55296+(code-65536)/1024)
+            }
+            if code >= 65536 {
+                n += 1
+                if n == index { return .Some(56320+(code-65536)%1024) }
+            }
+            n += 1
+        }
+    }
+    .None
 }
 
 fn string_factory(name: str, args: Vec<JSValue>, at: u64) -> JSValue fails { JsError } {

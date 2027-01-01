@@ -1,8 +1,8 @@
 # BloodJS compatibility with QuickJS
 
-BloodJS matched QuickJS on all 47 selected probes and 184 comparison
-scripts. **Full functional parity remains open.** Two of
-the six upstream test files still fail, and Test262 coverage is unmeasured.
+BloodJS matched QuickJS on all 47 selected probes and 186 comparison
+scripts. **Full functional parity remains open.** The upstream
+Intl suite still fails, and Test262 coverage is unmeasured.
 
 The [earlier comparison](COMPARISON.md) records compatibility, performance
 and binary size at `36d7b06`. Its timing and size measurements apply to that revision.
@@ -12,9 +12,9 @@ and binary size at `36d7b06`. Its timing and size measurements apply to that rev
 | Check | Result |
 | --- | --- |
 | [Selected feature probes](feature_probes.py) | 47/47 matched |
-| [Comparison scripts](compare.py), including Muon JS fixtures | 184/184 matched |
-| BloodJS internal tests | 273/273 passed in each of development, release and AddressSanitizer builds |
-| Complete upstream QuickJS test files exercised | 4/6 passed |
+| [Comparison scripts](compare.py), including Muon JS fixtures | 186/186 matched |
+| BloodJS internal tests | 276/276 passed in each of development, release and AddressSanitizer builds |
+| Complete upstream QuickJS test files exercised | 5/6 passed |
 | ECMAScript Test262 | Unmeasured |
 
 The comparison scripts include 14 functions extracted from the upstream
@@ -27,8 +27,10 @@ language file, including boxed primitive equality and parameter scope checks.
 The comparison runner also checks 20 complete functions from the built-in
 suite independently, including `test_function()`, `test_array()`, `test_math()`,
 `test_eval()`, `test_regexp()`, `test_json()`, `test_map()` and
-`test_line_column_numbers()`. The last of these runs separately because the
-full suite exhausts its instruction budget before reaching it.
+`test_line_column_numbers()`. The complete built-in file also passes with
+`--max-steps 16000000` on BloodJS. Its string stress test builds and reads
+100,000 UTF-16 units in each direction. The default one-million-step budget
+still stops in `rope_concat()`. Only this file uses the higher budget.
 Both engines run the built-in file and its isolated weak collection tests
 with `--std`. The isolated `test_weak_map()`, `test_weak_map_cycles()` and
 `test_weak_ref()` checks pass. A separate [weak reference script](tests/weak.js)
@@ -52,18 +54,18 @@ JavaScript behavior that matches QuickJS.
 | --- | --- |
 | [test_bigint.js](../tests/test_bigint.js) | Passed |
 | [test_language.js](../tests/test_language.js) | Passed |
-| [test_builtin.js](../tests/test_builtin.js) | Instruction limit in `rope_concat()` while building a 100,000-character string |
+| [test_builtin.js](../tests/test_builtin.js) | Passed with `--std --max-steps 16000000` |
 | [test_closure.js](../tests/test_closure.js) | Passed |
 | [test_loop.js](../tests/test_loop.js) | Passed |
 | [test_intl.js](../tests/test_intl.js) | `Intl` is undefined at byte 2129 |
 
-These are the first observed errors. Rerun each file after fixing a failure
-to uncover any remaining cases.
+The Intl result identifies the first observed error. Later checks in that file
+remain unverified.
 
 ## Roadmap
 
-1. **Pass all six upstream files.** Next address large string concatenation,
-   indexed reads and the instruction budget in the built-in suite, plus `Intl`.
+1. **Pass all six upstream files.** Next implement `Intl` and rerun the
+   upstream internationalization suite.
 2. Establish a Test262 baseline. Record the suite revision, enabled features,
    passes, failures, skips and timeouts so future runs are comparable.
 3. Use failures to prioritize ECMAScript work. Known gaps include computed

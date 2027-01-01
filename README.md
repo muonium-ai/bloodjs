@@ -31,6 +31,7 @@ make blood-release
 ./blood/bloodjs --gc-stats blood/tests/fields.js
 ./blood/bloodjs --std blood/tests/weak.js
 ./blood/bloodjs --std blood/tests/timers.js
+./blood/bloodjs --std --max-steps 16000000 tests/test_builtin.js
 echo 'print(6 * 7)' | ./blood/bloodjs
 ```
 
@@ -45,7 +46,8 @@ The optional leading `--gc-stats` flag collects after evaluation and reports
 before and after counts on standard error. Counts refer to live slots and
 bytecode instructions, not bytes.
 
-The CLI accepts `--std` after any `--gc-stats` flag. This exposes
+The CLI accepts `--std`, `--gc-stats` and `--max-steps N` in any order
+before the input. The `--std` option exposes
 `std.gc()` and enables reachability checks on `WeakRef.deref()`.
 The CLI traces active scopes, call operands and iterators to update weak
 references and queue cleanup work. It defers slot reuse and bytecode
@@ -165,7 +167,9 @@ regenerate [the tables](blood/unicode_data.blood) after updating QuickJS's
 Both comparison targets build development BloodJS and C QuickJS and use
 Python 3 to compare output and final values. Module fixtures and
 `examples/hello_module.js` run with `-m` on both engines and compare output.
-Both also run 15 complete functions from this checkout’s `tests/test_builtin.js`
+Both run the full `tests/test_builtin.js` with `--std`. BloodJS uses
+`--max-steps 16000000` for this file to cover the 100,000-unit string test.
+The runner separately checks 20 functions from this checkout’s built-in suite
 with their assertion helpers and dependencies. These include the function,
 array, string, math, number, eval, JSON, Map, RegExp and source position tests. Override the sibling checkout
 with `MUON_JS=/path/to/muon-js`. The [comparison runner](blood/compare.py)
@@ -181,8 +185,8 @@ named expressions and eight exception tests. It also runs the
 `test_builtin.js`. These cover array mutation and stable sorting, UTF-16
 indexing, number formatting, a 100-level JSON round trip and a pattern
 with 10,000 nested groups. For the latter fixture the runner gives the C
-QuickJS reference process a 6,000,000-byte stack limit. BloodJS runs with
-its usual settings. To compare an existing release build, run
+QuickJS reference process a 6,000,000-byte stack limit. BloodJS uses its default instruction
+budget for that isolated RegExp fixture. To compare an existing release build, run
 `python3 blood/compare.py ../muon-js` with both executables present.
 
 ## Port status
@@ -496,8 +500,10 @@ alternatives. Literal detection uses the previous
 token and can misclassify a slash after a control statement. Patterns
 allow 256 captures and up to 64 matcher levels including lookahead and lookbehind.
 
-Each host evaluation has a one-million-instruction budget. Nested `eval`
-calls share it and charge for source bytes and executed instructions.
+Each script or module evaluation starts with a fresh budget of one million
+steps by default. Set a different budget with `--max-steps N` on the CLI or
+`JS_SetInstructionLimit(mut ctx, limit)` before evaluation in Blood.
+Nested `eval` calls share it and charge for source bytes and executed instructions.
 Regex input, backtracking and non-ASCII normalization output before
 composition also count against this budget. Parse nesting and
 combined call and handler depth are limited to 128. Syntax failures occur

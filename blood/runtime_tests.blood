@@ -305,3 +305,24 @@ test "derived fields run after super on the effective receiver" {
     assert evaluate("class A extends Array{n=this.length}new A(1,2,3).n")? == "3"
     assert evaluate("class A{get x(){return this.n}set x(v){this.n=v}}class B extends A{n=1;f(){super.x+=2;return super.x++ + ++super.x}}new B().f()")? == "8"
 }
+
+test "host instruction limits reset per evaluation and nested eval shares fuel" {
+    let ctx = JS_NewContext()
+    assert ctx.instruction_limit == 1000000
+    JS_SetInstructionLimit(mut ctx,50)
+    let result = try JS_Eval(mut ctx,"eval('for(let i=0;i<100;i++){}')")
+    assert result is .Err(err) && err.fatal && err.message == "Instruction limit"
+    assert JS_ToString(JS_Eval(mut ctx,"21*2")?) == "42"
+    JS_SetInstructionLimit(mut ctx,5000)
+    assert JS_ToString(JS_Eval(mut ctx,"let x=0;for(let i=0;i<100;i++)x++;x")?) == "100"
+}
+
+test "module evaluation respects the host instruction limit" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("limit.js","for(let i=0;i<100;i++){}")?
+        let ctx = JS_NewContext()
+        JS_SetInstructionLimit(mut ctx,20)
+        let result = try JS_EvalModule(mut ctx,"limit.js")
+        assert result is .Err(err) && err.fatal && err.message.ends_with("Instruction limit")
+    }
+}
