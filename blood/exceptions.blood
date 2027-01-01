@@ -68,12 +68,14 @@ fn JSContext.protected_block(mut ctx: JSContext, handler: Handler, pc: u64, end:
 
 fn JSContext.init_errors(mut ctx: JSContext) {
     let parent = OBJECT_PROTO
-    for name in ["Error","TypeError","ReferenceError","RangeError","SyntaxError","URIError","EvalError"] {
+    for name in ["Error","TypeError","ReferenceError","RangeError","SyntaxError","URIError","EvalError","AggregateError","SuppressedError"] {
         let ctor = JSValue.Native { name: name.clone() }
         let id = ctx.heap.len()
         ctx.heap.push(Object { array: false, prototype: OBJECT_PROTO })
         ctx.error_ctors.insert(name.clone(),id)
         ctx.heap[id].native_name = name.clone()
+        ctx.function_info(id,name,if name == "AggregateError" { 2.0 } else if name == "SuppressedError" { 3.0 } else { 1.0 })
+        if name != "Error" { ctx.heap[id].prototype = ctx.error_ctors.lookup("Error") ?? OBJECT_PROTO }
         let proto = ctx.heap.len()
         ctx.heap.push(Object { array: false, prototype: parent })
         ctx.heap[id].fields.insert("prototype",.Object { id: proto })
@@ -82,25 +84,78 @@ fn JSContext.init_errors(mut ctx: JSContext) {
         ctx.heap[proto].fields.insert("message",string(""))
         if name == "Error" {
             parent = proto
+            ctx.heap[id].fields.insert("isError",.Native { name: "isError" })
             ctx.heap[proto].fields.insert("toString",.Native { name: "errorToString" })
         }
         ctx.scopes[0].vars.insert(name.clone(),ctor)
     }
 }
 
-fn JSContext.make_error(mut ctx: JSContext, name: str, message: str) -> JSValue {
-    let ctor = JSValue.Native { name: name.clone() }
-    let proto = ctx.object_id(JS_GetProperty(ctx,ctor,"prototype"))
-    let obj = ctx.with_proto(proto)
-    let _ok = JS_SetProperty(mut ctx,obj,"message",string(message))
+// The marker is independent of the object's prototype and user-visible
+// properties, including a replaced toString method.
+fn JSContext.error_object(mut ctx: JSContext, name: str) -> JSValue {
+    let proto = ctx.object_id(JS_GetProperty(ctx,.Native { name: name.clone() },"prototype"))
+    let id = ctx.store_object(Object { array: false, prototype: proto, error: true })
+    .Object { id }
+}
+
+fn JSContext.error_field(mut ctx: JSContext, obj: JSValue, key: str, value: JSValue) {
     let id = ctx.object_id(obj)
-    let _hidden = ctx.heap[id].hidden.insert("message")
+    ctx.heap[id].fields.insert(key.clone(),value.clone())
+    let _hidden = ctx.heap[id].hidden.insert(key.clone())
+}
+
+fn JSContext.make_error(mut ctx: JSContext, name: str, message: str) -> JSValue {
+    let obj = ctx.error_object(name)
+    ctx.error_field(obj,"message",string(message))
     obj
 }
 
 fn JSContext.is_error(ctx: JSContext, v: JSValue) -> bool {
-    if !(v is .Object { .. }) { return false }
-    JS_GetProperty(ctx,v,"toString") is .Native { name: "errorToString" }
+    v is .Object { id } && id < ctx.heap.len() && ctx.heap[id].error
+}
+
+fn JSContext.error_text(mut ctx: JSContext, input: JSValue, depth: u64, at: u64) -> JSValue fails { JsError } {
+    let value = ctx.primitive(input,true,depth+1,at)?
+    if kind(value) == "string" { value } else { string(JS_ToString(value)) }
+}
+
+fn JSContext.error_constructor(mut ctx: JSContext, name: str, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
+    let obj = ctx.error_object(name)
+    let pos = if name == "AggregateError" { 1u64 } else if name == "SuppressedError" { 2u64 } else { 0u64 }
+    if pos < args.len() && !(args[pos] is .Undefined) {
+        let message = ctx.error_text(args[pos],depth,at)?
+        ctx.error_field(obj,"message",message)
+    }
+    if pos+1 < args.len() {
+        let options = args[pos+1].clone()
+        if ctx.owner(ctx.object_id(options),"cause") < ctx.heap.len() {
+            let cause = ctx.read_member(options,"cause",depth+1,at)?
+            ctx.error_field(obj,"cause",cause)
+        }
+    }
+    if name == "AggregateError" {
+        let list = ctx.allocate(true)
+        ctx.spread_into(list,args.get_cloned(0) ?? JSValue.Undefined,depth,at)?
+        ctx.error_field(obj,"errors",list)
+    } else if name == "SuppressedError" {
+        ctx.error_field(obj,"error",args.get_cloned(0) ?? JSValue.Undefined)
+        ctx.error_field(obj,"suppressed",args.get_cloned(1) ?? JSValue.Undefined)
+    }
+    obj
+}
+
+// Script conversion observes inherited getters. Host diagnostics below
+// must remain usable without invoking any script code.
+fn JSContext.error_string(mut ctx: JSContext, receiver: JSValue, depth: u64, at: u64) -> JSValue fails { JsError } {
+    if !reference_value(receiver) { fail JsError { message: "Expected error object", offset: at } }
+    let label = ctx.read_member(receiver,"name",depth+1,at)?
+    let name = if label is .Undefined { string("Error") } else { ctx.error_text(label,depth,at)? }
+    let detail = ctx.read_member(receiver,"message",depth+1,at)?
+    let message = if detail is .Undefined { string("") } else { ctx.error_text(detail,depth,at)? }
+    if name is .Text { s: "" } { return message }
+    if message is .Text { s: "" } { return name }
+    text_concat(text_concat(name,string(": ")),message)
 }
 
 fn JSContext.describe(ctx: JSContext, v: JSValue) -> str {

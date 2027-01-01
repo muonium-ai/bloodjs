@@ -342,7 +342,7 @@ fn JSContext.invoke(mut ctx: JSContext, callee: JSValue, receiver: JSValue, args
             ctx.array_method(id,name,args,at,depth)?
         }
         .Native { name } => {
-            ctx.invoke_native(name,callee,receiver,args,depth,at,constructing)?
+            ctx.invoke_native(name,receiver,args,depth,at,constructing)?
         }
         .Function { id } => {
             if id >= ctx.functions.len() { fail JsError { message: "Invalid function", offset: at } }
@@ -486,7 +486,7 @@ fn JSContext.super_member(mut ctx: JSContext, ins: Instruction, mut stack: Vec<J
     }
 }
 
-fn JSContext.invoke_native(mut ctx: JSContext, name: str, callee: JSValue, receiver: JSValue, args: Vec<JSValue>, depth: u64, at: u64, constructing: bool) -> JSValue fails { JsError } {
+fn JSContext.invoke_native(mut ctx: JSContext, name: str, receiver: JSValue, args: Vec<JSValue>, depth: u64, at: u64, constructing: bool) -> JSValue fails { JsError } {
     if ctx.binary_ctors.contains(name) {
         if !constructing { fail JsError { message: "$name requires new", offset: at } }
         return ctx.new_binary(name,args,depth,at)?
@@ -500,14 +500,7 @@ fn JSContext.invoke_native(mut ctx: JSContext, name: str, callee: JSValue, recei
     if name.starts_with("Map.") || name.starts_with("Set.") || name.starts_with("WeakMap.") || name.starts_with("WeakSet.") {
         return ctx.collection_method(name,receiver,args,depth,at)?
     }
-    if ctx.error_ctors.contains(name) {
-        if args.is_empty() || args[0] is .Undefined {
-            let proto = ctx.object_id(JS_GetProperty(ctx,callee,"prototype"))
-            return ctx.with_proto(proto)
-        }
-        let message = ctx.describe(args[0])
-        return ctx.make_error(name,message)
-    }
+    if ctx.error_ctors.contains(name) { return ctx.error_constructor(name,args,depth,at)? }
     match name {
     "Map" | "Set" | "WeakMap" | "WeakSet" => {
         if !constructing { fail JsError { message: "$name requires new", offset: at } }
@@ -534,7 +527,7 @@ fn JSContext.invoke_native(mut ctx: JSContext, name: str, callee: JSValue, recei
     "fromCodePoint" | "fromCharCode" => string_factory(name,args,at)?
     "from" | "of" => ctx.array_factory(name,args,depth,at)?
     "Promise" => { fail JsError { message: "Promise requires new", offset: at } }
-    "then" | "catch" | "finally" | "resolve" | "reject" | "race" | "all" | "allSettled" | "withResolvers" =>
+    "then" | "catch" | "finally" | "resolve" | "reject" | "race" | "any" | "try" | "all" | "allSettled" | "withResolvers" =>
         ctx.promise_method(name,receiver,args,depth,at)?
     "RegExp" => ctx.new_regex(args,constructing,at)?
     "regexExec" | "regexTest" | "regexString" => ctx.regex_call(receiver,name,args,at)?
@@ -550,7 +543,8 @@ fn JSContext.invoke_native(mut ctx: JSContext, name: str, callee: JSValue, recei
         if name == "Number" { num(number(v)) }
         else if kind(v) == "string" { v } else { string(JS_ToString(v)) }
     }
-    "errorToString" => string(ctx.describe(receiver))
+    "isError" => boolean(ctx.is_error(args.get_cloned(0) ?? JSValue.Undefined))
+    "errorToString" => ctx.error_string(receiver,depth,at)?
     "propertyIsEnumerable" => {
         let key = ctx.property_key(args.get_cloned(0) ?? JSValue.Undefined,depth,at)?
         let id = ctx.object_id(receiver)

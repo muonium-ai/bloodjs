@@ -65,3 +65,68 @@ test "unhandled rejections survive GC and are reported once after late handlers"
 test "deferred resolution survives queue compaction" {
     assert run_jobs("let d=Promise.withResolvers();let n=0;for(let i=0;i<600;i++)d.promise.then(x=>n+=x);d.promise.then(()=>print(n));d.resolve(2);d.reject(1)")? == "1200\n"
 }
+
+test "Promise.any fulfills once and handles all its inputs" {
+    let ctx = JS_NewContext()
+    let _v = JS_Eval(mut ctx,"let a=Promise.withResolvers();Promise.any([a.promise,Promise.reject(2),3,4]).then(print);a.reject(5);print('sync')")?
+    assert JS_TakeOutput(mut ctx) == "sync\n"
+    JS_RunJobs(mut ctx)?
+    assert JS_TakeOutput(mut ctx) == "3\n"
+    assert JS_TakeUnhandledRejections(mut ctx).is_empty()
+    assert run_jobs("Promise.any([{then(ok,fail){fail(2);ok(1)}}, {then(ok){ok(7)}}]).then(print)")? == "7\n"
+    assert run_jobs("Promise.any(new Set([9,10])).then(print)")? == "9\n"
+}
+
+test "Promise.any preserves ordered reasons through GC and late settlement" {
+    let ctx = JS_NewContext()
+    let _v = JS_Eval(mut ctx,"let d=Promise.withResolvers();Promise.any([d.promise,Promise.reject({id:2})]).catch(e=>print(e instanceof AggregateError,e.errors[0].id,e.errors[1].id))")?
+    JS_RunJobs(mut ctx)?
+    assert JS_TakeOutput(mut ctx).is_empty()
+    let _gc = JS_RunGC(mut ctx,[])
+    let _reject = JS_Eval(mut ctx,"d.reject({id:1})")?
+    while JS_ExecutePendingJob(mut ctx)? { let _collected = JS_RunGC(mut ctx,[]) }
+    assert JS_TakeOutput(mut ctx) == "true 1 2\n"
+    assert JS_TakeUnhandledRejections(mut ctx).is_empty()
+}
+
+test "Promise.any distinguishes exhausted iterables from thrown iterator errors" {
+    assert run_jobs("Promise.any([]).catch(e=>print(e.name,e.errors.length,Object.hasOwn(e,'message')));print('now')")? == "now\nAggregateError 0 false\n"
+    assert run_jobs("function* g(){yield 1;throw 'stop'}Promise.any(g()).catch(print)")? == "stop\n"
+    assert run_jobs("Promise.any({}).catch(e=>print(e instanceof TypeError))")? == "true\n"
+    let ctx = JS_NewContext()
+    let _v = JS_Eval(mut ctx,"Promise.any([Promise.reject('a'),Promise.reject('b')])")?
+    JS_RunJobs(mut ctx)?
+    let _gc = JS_RunGC(mut ctx,[])
+    let reasons = JS_TakeUnhandledRejections(mut ctx)
+    assert reasons.len() == 1
+    let errors = JS_GetProperty(ctx,reasons[0],"errors")
+    assert JS_ToString(JS_GetProperty(ctx,errors,"1")) == "b"
+}
+
+test "Promise.try calls synchronously and adopts values, thenables and exceptions" {
+    assert run_jobs("Promise.try((a,b)=>{print('call');return a+b},2,3).then(print);print('after')")? == "call\nafter\n5\n"
+    assert run_jobs("let e={};Promise.try(()=>{throw e}).catch(x=>print(x===e));Promise.try().catch(e=>print(e instanceof TypeError))")? == "true\ntrue\n"
+    assert run_jobs("Promise.try(()=>({then(f){print('then');f(9)}})).then(print);print('now')")? == "now\nthen\n9\n"
+    assert run_jobs("Promise.try(()=>Promise.reject(3)).catch(print)")? == "3\n"
+    assert run_jobs("Promise.try(()=>({get then(){throw 4}})).catch(print)")? == "4\n"
+}
+
+test "AggregateError copies iterables and distinguishes omitted and undefined causes" {
+    assert evaluate("let a=[1,2],e=AggregateError(a,'failed',{cause:undefined});a[0]=5;[e.errors.join(),e.message,Object.hasOwn(e,'cause'),Object.keys(e).length].join()")? == "1,2,failed,true,0"
+    assert evaluate("let e=new AggregateError('a😀');[e.errors.length,e instanceof Error,e instanceof AggregateError,Object.hasOwn(e,'cause')].join()")? == "2,true,true,false"
+    assert evaluate("let d=Object.getOwnPropertyDescriptor(AggregateError([]),'errors');[d.writable,d.enumerable,d.configurable].join()")? == "true,false,true"
+    assert evaluate("try{AggregateError({length:1})}catch(e){e instanceof TypeError}")? == "true"
+    assert evaluate("let log='';function* g(){log+='i';yield 1}AggregateError(g(),{toString(){log+='m';return 'x'}},{get cause(){log+='c';return 2}});log")? == "mci"
+}
+
+test "Error branding and non-enumerable error data survive collection" {
+    let ctx = JS_NewContext()
+    let _v = JS_Eval(mut ctx,"let e=SuppressedError(Error('new',{cause:{id:1}}),{id:2},'cleanup');e.toString=null")?
+    let _gc = JS_RunGC(mut ctx,[])
+    assert JS_ToString(JS_Eval(mut ctx,"[Error.isError(e),e.error.cause.id,e.suppressed.id,e.message,Object.keys(e).join()].join()")?) == "true,1,2,cleanup,toString"
+    assert evaluate("let e=Object.setPrototypeOf(new TypeError(),null);[Error.isError(e),Error.isError(Error.prototype),Error.isError(Object.create(Error.prototype))].join()")? == "true,false,false"
+    assert evaluate("class Fault extends Error{}let e=new Fault('x',{cause:7});Error.isError(e)&&e instanceof Fault&&e.cause===7")? == "true"
+    assert evaluate("let opts=Object.create({cause:3});TypeError(undefined,opts).cause")? == "3"
+    assert evaluate("try{Error('bad',{get cause(){throw 42}})}catch(e){e}")? == "42"
+    assert evaluate("Error.prototype.toString.call({get name(){return 'Fault'},message:4})")? == "Fault: 4"
+}

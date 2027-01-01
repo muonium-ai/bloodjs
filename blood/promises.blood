@@ -1,5 +1,8 @@
 namespace bloodjs
 
+@derive(Copy)
+enum GatherMode { All, AllSettled, Any }
+
 enum Action {
     ImportReady
     ModuleResume { key: str, state: Continuation }
@@ -9,7 +12,7 @@ enum Action {
     Then { success: JSValue, failure: JSValue }
     Finally { callback: JSValue }
     Restore { original: u64 }
-    Gather { values: u64, index: u64, settled: bool }
+    Gather { values: u64, index: u64, mode: GatherMode }
     Race
 }
 
@@ -29,7 +32,7 @@ fn JSContext.init_promises(mut ctx: JSContext) {
     for name in ["then","catch","finally"] {
         ctx.heap[ctx.promise_proto].fields.insert(name.clone(),.Native { name: name.clone() })
     }
-    for name in ["resolve","reject","all","allSettled","race","withResolvers"] {
+    for name in ["resolve","reject","all","allSettled","race","any","try","withResolvers"] {
         ctx.heap[ctx.promise_ctor].fields.insert(name.clone(),.Native { name: name.clone() })
     }
 }
@@ -69,7 +72,7 @@ fn JSContext.resolve_value(mut ctx: JSContext, target: u64, value: JSValue, dept
         ctx.settle(target,error,true)
         return
     }
-    if value is .Object { .. } || value is .Function { .. } {
+    if reference_value(value) {
         let lookup = try ctx.read_member(value,"then",depth,at)
         if lookup is .Err(err) { ctx.reject_error(target,err)?; return }
         if lookup is .Ok(f) && kind(f) == "function" {
@@ -133,7 +136,14 @@ fn JSContext.promise_method(mut ctx: JSContext, name: str, receiver: JSValue, ar
         let _no = JS_SetProperty(mut ctx,pair,"reject",.Resolver { gate, reject: true })
         return pair
     }
-    if name == "reject" { ctx.settle(target,first,true) }
+    if name == "try" {
+        // Invoke now, but deliver the outcome through the ordinary job queue.
+        let params = args.slice(std.num.min(1u64,args.len()),args.len())
+        let result = try ctx.call_value(first,.Undefined,params,depth+1,at)
+        if result is .Err(err) { ctx.reject_error(target,err)? }
+        if result is .Ok(v) { ctx.resolve_value(target,v,depth+1,at)? }
+    }
+    else if name == "reject" { ctx.settle(target,first,true) }
     else {
         let result = try ctx.gather(target,name,first,depth,at)
         if result is .Err(err) { ctx.reject_error(target,err)? }
@@ -142,6 +152,11 @@ fn JSContext.promise_method(mut ctx: JSContext, name: str, receiver: JSValue, ar
 }
 
 fn JSContext.gather(mut ctx: JSContext, target: u64, name: str, source: JSValue, depth: u64, at: u64) fails { JsError } {
+    let mode = match name {
+        "allSettled" => GatherMode.AllSettled
+        "any" => GatherMode.Any
+        _ => GatherMode.All
+    }
     let cursor = Cursor { source: source.clone(), values: true, scope: 0 }
     let values = ctx.allocate(true)
     let id = ctx.object_id(values)
@@ -149,12 +164,20 @@ fn JSContext.gather(mut ctx: JSContext, target: u64, name: str, source: JSValue,
     while cursor.advance(mut ctx,depth,at)? {
         ctx.job_step(at)?
         let input = ctx.as_promise(cursor.current,depth,at)?
-        let action = if name == "race" { Action.Race } else { Action.Gather { values: id, index, settled: name == "allSettled" } }
+        let action = if name == "race" { Action.Race } else { Action.Gather { values: id, index, mode } }
         ctx.subscribe(input,Reaction { target, action })
         index += 1
     }
     ctx.heap[target].pending = index
-    if index == 0 && name != "race" { ctx.settle(target,values,false) }
+    if index == 0 && name != "race" { ctx.finish_gather(target,values,mode) }
+}
+
+fn JSContext.finish_gather(mut ctx: JSContext, target: u64, values: JSValue, mode: GatherMode) {
+    if mode is .Any {
+        let error = ctx.error_object("AggregateError")
+        ctx.error_field(error,"errors",values)
+        ctx.settle(target,error,true)
+    } else { ctx.settle(target,values,false) }
 }
 
 fn JSContext.react(mut ctx: JSContext, source: u64, reaction: Reaction) fails { JsError } {
@@ -185,11 +208,15 @@ fn JSContext.react(mut ctx: JSContext, source: u64, reaction: Reaction) fails { 
             else { ctx.resolve_value(target,value,0,0)? }
         }
         .Race => ctx.settle(target,value,rejected)
-        .Gather { values, index, settled } => {
+        .Gather { values, index, mode } => {
             if ctx.heap[target].settled { return }
-            if rejected && !settled { ctx.settle(target,value,true); return }
+            if (rejected && mode is .All) || (!rejected && mode is .Any) {
+                ctx.settle(target,value,rejected)
+                return
+            }
+            // Store by input position even when the jobs arrive out of order.
             let item = value.clone()
-            if settled {
+            if mode is .AllSettled {
                 item = ctx.allocate(false)
                 let _status = JS_SetProperty(mut ctx,item,"status",string(if rejected { "rejected" } else { "fulfilled" }))
                 let _value = JS_SetProperty(mut ctx,item,if rejected { "reason" } else { "value" },value)
@@ -197,7 +224,7 @@ fn JSContext.react(mut ctx: JSContext, source: u64, reaction: Reaction) fails { 
             let list = JSValue.Object { id: values }
             let _ok = JS_SetProperty(mut ctx,list,"$index",item)
             ctx.heap[target].pending -= 1
-            if ctx.heap[target].pending == 0 { ctx.settle(target,list,false) }
+            if ctx.heap[target].pending == 0 { ctx.finish_gather(target,list,mode) }
         }
         .Restore { original } => {
             if rejected { ctx.settle(target,value,true) }

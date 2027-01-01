@@ -175,7 +175,10 @@ its usual settings. To compare an existing release build, run
 - [Exception handling](blood/exceptions.blood) supports throwing arbitrary
   values, optional catch bindings, rethrowing and `finally` during returns
   and loop exits. Built-in error constructors include `Error`, `TypeError`,
-  `ReferenceError`, `RangeError`, `SyntaxError`, `URIError` and `EvalError`.
+  `ReferenceError`, `RangeError`, `SyntaxError`, `URIError`, `EvalError`,
+  `AggregateError` and `SuppressedError`. Constructors accept an optional
+  `cause`. `Error.isError` distinguishes errors from objects that merely
+  inherit from `Error.prototype`.
   An explicit uncaught throw preserves its value in `JsError.thrown`.
 - [Iteration](blood/iteration.blood) covers `for…in` across prototype
   chains and `for…of` over arrays, strings and generators. `Object.keys`, `Object.values`
@@ -208,8 +211,12 @@ its usual settings. To compare an existing release build, run
   dependency is suspended. Importers wait for their dependencies.
 - [Promises](blood/promises.blood) support synchronous executors, thenable
   adoption, FIFO callbacks, `then`, `catch`, `finally`, `resolve`, `reject`,
-  `withResolvers`, `all`, `allSettled` and `race`. The combinators accept
-  arrays, strings and synchronous generators.
+  `withResolvers`, `all`, `allSettled`, `race`, `any` and `try`. Combinators
+  accept arrays, typed arrays, sets, strings and synchronous generators.
+  `Promise.any` fulfills on the first fulfillment. If every input rejects,
+  `AggregateError.errors` lists the reasons in input order. Empty input
+  rejects with an empty list. `Promise.try` calls its callback synchronously,
+  adopts its result and turns thrown values into rejections.
 - [Async functions](blood/suspension.blood) include declarations, expressions,
   arrows and methods. Suspended calls retain operands, lexical scopes,
   loop positions and pending `try`/`catch`/`finally` completions across jobs
@@ -307,7 +314,7 @@ its usual settings. To compare an existing release build, run
 
 This is a subset of JavaScript. Missing features include package resolution,
 network imports, `import.meta.resolve`, custom iterator protocols,
-`Promise.any`, Promise subclassing, timers, private members, `extends null`,
+Promise subclassing, timers, private members, `extends null`,
 BigInt and most standard library and QuickJS host APIs.
 Block and variable hoisting, automatic semicolon insertion, assignment targets, coercion,
 Unicode, number formatting and object display differ from ECMAScript.

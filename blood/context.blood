@@ -16,6 +16,7 @@ struct Scope {
 struct Initializer { name: str, function_id: u64 }
 
 struct Object {
+    error: bool = false
     bytes: Vec<u8> = []
     buffer: u64 = NO_OBJECT
     detached: bool = false
