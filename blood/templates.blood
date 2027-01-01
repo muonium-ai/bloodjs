@@ -1,0 +1,83 @@
+namespace bloodjs
+
+fn Token.cooked(token: Token) -> JSValue {
+    if token.invalid_escape { return .Undefined }
+    if token.units.is_empty() { return string(token.text) }
+    .Units { data: token.units.clone() }
+}
+
+// The template object precedes every substitution in the argument list.
+// Reserve its instruction until we have parsed all the literal segments.
+fn Parser.tagged_template(mut p: Parser, start: u64, receiver: bool) fails { JsError } {
+    let method = receiver
+    if receiver { p.mark_method() }
+    else if p.code.len() == start+1 && p.code[start].op.clone() is .Load { name } {
+        p.code[start].op = .LoadCall { name }
+        method = true
+    }
+    let site = p.code.len()
+    p.emit(.Jump)
+    let cooked: Vec<JSValue> = []
+    let raw: Vec<str> = []
+    while true {
+        if !p.tokens[p.pos].literal { fail p.error_at("Missing template segment") }
+        cooked.push(p.tokens[p.pos].cooked())
+        raw.push(p.tokens[p.pos].raw.clone())
+        p.pos += 1
+        if !p.eat("#{") { break }
+        p.sequence()?
+        p.expect("}")?
+    }
+    p.expect("`")?
+    let count = cooked.len()
+    p.code[site].op = .Template { cooked, raw }
+    p.emit(.Call { count, packed: false, method, construct: false })
+}
+
+// Replace the site instruction after the first execution. The cached
+// handle moves with the bytecode when the collector compacts live code.
+fn JSContext.template_object(mut ctx: JSContext, site: u64, cooked: Vec<JSValue>, raw: Vec<str>, at: u64) -> JSValue fails { JsError } {
+    let strings = ctx.allocate(true)
+    let source = ctx.allocate(true)
+    for i in 0..raw.len() {
+        ctx.job_step(at)?
+        ctx.append_item(strings,cooked[i],at)?
+        ctx.append_item(source,string(raw[i]),at)?
+    }
+    let id = ctx.object_id(strings)
+    ctx.heap[id].fields.insert("raw",source.clone())
+    let _hidden = ctx.heap[id].hidden.insert("raw")
+    let _raw = ctx.integrity("freeze",source,ctx.object_id(source),false)
+    let _cooked = ctx.integrity("freeze",strings,id,false)
+    ctx.code[site].op = .CachedTemplate { id }
+    ctx.has_templates = true
+    strings
+}
+
+// String.raw is generic. Read and convert each element before accessing
+// the next one, since getters and conversion hooks can mutate the input.
+fn JSContext.string_raw(mut ctx: JSContext, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
+    let template = args.get_cloned(0) ?? JSValue.Undefined
+    let source = ctx.read_member(template,"raw",depth,at)?
+    if nullish(source) { fail JsError { message: "Expected raw template segments", offset: at } }
+    let size = ctx.primitive(ctx.read_member(source,"length",depth,at)?,false,depth,at)?
+    if size is .Big { .. } { fail big_type(at) }
+    if size is .Symbol { .. } { fail symbol_error(at) }
+    let length = integer(size)
+    let out = JoinBuffer {}
+    let i = 0u64
+    while i.to_f64() < length {
+        ctx.job_step(at)?
+        if i > 0 && i < args.len() {
+            let sub = ctx.primitive(args[i],true,depth,at)?
+            out.add(sub,at)?
+        }
+        let part = ctx.read_member(source,"$i",depth,at)?
+        let text = ctx.primitive(part,true,depth,at)?
+        out.add(text,at)?
+        i += 1
+    }
+    if out.units.is_empty() { return string(out.text) }
+    append_text(mut out.units,out.text)
+    unit_string(out.units)
+}

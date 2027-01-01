@@ -181,9 +181,9 @@ fn Parser.parameters(mut p: Parser, end: str) -> Parameters fails { JsError } {
             _ => {}
         }
         let index = args.slots.len()
-        if tail && (pattern || p.peek() != end) { fail p.error_at("Rest parameter must be last") }
         let after = if pattern { p.group_end(p.pos)+1 } else { p.pos }
         if after >= p.tokens.len() { fail p.error_at("Unclosed parameter") }
+        if tail && (p.tokens[after].literal || p.tokens[after].text != end) { fail p.error_at("Rest parameter must be last") }
         if !p.tokens[after].literal && p.tokens[after].text == "=" { defaulted = true }
         if !defaulted && !tail { args.arity += 1 }
         complex = complex || defaulted || pattern

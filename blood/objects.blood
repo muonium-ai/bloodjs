@@ -48,6 +48,7 @@ fn JSContext.object_id(ctx: JSContext, value: JSValue) -> u64 {
     match value {
         .Object { id } | .Bound { id } => id
         .Native { name: "eval" } => ctx.eval_fn
+        .Native { name: "stringRaw" } => ctx.raw_fn
         .Native { name: "Function" } => ctx.function_ctor
         .Native { name: "FunctionPrototype" } => ctx.function_proto
         .Function { id } => if id < ctx.functions.len() { ctx.functions[id].object } else { NO_OBJECT }
@@ -268,6 +269,12 @@ fn JSContext.link_class(mut ctx: JSContext, mut stack: Vec<JSValue>, name: str, 
                 let field = Initializer { name: members[i].key.clone(), function_id: id, brand }
                 if members[i].shared { ctx.heap[class_id].static_fields.push(field) }
                 else { ctx.heap[class_id].instance_fields.push(field) }
+            }
+            if !members[i].field && i != ctor && brand == NO_OBJECT {
+                let method_name = if members[i].accessor.is_empty() { members[i].key.clone() }
+                    else { "${members[i].accessor} ${members[i].key}" }
+                let method = ctx.functions[id].object
+                ctx.heap[method].fields.insert("name",string(method_name))
             }
             ctx.functions[id].class_ctor = i == ctor
             ctx.functions[id].home = if members[i].shared { class_id } else { proto_id }

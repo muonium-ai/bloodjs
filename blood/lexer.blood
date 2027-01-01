@@ -1,6 +1,6 @@
 namespace bloodjs
 
-struct Token { units: Vec<u32> = [], pattern: Option<Pattern> = .None, text: str, at: u64, literal: bool = false, newline: bool = false }
+struct Token { raw: str = "", invalid_escape: bool = false, units: Vec<u32> = [], pattern: Option<Pattern> = .None, text: str, at: u64, literal: bool = false, newline: bool = false }
 
 fn digit(c: u8) -> bool { c >= 48 && c <= 57 }
 fn ident(c: u8) -> bool {
@@ -108,6 +108,7 @@ fn lex(s: str) -> Vec<Token> fails { JsError } {
             let quote = if template { 96u8 } else { c }
             let units: Vec<u32> = []
             let value = ""
+            let invalid_escape = false
             let mark = i
             while i < s.len() && s.byte(i) != quote {
                 if template && s.byte(i) == 36 && byte_at(s,i+1) == 123 { break }
@@ -129,11 +130,23 @@ fn lex(s: str) -> Vec<Token> fails { JsError } {
                         continue
                     }
                     if template && digit(esc) && (esc != 48 || digit(byte_at(s,i+1))) {
-                        fail JsError { message: "Invalid numeric escape", offset: i }
+                        invalid_escape = true
                     }
                     if esc == 120 || esc == 117 || esc == 98 || esc == 102 || esc == 118 || esc == 48 {
-                        let (code,end) = if esc == 120 || esc == 117 { scalar_escape(s,i,true,i)? }
-                            else { (0u32,i+1) }
+                        let code = 0u32
+                        let end = i+1
+                        if esc == 120 || esc == 117 {
+                            match try scalar_escape(s,i,true,i) {
+                                .Ok(pair) => { code = pair.0; end = pair.1 }
+                                .Err(err) => {
+                                    if !template { fail err.clone() }
+                                    invalid_escape = true
+                                    i += 1
+                                    mark = i
+                                    continue
+                                }
+                            }
+                        }
                         let u = if esc == 120 || esc == 117 { code }
                             else if esc == 98 { 8u32 } else if esc == 102 { 12u32 }
                             else if esc == 118 { 11u32 } else { 0u32 }
@@ -174,7 +187,8 @@ fn lex(s: str) -> Vec<Token> fails { JsError } {
                 if decode_units(units,false) is .Some(decoded) { value = decoded.clone(); units.clear() }
                 else { value = decode_units(units,true) ?? "" }
             }
-            tokens.push(Token { text: value, units, literal: true, at: start })
+            let raw = if template { s[start+1..i].clone().replace("\r\n","\n").replace("\r","\n") } else { "" }
+            tokens.push(Token { text: value, units, raw, invalid_escape, literal: true, at: start })
             if template && s.byte(i) == 36 {
                 tokens.push(Token { text: "#{", at: i })
                 braces.push(0)
@@ -213,7 +227,17 @@ fn lex(s: str) -> Vec<Token> fails { JsError } {
                 fail JsError { message: "Invalid numeric literal", offset: start }
             }
         } else if digit(c) || (c == 46 && digit(next)) {
-            while digit(byte_at(s,i)) { i += 1 }
+            let octal = c == 48 && digit(next)
+            while digit(byte_at(s,i)) {
+                if s.byte(i) > 55 { octal = false }
+                i += 1
+            }
+            // A dot after a legacy octal integer starts a property access.
+            if octal {
+                if ident(byte_at(s,i)) { fail JsError { message: "Invalid octal literal", offset: start } }
+                tokens.push(Token { text: s[start..i].clone(), at: start })
+                continue
+            }
             if byte_at(s,i) == 110 {
                 if c == 46 || (c == 48 && i > start+1) || ident(byte_at(s,i+1)) || digit(byte_at(s,i+1)) {
                     fail JsError { message: "Invalid BigInt literal", offset: start }

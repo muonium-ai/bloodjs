@@ -94,6 +94,10 @@ fn JSContext.init_primitives(mut ctx: JSContext) {
     ctx.number_ctor = ctx.store_object(Object { native_name: "Number", array: false, prototype: OBJECT_PROTO })
     ctx.string_ctor = ctx.store_object(Object { native_name: "String", array: false, prototype: OBJECT_PROTO })
     ctx.init_string_proto()
+    ctx.raw_fn = ctx.store_object(Object { array: false, prototype: OBJECT_PROTO, native_name: "stringRaw" })
+    ctx.function_info(ctx.raw_fn,"raw",1.0)
+    ctx.heap[ctx.string_ctor].fields.insert("raw",.Native { name: "stringRaw" })
+    let _hidden = ctx.heap[ctx.string_ctor].hidden.insert("raw")
     for name in ["fromCodePoint","fromCharCode"] {
         ctx.heap[ctx.string_ctor].fields.insert(name.clone(),.Native { name: name.clone() })
     }

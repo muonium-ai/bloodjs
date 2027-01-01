@@ -52,7 +52,10 @@ fn JSContext.eval_scope(mut ctx: JSContext, declarations: EvalDeclarations, scop
     }
     if isolated { return root }
     for name in declarations.vars.items_view() {
-        if !ctx.scopes[frame].vars.contains(name) { ctx.scopes[frame].vars.insert(name.clone(),.Undefined) }
+        if !ctx.scopes[frame].vars.contains(name) {
+            ctx.scopes[frame].vars.insert(name.clone(),.Undefined)
+            let _added = ctx.scopes[frame].deletable.insert(name.clone())
+        }
     }
     root
 }

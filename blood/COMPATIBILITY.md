@@ -1,6 +1,6 @@
 # BloodJS compatibility with QuickJS
 
-BloodJS matched QuickJS on all 47 selected probes and 142 comparison
+BloodJS matched QuickJS on all 47 selected probes and 154 comparison
 scripts. **Full functional parity remains open.** Three of
 the six upstream test files still fail, and Test262 coverage is unmeasured.
 
@@ -12,10 +12,15 @@ and binary size at `36d7b06`. Its timing and size measurements apply to that rev
 | Check | Result |
 | --- | --- |
 | [Selected feature probes](feature_probes.py) | 47/47 matched |
-| [Comparison scripts](compare.py), including Muon JS fixtures | 142/142 matched |
-| BloodJS internal tests | 230/230 passed in each of development, release and AddressSanitizer builds |
+| [Comparison scripts](compare.py), including Muon JS fixtures | 154/154 matched |
+| BloodJS internal tests | 238/238 passed in each of development, release and AddressSanitizer builds |
 | Complete upstream QuickJS test files exercised | 3/6 passed |
 | ECMAScript Test262 | Unmeasured |
+
+The comparison scripts include 11 functions extracted from the upstream
+language file. Running them separately covers tagged templates, function
+parameters and names, class and constructor behavior, numeric literals,
+optional calls, arrow parsing and `delete` while the full file still fails.
 
 Each probe exercises one example. Each upstream file contains many checks
 and can stop at the first error. Neither count estimates the percentage of
@@ -26,7 +31,7 @@ JavaScript behavior that matches QuickJS.
 | Test file | BloodJS result |
 | --- | --- |
 | [test_bigint.js](../tests/test_bigint.js) | Passed |
-| [test_language.js](../tests/test_language.js) | Expected `;` at byte 7400 before a tagged template (`String.raw`) |
+| [test_language.js](../tests/test_language.js) | Expected `;` at byte 16194 in a `using` declaration |
 | [test_builtin.js](../tests/test_builtin.js) | Invalid regular expression at byte 26526 |
 | [test_closure.js](../tests/test_closure.js) | Passed |
 | [test_loop.js](../tests/test_loop.js) | Passed |
@@ -37,7 +42,7 @@ to uncover any remaining cases.
 
 ## Roadmap
 
-1. **Pass all six upstream files.** Next address tagged templates in the
+1. **Pass all six upstream files.** Next address resource management with `using` in the
    language suite, regular expression support in the built-ins suite and `Intl`.
 2. Establish a Test262 baseline. Record the suite revision, enabled features,
    passes, failures, skips and timeouts so future runs are comparable.

@@ -48,10 +48,10 @@ def language_cases(tests, directory):
     yield tests / "mquickjs/test_closure.js"
 
 
-def builtin_case(directory, name):
-    # Exercise a complete built-in test from this QuickJS checkout.
-    source = (ROOT / "tests/test_builtin.js").read_text()
-    helpers = source[:source.index("function assert_throws(")]
+def upstream_case(directory, suite, name):
+    # Exercise a complete test function from this QuickJS checkout.
+    source = (ROOT / f"tests/test_{suite}.js").read_text()
+    helpers = source[:source.index("function assert_throws(" if suite == "builtin" else "function test_op1()")]
     start = source.index(f"function {name}()")
     end = source.index("\n}", start) + 2
     path = directory / f"{name}.js"
@@ -62,7 +62,14 @@ def builtin_case(directory, name):
 def cases():
     with tempfile.TemporaryDirectory() as tmp:
         for name in ("test_typed_array", "test_date", "test_symbol", "test_array_iterator"):
-            yield builtin_case(Path(tmp), name)
+            yield upstream_case(Path(tmp), "builtin", name)
+        for name in (
+            "test_template", "test_template_skip", "test_template_tostring_order",
+            "test_function_length", "test_function_expr_name", "test_number_literals",
+            "test_constructor", "test_class", "test_optional_chaining",
+            "test_parse_arrow_function", "test_delete",
+        ):
+            yield upstream_case(Path(tmp), "language", name)
     for name in ("bigint", "closure", "loop"):
         yield ROOT / f"tests/test_{name}.js"
     yield ROOT / "examples/hello.js"

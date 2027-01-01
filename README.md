@@ -173,8 +173,12 @@ its usual settings. To compare an existing release build, run
 - [Lexer](blood/lexer.blood) and [compiler](blood/compiler.blood) handle
   Unicode identifiers and identifier escapes, decimal numbers, quoted
   strings, comments, declarations, expressions,
-  branches, loops, functions and arrow functions. Untagged template literals
-  support nested interpolation, multiline strings and escapes.
+  branches, loops, functions and arrow functions. Template literals support
+  nested interpolation, multiline strings and escapes. [Tagged templates](blood/templates.blood)
+  preserve the receiver and pass unconverted substitutions alongside a frozen
+  array shared by calls at the same site. Invalid escapes produce an `undefined`
+  cooked segment while preserving its source in `.raw`. `String.raw` also accepts
+  array-like raw segments and uses the same output limit as array joining.
 - [Binding patterns](blood/bindings.blood) support nested array and object
   destructuring, aliases, skipped array elements, defaults and rest names
   in declarations, parameters, loop declarations and assignments to existing
@@ -292,7 +296,8 @@ its usual settings. To compare an existing release build, run
   English month formats. Locale-specific formatting is unsupported.
 - [Numeric parsing](blood/numbers.blood) supports binary, octal and
   hexadecimal literals, `parseInt`, `parseFloat`, and the Number predicates
-  for finite values, NaN, integers and safe integers. Math helpers include
+  for finite values, NaN, integers and safe integers. Non-strict scripts
+  also accept legacy octal integers such as `0755`. Math helpers include
   `imul`, `fround`, `trunc`, `sign`, logarithms and trigonometric functions.
 - [BigInt](blood/bigint.blood) supports decimal, binary, octal and hex
   literals, signed arithmetic, bitwise operations, shifts and comparisons
@@ -306,7 +311,8 @@ its usual settings. To compare an existing release build, run
 - [Function calls](blood/functions.blood) support `call`, `apply` and `bind`.
   Direct function declarations in scripts and function bodies are hoisted.
   Named function expressions have a private binding for recursion. A final
-  rest parameter collects extra arguments in a fresh array. Array literals,
+  rest parameter collects extra arguments in a fresh array and can destructure
+  them with an array or object pattern. Array literals,
   calls, constructors and `super()` can spread arrays, strings and synchronous
   generators as well as iterable collections. Calls with spread and `apply` accept up to 65,535 arguments.
   Bound constructors forward `new` and `instanceof` to the original target.
@@ -412,7 +418,7 @@ primitive wrappers, built-in property metadata, strict mode and argument
 aliasing are incomplete.
 The host property helpers access data directly. Script property reads and
 writes invoke getters and setters through the VM. Property targets in
-destructuring assignments, computed binding and class keys, tagged templates
+destructuring assignments, computed binding and class keys,
 and error stack traces are unsupported.
 Property enumeration snapshots keys before iteration.
 JSON parsing is limited to 128 nested containers. Serialization and

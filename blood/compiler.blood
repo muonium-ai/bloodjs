@@ -21,11 +21,12 @@ fn is_generator(form: FunctionKind) -> bool {
 }
 
 enum Op {
-    With, NewTarget, MethodSet, LoadCall { name: str }, DeleteSuper,
+    ChainReceiver, DeleteName { name: str }, FunctionScope, With, NewTarget, MethodSet, LoadCall { name: str }, DeleteSuper,
     Private { name: str, action: PrivateAction },
     Import { origin: str }, EvalCall { count: u64, packed: bool, origin: str }, SequenceEnd,
     Suspend, Yield, Delegate, AsyncDelegate, AsyncOpen, AsyncNext, AsyncRead, AsyncClose, CheckClose,
     ReservePattern { names: Vec<str>, lexical: bool }, DefaultValue, OpenPattern, IteratorSkip, IteratorValue, IteratorRest, RequireObject, ObjectRest { keys: Vec<str> },
+    Template { cooked: Vec<JSValue>, raw: Vec<str> }, CachedTemplate { id: u64 },
     Interpolate, ObjectSpread, Regex { pattern: Pattern },
     DeclareVar { name: str }, Enumerate { values: bool }, Advance, Current, CloseIterator,
     Try { handler: Handler }, Throw, Transfer { leaves: u64 },
@@ -122,7 +123,8 @@ fn precedence(t: str) -> u64 {
 
 fn Parser.string_literal(mut p: Parser) fails { JsError } {
     if !p.tokens[p.pos].literal { fail p.error_at("Expected string segment") }
-    let v = if p.tokens[p.pos].units.is_empty() { string(p.tokens[p.pos].text) } else { JSValue.Units { data: p.tokens[p.pos].units.clone() } }
+    if p.tokens[p.pos].invalid_escape { fail p.error_at("Invalid template escape") }
+    let v = p.tokens[p.pos].cooked()
     p.pos += 1
     p.emit(.Push { value: v })
 }
@@ -204,6 +206,7 @@ fn Parser.primary(mut p: Parser) fails { JsError } {
         p.emit(.Suspend)
     } else if t == "(" && p.arrow_params() {
         p.function_body(.Arrow,"")?
+        return
     } else if p.eat("(") {
         p.sequence()?
         p.expect(")")?
@@ -218,13 +221,17 @@ fn Parser.primary(mut p: Parser) fails { JsError } {
             }
             if p.code[last].op is .Get { p.code[last].op = .Delete }
             else if p.code[last].op is .SuperGet { .. } { p.code[last].op = .DeleteSuper }
-            else { fail p.error_at("Expected property after delete") }
+            else if last == start && p.code[last].op.clone() is .Load { name } && name != "this" {
+                if p.strict || p.module { fail p.error_at("Cannot delete an identifier in strict mode") }
+                p.code[last].op = .DeleteName { name }
+            } else if p.code[last].op is .Private { .. } { fail p.error_at("Cannot delete a private member") }
+            else { p.emit(.Drop); p.emit(.Push { value: boolean(true) }) }
         } else { p.update(start,t,true)? }
     } else if t == "+" || t == "-" || t == "!" || t == "~" || t == "void" || t == "typeof" {
         p.pos += 1
         p.expr(14)?
         if p.peek() == "**" { fail p.error_at("Parenthesize the unary exponentiation base") }
-        p.emit(.Unary { op: t })
+        p.emit(.Unary { op: t.clone() })
     } else if t == "[" || t == "{" {
         let array = t == "["
         let end = if array { "]" } else { "}" }
@@ -284,6 +291,11 @@ fn Parser.primary(mut p: Parser) fails { JsError } {
             p.emit(.Push { value: .Big { value: n } })
         } else {
             let n = numeric_text(t)
+            if t.starts_with("0") && digit(byte_at(t,1)) {
+                if p.strict || p.module { fail p.error_at("Leading zero in strict numeric literal") }
+                let octal = radix_value(t,0,8,true)
+                if !std.f64.is_nan(octal) { n = octal }
+            }
             if std.f64.is_nan(n) { fail p.error_at("Bad number") }
             p.emit(.Push { value: num(n) })
         }
@@ -309,11 +321,19 @@ fn Parser.primary(mut p: Parser) fails { JsError } {
             _ => p.emit(.Load { name })
         }
     }
+    // Parentheses preserve a property reference. A comma expression ends
+    // with SequenceEnd instead, so a detached call gets no receiver.
     let member = false
+    if t == "(" && p.code.len() > start {
+        let last = p.code.len()-1
+        if p.code[last].op is .ChainEnd { deleting: false } && last > start { last -= 1 }
+        member = p.code[last].op is .Get || p.code[last].op is .Private { action: .Read, .. }
+        super_member = p.code[last].op is .SuperGet { .. }
+    }
     let optional: Vec<u64> = []
     while true {
         if construct && p.peek() == "?." { fail p.error_at("Optional constructor call") }
-        if construct && p.peek() != "." && p.peek() != "[" && p.peek() != "(" {
+        if construct && p.peek() != "`" && p.peek() != "." && p.peek() != "[" && p.peek() != "(" {
             p.emit(.Call { count: 0, packed: false, method: false, construct: true })
             construct = false
             member = false
@@ -321,10 +341,7 @@ fn Parser.primary(mut p: Parser) fails { JsError } {
         let guarded = p.eat("?.")
         if guarded {
             let receiver = (member || super_member) && p.peek() == "("
-            if receiver {
-                if member { p.mark_method() }
-                else { p.code[p.code.len()-1].op = .SuperGet { method: true } }
-            }
+            if receiver { p.mark_method() }
             optional.push(p.code.len())
             p.emit(.Optional { receiver })
         }
@@ -350,7 +367,7 @@ fn Parser.primary(mut p: Parser) fails { JsError } {
             // The VM must still check that it resolves to the intrinsic.
             let direct = !construct && p.code.len() == start+1 && p.code[start].op is .Load { name: "eval" }
             let method = member && !construct
-            if method && !guarded { p.mark_method() }
+            if (method || super_member) && !guarded { p.mark_method() }
             // A bare call can have a receiver when resolved in a with scope.
             if !construct && !guarded && p.code.len() == start+1 && p.code[start].op.clone() is .Load { name } {
                 p.code[start].op = .LoadCall { name }
@@ -377,6 +394,11 @@ fn Parser.primary(mut p: Parser) fails { JsError } {
             super_member = false
             construct = false
             member = false
+        } else if p.eat("`") {
+            if !optional.is_empty() { fail p.error_at("Optional chain cannot be a template tag") }
+            p.tagged_template(start,member || super_member)?
+            member = false
+            super_member = false
         } else if !p.tokens[p.pos].newline && (p.peek() == "++" || p.peek() == "--") {
             if !optional.is_empty() { fail p.error_at("Invalid optional update") }
             let op = p.peek()
@@ -459,6 +481,11 @@ fn Parser.expr(mut p: Parser, min_prec: u64) fails { JsError } {
         p.expr(10)?
         p.emit(.Private { name, action: .Has })
     } else { p.primary()? }
+    // A block-bodied arrow ends the assignment expression. Parenthesized
+    // arrows can continue with an operator after their closing parenthesis.
+    if start < p.code.len() && p.tokens[p.pos-1].text == "}" && p.code[start].op is .Function { form, .. } {
+        if form is .Arrow || form is .AsyncArrow { p.depth -= 1; return }
+    }
     let logical = ""
     while true {
         let op = p.peek()
@@ -535,7 +562,7 @@ fn Parser.arrow_at(p: Parser, pos: u64) -> bool {
 fn Parser.function_expression(mut p: Parser, form: FunctionKind) fails { JsError } {
     if p.peek() == "(" { p.function_body(form,"")?; return }
     let name = p.name_token()?
-    p.emit(.Enter)
+    p.emit(.FunctionScope)
     p.function_body(form,"")?
     p.emit(.Define { name: name.clone(), fixed: true, lexical: true })
     p.emit(.Load { name })

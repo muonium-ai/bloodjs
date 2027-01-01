@@ -11,8 +11,14 @@ fn private_name(name: str) -> bool {
 
 fn Parser.mark_method(mut p: Parser) {
     let last = p.code.len()-1
+    if p.code[last].op is .ChainEnd { .. } {
+        p.code[last].op = .ChainReceiver
+        last -= 1
+    }
     if p.code[last].op.clone() is .Private { name, action: .Read } {
         p.code[last].op = .Private { name, action: .Keep }
+    } else if p.code[last].op is .SuperGet { .. } {
+        p.code[last].op = .SuperGet { method: true }
     } else { p.code[last].op = .Method }
 }
 

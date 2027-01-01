@@ -122,6 +122,8 @@ fn JSContext.dispatch(mut ctx: JSContext, start: u64, end: u64, depth: u64, fram
                 rx_charge(mut ctx.remaining,pattern.code.len(),at)?
                 stack.push(ctx.regex_object(pattern.clone()))
             }
+            .Template { cooked, raw } => stack.push(ctx.template_object(pc-1,cooked,raw,at)?)
+            .CachedTemplate { id } => stack.push(.Object { id })
             .Push { value } => stack.push(value.clone())
             .Dup => stack.push(stack[stack.len()-1].clone())
             .Drop => { let _unused = pop_value(mut stack)? }
@@ -157,6 +159,11 @@ fn JSContext.dispatch(mut ctx: JSContext, start: u64, end: u64, depth: u64, fram
             .With => { scope = ctx.enter_with(scope,pop_value(mut stack)?,at)? }
             .NewTarget => stack.push(ctx.scopes[ctx.resolve(scope,"this")].new_target.clone())
             .DeleteSuper => { fail JsError { category: "ReferenceError", message: "Cannot delete super property", offset: at } }
+            .FunctionScope => {
+                scope = ctx.enter_block(scope)
+                ctx.scopes[scope].function_name = true
+            }
+            .DeleteName { name } => stack.push(boolean(ctx.delete_binding(scope,name,depth,at)?))
             .Enter => { scope = ctx.enter_block(scope) }
             .NextIteration => { scope = ctx.iteration_scope(scope) }
             .Leave => { scope = ctx.leave(scope) }
@@ -272,9 +279,12 @@ fn JSContext.dispatch(mut ctx: JSContext, start: u64, end: u64, depth: u64, fram
                 if short_circuit(mut stack,op,discard)? { pc = ins.target }
             }
             .Optional { receiver } => {
-                if optional_skip(mut stack,receiver,ctx.code[ins.target].op is .ChainEnd { deleting: true })? { pc = ins.target }
+                if optional_skip(mut stack,receiver,ctx.code[ins.target].op is .ChainEnd { deleting: true })? {
+                    if ctx.code[ins.target].op is .ChainReceiver { stack.push(.Undefined) }
+                    pc = ins.target
+                }
             }
-            .ChainEnd { .. } | .SequenceEnd => {}
+            .ChainEnd { .. } | .ChainReceiver | .SequenceEnd => {}
             .Function { form, .. } => {
                 let f = ctx.make_function(pc,scope,form)
                 stack.push(f)
@@ -434,6 +444,8 @@ fn JSContext.construct(mut ctx: JSContext, ctor: JSValue, args: Vec<JSValue>, de
         if ctx.is_constructor(id) {
             return ctx.construct_function(ctor,ctor,args,depth,at)?
         }
+        let name = JS_ToString(JS_GetProperty(ctx,ctor,"name"))
+        if !name.is_empty() { fail JsError { message: "$name is not a constructor", offset: at } }
     }
     fail JsError { message: "Not a constructor", offset: at }
 }
@@ -597,6 +609,7 @@ fn JSContext.invoke_native(mut ctx: JSContext, name: str, receiver: JSValue, arg
         let step = ctx.generator_step(id,name,input,depth,at)?
         ctx.step_object(step)
     }
+    "stringRaw" => ctx.string_raw(args,depth,at)?
     "fromCodePoint" | "fromCharCode" => string_factory(name,args,at)?
     "from" | "of" => ctx.array_factory(name,args,depth,at)?
     "Promise" => { fail JsError { message: "Promise requires new", offset: at } }
@@ -730,6 +743,16 @@ priv fn JSContext.define_binding(mut ctx: JSContext, mut stack: Vec<JSValue>, na
     if fixed { let _added = ctx.scopes[i].fixed.insert(name.clone()) }
 }
 
+fn JSContext.delete_binding(mut ctx: JSContext, scope: u64, name: str, depth: u64, at: u64) -> bool fails { JsError } {
+    let i = ctx.binding_scope(scope,name,depth,at)?
+    let obj = ctx.scopes[i].with_object.clone()
+    if !(obj is .Undefined) { return ctx.delete_member(ctx.object_id(obj),name,depth,at)? }
+    if !ctx.scopes[i].vars.contains(name) { return true }
+    if !ctx.scopes[i].deletable.remove(name) { return false }
+    let _old = ctx.scopes[i].vars.remove(name)
+    true
+}
+
 fn JSContext.store_binding(mut ctx: JSContext, mut stack: Vec<JSValue>, name: str, scope: u64, strict: bool, depth: u64, at: u64) fails { JsError } {
     let v = pop_value(mut stack)?
     let i = ctx.binding_scope(scope,name,depth,at)?
@@ -740,10 +763,15 @@ fn JSContext.store_binding(mut ctx: JSContext, mut stack: Vec<JSValue>, name: st
         return
     }
     if ctx.scopes[i].uninitialized.contains(name) { fail uninitialized_export(name,at) }
-    if i == 0 && !ctx.scopes[0].vars.contains(name) && (strict || ctx.in_module(scope)) {
-        fail JsError { category: "ReferenceError", message: "$name is not defined", offset: at }
+    if i == 0 && !ctx.scopes[0].vars.contains(name) {
+        if strict || ctx.in_module(scope) {
+            fail JsError { category: "ReferenceError", message: "$name is not defined", offset: at }
+        }
+        let _added = ctx.scopes[0].deletable.insert(name.clone())
     }
     if ctx.scopes[i].fixed.contains(name) {
+        // Sloppy writes to the private name of a function expression are ignored.
+        if ctx.scopes[i].function_name && !strict { stack.push(v); return }
         fail JsError { message: "Assignment to constant", offset: at }
     }
     ctx.scopes[i].vars.insert(name.clone(),v.clone())

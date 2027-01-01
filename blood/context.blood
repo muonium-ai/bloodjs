@@ -1,6 +1,8 @@
 namespace bloodjs
 
 struct Scope {
+    function_name: bool = false
+    deletable: Set<str> = Set.new<str>()
     with_object: JSValue = .Undefined
     new_target: JSValue = .Undefined
     async_cursor: Option<Cursor> = .None
@@ -98,6 +100,7 @@ pub struct JSContext {
     symbol_proto: u64 = 0
     symbol_registry: Map<str,JSValue> = Map.new<str,JSValue>()
     symbol_keys: Map<str,str> = Map.new<str,str>()
+    has_templates: bool = false
     big_ctor: u64 = 0
     big_proto: u64 = 0
     number_ctor: u64 = 0
@@ -107,6 +110,7 @@ pub struct JSContext {
     now_ms: f64 = 0.0
     zone_ms: f64 = 0.0
     eval_fn: u64 = 0
+    raw_fn: u64 = 0
     date_ctor: u64 = 0
     date_proto: u64 = 0
     regex_ctor: u64 = 0

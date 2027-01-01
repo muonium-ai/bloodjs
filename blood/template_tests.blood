@@ -1,0 +1,50 @@
+namespace bloodjs
+
+test "tag receives original substitutions and normalized source" {
+    let dollar = "$"
+    assert evaluate("let obj={};function tag(s,v){return v===obj && s[0]==='A' && s.raw[0]==='\\\\x41' && s.raw[1]==='a\\nb'}tag`\\x41$dollar{obj}a\r\nb`")? == "true"
+    assert evaluate("String.raw`a\\nb$dollar{2}\\t`")? == "a\\nb2\\t"
+    assert evaluate("String.raw({raw:['\\uD800','']},1).charCodeAt(0)")? == "55296"
+}
+
+test "invalid escapes only invalidate the affected cooked segment" {
+    let dollar = "$"
+    for escape in ["\\8","\\xgg","\\u{110000}"] {
+        assert evaluate("function tag(s){return s[0]===undefined && s[1]==='end'}tag`$escape$dollar{0}end`")? == "true"
+        assert (try evaluate("`$escape`")).is_err()
+    }
+}
+
+test "template objects are frozen and shared only by source site" {
+    assert evaluate("let tag=x=>x,make=()=>()=>tag`a`,s=make()();[s===make()(),s===tag`a`,Object.isFrozen(s),Object.isFrozen(s.raw),Object.keys(s)].join()")? == "true,false,true,true,0"
+}
+
+test "cached template survives collection and relocation through a live function" {
+    let ctx = JS_NewContext()
+    let _unused = JS_Eval(mut ctx,"(function(){})")?
+    let _init = JS_Eval(mut ctx,"function tag(x){return x}function f(){return tag`a`}let w=new WeakMap();w.set(f(),7)")?
+    let _gc = JS_RunGC(mut ctx,[])
+    assert JS_ToString(JS_Eval(mut ctx,"w.get(f())")?) == "7"
+}
+
+test "String.raw interleaves property reads and conversions" {
+    assert evaluate("let log='',raw={length:2.7,get 0(){log+='a';return 'x'},get 1(){log+='b';return 'y'}};String.raw({raw},{toString(){log+='s';return '!'}})+log")? == "x!yasb"
+    assert evaluate("String.raw({raw:'abc'},1)")? == "a1bc"
+    assert (try evaluate("String.raw({raw:null})")).is_err()
+}
+
+test "grouped member tags and calls preserve the receiver" {
+    assert evaluate("let o={x:7,m(){return this.x}};(o.m)`a`+(o?.m)()")? == "14"
+    assert evaluate("let o=null;(o?.m)?.()")? == "undefined"
+}
+
+test "rest parameter patterns retain arity and defaults" {
+    assert evaluate("function f(x,...[a,b=2]){return a+b} [f.length,f(0,3),((...{length})=>length)(1,2)].join()")? == "1,5,2"
+}
+
+test "delete respects declaration origin and strict mode" {
+    assert evaluate("var a=1;b=2;eval('var c=3');[delete a,delete b,delete c,delete missing,delete (a++) ,a].join()")? == "false,true,true,true,true,2"
+    assert (try evaluate("'use strict';delete x")).is_err()
+    assert evaluate("(function f(){f=2;return typeof f})()")? == "function"
+    assert (try evaluate("(function f(){'use strict';f=2})()")).is_err()
+}

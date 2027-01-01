@@ -6,7 +6,7 @@ test "template segments handle nested expressions, string conversion and newline
     assert evaluate("`a\r\nb\rc`")? == "a\nb\nc"
     assert evaluate("`$dollar{/}/.test('}') ? ({x:4}).x : 0}`")? == "4"
     assert evaluate("`\\uD800$dollar{1}`.charCodeAt(0)")? == "55296"
-    for src in ["`a", "`a$dollar{}", "`$dollar{2", "`\\8`", "tag`x`"] {
+    for src in ["`a", "`a$dollar{}", "`$dollar{2", "`\\8`", "let o={tag:x=>x};o?.tag`x`"] {
         assert (try evaluate(src)).is_err()
     }
 }

@@ -46,6 +46,7 @@ struct Marks {
     scopes: Vec<bool>
     pending: Vec<Edge> = []
     weak_tables: Vec<u64> = []
+    scanned_code: Set<u64> = Set.new<u64>()
 }
 
 fn Marks.visit(mut m: Marks, edge: Edge) {
@@ -135,6 +136,11 @@ fn Marks.trace(mut m: Marks, ctx: JSContext) {
             }
             .Function { id } => {
                 let f = ctx.functions[id]
+                if ctx.has_templates && f.entry != NO_OBJECT && m.scanned_code.insert(f.entry) {
+                    for pc in f.entry..ctx.code[f.entry].target {
+                        if ctx.code[pc].op is .CachedTemplate { id: site } { m.visit(.Object { id: site }) }
+                    }
+                }
                 m.visit(.Object { id: f.object })
                 m.visit(.Object { id: f.home })
                 m.visit(.Object { id: f.base_ctor })
@@ -244,6 +250,7 @@ pub fn JS_RunGC(mut ctx: JSContext, roots: Vec<JSValue>) -> GCStats {
         }
     }
     marks.visit(.Object { id: ctx.eval_fn })
+    marks.visit(.Object { id: ctx.raw_fn })
     marks.visit(.Object { id: ctx.date_ctor })
     marks.visit(.Object { id: ctx.date_proto })
     marks.visit(.Object { id: ctx.regex_ctor })

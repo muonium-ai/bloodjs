@@ -75,7 +75,7 @@ fn JSContext.proxy_call(mut ctx: JSContext, id: u64, receiver: JSValue, args: Ve
     if constructing {
         let base = ctx.proxy_base(id,at)?
         let f = ctx.heap[base].function_id
-        if (f != NO_OBJECT && !ctx.is_constructor(f)) || ctx.heap[base].revoker.is_some() || base == ctx.eval_fn {
+        if (f != NO_OBJECT && !ctx.is_constructor(f)) || ctx.heap[base].revoker.is_some() || base == ctx.eval_fn || base == ctx.raw_fn {
             fail JsError { message: "Not a constructor", offset: at }
         }
     }
