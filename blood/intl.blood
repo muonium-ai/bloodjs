@@ -16,21 +16,25 @@ fn JSContext.init_intl(mut ctx: JSContext) {
     ctx.scopes[0].vars.insert("Intl",intl.clone())
     let id = ctx.object_id(intl)
     ctx.heap[id].fields.insert(ctx.well_known("toStringTag"),string("Intl"))
-    for title in ["DateTimeFormat","NumberFormat","ListFormat","Collator","RelativeTimeFormat","PluralRules"] {
+    for title in ["DateTimeFormat","NumberFormat","ListFormat","Collator","RelativeTimeFormat","PluralRules","Locale"] {
         let name = "Intl.$title"
         let ctor = ctx.store_object(Object { array: false, prototype: OBJECT_PROTO, native_name: name.clone() })
         let proto = ctx.store_object(Object { array: false, prototype: OBJECT_PROTO })
         ctx.intl_ctors.insert(name.clone(),ctor)
-        ctx.function_info(ctor,title,0.0)
+        ctx.function_info(ctor,title,if title == "Locale" { 1.0 } else { 0.0 })
         let native = JSValue.Native { name: name.clone() }
         let _ctor = JS_SetProperty(mut ctx,intl,title,native)
         ctx.heap[ctor].fields.insert("prototype",.Object { id: proto })
         ctx.heap[ctor].flags.insert("prototype",Attributes { writable: false, configurable: false })
+        ctx.heap[proto].fields.insert("constructor",native.clone())
+        ctx.heap[proto].fields.insert(ctx.well_known("toStringTag"),string(name))
+        if title == "Locale" {
+            ctx.init_locale(proto)
+            continue
+        }
         ctx.register_native_method("$name.supportedLocalesOf","supportedLocalesOf",1.0)
         ctx.register_native_method("$name.resolvedOptions","resolvedOptions",0.0)
         ctx.heap[ctor].fields.insert("supportedLocalesOf",.Native { name: "$name.supportedLocalesOf" })
-        ctx.heap[proto].fields.insert("constructor",native.clone())
-        ctx.heap[proto].fields.insert(ctx.well_known("toStringTag"),string(name))
         ctx.heap[proto].fields.insert("resolvedOptions",.Native { name: "$name.resolvedOptions" })
         if title == "PluralRules" {
             for method in ["select","selectRange"] {
@@ -101,6 +105,7 @@ fn JSContext.intl_locales(mut ctx: JSContext, input: JSValue, depth: u64, at: u6
     if input is .Null { fail JsError { message: "Invalid locale list", offset: at } }
     if kind(input) == "string" { return [intl_tag(JS_ToString(input),at)?] }
     let id = ctx.object_id(input)
+    if ctx.locale_slot(input) is .Some(tag) { return [tag] }
     let tags: Vec<str> = []
     if id >= ctx.heap.len() { return tags }
     let length = ctx.array_like_length(id,depth,at)?
@@ -109,7 +114,7 @@ fn JSContext.intl_locales(mut ctx: JSContext, input: JSValue, depth: u64, at: u6
         if !ctx.has_member(id,"$i",depth,at)? { continue }
         let value = ctx.read_member(input,"$i",depth,at)?
         if kind(value) != "string" && !reference_value(value) { fail JsError { message: "Invalid locale", offset: at } }
-        let tag = intl_tag(ctx.implicit_string(value,depth,at)?,at)?
+        let tag = if ctx.locale_slot(value) is .Some(slot) { slot.clone() } else { intl_tag(ctx.implicit_string(value,depth,at)?,at)? }
         if !tags.contains(tag) { tags.push(tag) }
     }
     tags
@@ -131,6 +136,7 @@ fn intl_accepts_any_locale(name: str) -> bool {
 }
 
 fn JSContext.intl_options(mut ctx: JSContext, name: str, args: Vec<JSValue>, depth: u64, at: u64) -> IntlOptions fails { JsError } {
+    if name == "Intl.Locale" { return ctx.locale_options(args,depth,at)? }
     let locale = "en-US"
     for tag in ctx.intl_locales(args.get_cloned(0) ?? JSValue.Undefined,depth,at)? {
         if intl_accepts_any_locale(name) { locale = tag.clone(); break }
@@ -184,6 +190,7 @@ fn JSContext.intl_method(mut ctx: JSContext, name: str, receiver: JSValue, args:
     if id >= ctx.heap.len() { fail JsError { message: "Invalid Intl receiver", offset: at } }
     let .Some(opts) = ctx.heap[id].intl.clone() else { fail JsError { message: "Invalid Intl receiver", offset: at } }
     if !name.starts_with(opts.brand) { fail JsError { message: "Incompatible formatter", offset: at } }
+    if opts.brand == "Intl.Locale" { return ctx.locale_method(opts,name,depth,at)? }
     if name.ends_with(".resolvedOptions") {
         let out = ctx.allocate(false)
         for key in opts.fields.keys_view() {

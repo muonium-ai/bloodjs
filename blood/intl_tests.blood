@@ -108,3 +108,22 @@ test "Intl plural range coerces both arguments before checking NaN" {
     assert evaluate("let p=new Intl.PluralRules('en'),s='';try{p.selectRange({valueOf(){s+='a';return NaN}},{valueOf(){s+='b';return 2}})}catch(e){s==='ab'&&e instanceof RangeError}")? == "true"
     assert evaluate("try{Intl.PluralRules.prototype.select.call(new Intl.RelativeTimeFormat(),1)}catch(e){e instanceof TypeError}")? == "true"
 }
+
+test "Intl Locale preserves variants and Unicode options through likely subtags" {
+    assert evaluate("let l=new Intl.Locale('de-1996-u-nu-latn-kn');String(l.maximize())")? == "de-Latn-DE-1996-u-kn-nu-latn"
+    assert evaluate("let l=new Intl.Locale('zh-Hant');String(l.minimize())==='zh-TW' && l.minimize()!==l && l.region===undefined")? == "true"
+}
+
+test "Intl Locale copies internal slots and passes them to formatters" {
+    assert evaluate("let l=new Intl.Locale('de');l.toString=()=>{throw 1};new Intl.Locale(l).language==='de' && Intl.NumberFormat(l).format(1234)==='1.234'")? == "true"
+    assert evaluate("let l=new Intl.Locale('fr');Intl.Collator.supportedLocalesOf([l,'fr']).join()")? == "fr"
+}
+
+test "Intl Locale validates options and brands" {
+    assert evaluate("try{new Intl.Locale('en',{variants:'rozaj-ROZAJ'})}catch(e){e instanceof RangeError}")? == "true"
+    assert evaluate("try{Intl.Locale.prototype.minimize.call(new Intl.PluralRules())}catch(e){e instanceof TypeError}")? == "true"
+}
+
+test "Intl Locale uses explicit and inferred text direction" {
+    assert evaluate("['ar','ar-Latn','en-Arab','und-TW'].map(k=>new Intl.Locale(k).getTextInfo().direction).join()")? == "rtl,ltr,rtl,ltr"
+}

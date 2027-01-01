@@ -1,0 +1,301 @@
+namespace bloodjs
+
+fn JSContext.init_locale(mut ctx: JSContext, proto: u64) {
+    for key in ["language","script","region","baseName","variants","calendar","collation","hourCycle","numberingSystem","caseFirst","numeric","firstDayOfWeek"] {
+        ctx.accessor(proto,key,true,.Native { name: "Intl.Locale.$key" })
+    }
+    for key in ["toString","maximize","minimize","getTextInfo"] {
+        ctx.register_native_method("Intl.Locale.$key",key,0.0)
+        ctx.heap[proto].fields.insert(key.clone(),.Native { name: "Intl.Locale.$key" })
+    }
+}
+
+fn JSContext.locale_slot(ctx: JSContext, input: JSValue) -> Option<str> {
+    let id = ctx.object_id(input)
+    if id < ctx.heap.len() && ctx.heap[id].intl is .Some(opts) && opts.brand == "Intl.Locale" {
+        return .Some(opts.locale.clone())
+    }
+    .None
+}
+
+fn likely_lookup(key: str) -> str {
+    if key.len() > LIKELY_KEY { return "" }
+    let lo = 0u64
+    let hi = LIKELY_DATA.len()/LIKELY_SIZE
+    while lo < hi {
+        let mid = (lo+hi)/2
+        let start = mid*LIKELY_SIZE
+        let i = 0u64
+        while i < key.len() && key.byte(i) == LIKELY_DATA.byte(start+i) { i += 1 }
+        if i == key.len() {
+            if i == LIKELY_KEY || LIKELY_DATA.byte(start+i) == 32 {
+                return std.text.trim(LIKELY_DATA[start+LIKELY_KEY..start+LIKELY_SIZE])
+            }
+            hi = mid
+        } else if key.byte(i) < LIKELY_DATA.byte(start+i) { hi = mid }
+        else { lo = mid+1 }
+    }
+    ""
+}
+
+fn locale_base(language: str, script: str, territory: str) -> str {
+    let base = language.clone()
+    if !script.is_empty() { base.push("-$script") }
+    if !territory.is_empty() { base.push("-$territory") }
+    base
+}
+
+fn locale_max(language: str, sc: str, rg: str) -> str {
+    let script = if sc == "Zzzz" { "" } else { sc.clone() }
+    let territory = if rg == "ZZ" { "" } else { rg.clone() }
+    let found = ""
+    if !script.is_empty() && !territory.is_empty() {
+        if language != "und" { return locale_base(language,script,territory) }
+        found = likely_lookup("und-$script-$territory")
+    }
+    if found.is_empty() && !script.is_empty() { found = likely_lookup("$language-$script") }
+    if found.is_empty() && !territory.is_empty() { found = likely_lookup("$language-$territory") }
+    if found.is_empty() { found = likely_lookup(language) }
+    if found.is_empty() { return "" }
+    let parts = std.text.split(found,"-")
+    locale_base(if language == "und" { parts[0].clone() } else { language.clone() },
+        if script.is_empty() { parts[1].clone() } else { script.clone() },
+        if territory.is_empty() { parts[2].clone() } else { territory.clone() })
+}
+
+// Prefer retaining the territory when either short form maximizes identically.
+fn locale_min(full: str) -> str {
+    let parts = std.text.split(full,"-")
+    let lang = parts[0]
+    if locale_max(lang,"","") == full { return lang.clone() }
+    if locale_max(lang,"",parts[2]) == full { return locale_base(lang,"",parts[2]) }
+    if locale_max(lang,parts[1],"") == full { return locale_base(lang,parts[1],"") }
+    full.clone()
+}
+
+fn JSContext.locale_method(mut ctx: JSContext, opts: IntlOptions, name: str, depth: u64, at: u64) -> JSValue fails { JsError } {
+    let key = name["Intl.Locale.".len()..name.len()].clone()
+    if key == "toString" { return string(opts.locale) }
+    if key == "maximize" || key == "minimize" || key == "getTextInfo" {
+        let script = opts.field("script")
+        let full = locale_max(opts.field("language"),script,opts.field("region"))
+        if key == "getTextInfo" {
+            if script.is_empty() && !full.is_empty() { script = std.text.split(full,"-")[1].clone() }
+            let dir = locale_direction(script)
+            let result = ctx.allocate(false)
+            let _ok = JS_SetProperty(mut ctx,result,"direction",if dir.is_empty() { JSValue.Undefined } else { string(dir) })
+            return result
+        }
+        let tag = opts.locale.clone()
+        if !full.is_empty() {
+            let base = if key == "maximize" { full.clone() } else { locale_min(full) }
+            tag = "$base${opts.field("suffix")}"
+        }
+        return ctx.new_intl("Intl.Locale",[string(tag)],depth,at)?
+    }
+    if key == "numeric" { return boolean(opts.fields.contains(key) && opts.field(key).is_empty()) }
+    if opts.fields.contains(key) { return string(opts.field(key)) }
+    .Undefined
+}
+
+fn locale_alpha(s: str) -> bool {
+    for i in 0..s.len() { if !std.text.is_ascii_alpha(s.byte(i)) { return false } }
+    true
+}
+
+fn locale_region(s: str) -> bool {
+    (s.len() == 2 && locale_alpha(s)) || (s.len() == 3 && digit(s.byte(0)) && digit(s.byte(1)) && digit(s.byte(2)))
+}
+
+fn locale_subtag(s: str, low: u64) -> bool {
+    if s.len() < low || s.len() > 8 { return false }
+    for i in 0..s.len() { if !std.text.is_ascii_alnum(s.byte(i)) { return false } }
+    true
+}
+
+fn locale_variants(parts: Vec<str>, at: u64) -> str fails { JsError } {
+    let seen = Set.new<str>()
+    for part in parts {
+        if !locale_subtag(part,4) || (part.len() == 4 && !digit(part.byte(0))) || seen.contains(part) {
+            fail intl_range("Invalid locale variant",at)
+        }
+        let _added = seen.insert(part.clone())
+    }
+    let sorted = seen.items_view().to_vec()
+    sorted.sort()
+    std.text.join(sorted,"-")
+}
+
+fn locale_keyword(key: str, value: str) -> str {
+    if value == "true" || (key == "kn" && value == "yes") { return "" }
+    if key == "ca" && value == "islamicc" { return "islamic-civil" }
+    if key == "ca" && value == "ethiopic-amete-alem" { return "ethioaa" }
+    value.clone()
+}
+
+struct LocaleExtensions {
+    attributes: Vec<str> = []
+    keywords: Map<str,str> = Map.new<str,str>()
+    other: Map<str,str> = Map.new<str,str>()
+}
+
+fn locale_extensions(parts: Vec<str>, at: u64) -> LocaleExtensions fails { JsError } {
+    let ext = LocaleExtensions {}
+    let i = 0u64
+    let seen = Set.new<str>()
+    while i < parts.len() {
+        let id = parts[i]
+        if id.len() != 1 || seen.contains(id) { fail intl_range("Invalid locale extension",at) }
+        let _new = seen.insert(id.clone())
+        i += 1
+        let start = i
+        while i < parts.len() && (id == "x" || parts[i].len() > 1) { i += 1 }
+        if start == i { fail intl_range("Empty locale extension",at) }
+        if id != "u" { ext.other.insert(id.clone(),std.text.join(parts.slice(start,i),"-")); continue }
+        let j = start
+        while j < i && parts[j].len() > 2 {
+            if !ext.attributes.contains(parts[j]) { ext.attributes.push(parts[j].clone()) }
+            j += 1
+        }
+        while j < i {
+            let key = parts[j]
+            if !std.text.is_ascii_alpha(key.byte(1)) { fail intl_range("Invalid locale key",at) }
+            j += 1
+            let begin = j
+            while j < i && parts[j].len() > 2 { j += 1 }
+            if !ext.keywords.contains(key) {
+                ext.keywords.insert(key.clone(),locale_keyword(key,std.text.join(parts.slice(begin,j),"-")))
+            }
+        }
+    }
+    ext
+}
+
+fn locale_property(key: str) -> str {
+    match key {
+        "ca" => "calendar"
+        "co" => "collation"
+        "fw" => "firstDayOfWeek"
+        "hc" => "hourCycle"
+        "kf" => "caseFirst"
+        "kn" => "numeric"
+        "nu" => "numberingSystem"
+        _ => ""
+    }
+}
+
+fn JSContext.locale_overrides(mut ctx: JSContext, input: JSValue, mut ext: LocaleExtensions, depth: u64, at: u64) fails { JsError } {
+    for key in ["ca","co","fw","hc","kf","kn","nu"] {
+        let raw = ctx.read_member(input,locale_property(key),depth,at)?
+        if raw is .Undefined { continue }
+        if key == "kn" { ext.keywords.insert(key.clone(),if truth(raw) { "" } else { "false" }); continue }
+        let text = ctx.implicit_string(raw,depth,at)?
+        if key == "hc" && !std.text.split("h11|h12|h23|h24","|").contains(text) { fail intl_range("Invalid hour cycle",at) }
+        if key == "kf" && !std.text.split("upper|lower|false","|").contains(text) { fail intl_range("Invalid case order",at) }
+        let value = std.text.ascii_lower_str(text)
+        if key == "fw" && value.len() == 1 && value.byte(0) >= 48 && value.byte(0) <= 55 {
+            let days = ["sun","mon","tue","wed","thu","fri","sat","sun"]
+            value = days[(value.byte(0)-48).to_u64()].clone()
+        }
+        for part in std.text.split(value,"-") {
+            if !locale_subtag(part,3) { fail intl_range("Invalid locale option",at) }
+        }
+        ext.keywords.insert(key.clone(),locale_keyword(key,value))
+    }
+}
+
+fn IntlOptions.finish_locale(mut opts: IntlOptions, mut ext: LocaleExtensions) {
+    let base = locale_base(opts.field("language"),opts.field("script"),opts.field("region"))
+    if opts.fields.contains("variants") { base.push("-${opts.field("variants")}") }
+    opts.fields.insert("baseName",base.clone())
+    ext.attributes.sort()
+    let unicode = std.text.join(ext.attributes,"-")
+    let keys = ext.keywords.keys_view().to_vec()
+    keys.sort()
+    for key in keys {
+        let value = ext.keywords.lookup(key) ?? ""
+        let property = locale_property(key)
+        if !property.is_empty() { opts.fields.insert(property,value.clone()) }
+        if !unicode.is_empty() { unicode.push("-") }
+        unicode.push(key)
+        if !value.is_empty() { unicode.push("-$value") }
+    }
+    if !unicode.is_empty() { ext.other.insert("u",unicode) }
+    let ids = ext.other.keys_view().to_vec()
+    ids.sort()
+    for id in ids {
+        if id == "x" { continue }
+        let value = ext.other.lookup(id) ?? ""
+        base.push("-$id-$value")
+    }
+    if ext.other.lookup("x") is .Some(private_use) { base.push("-x-$private_use") }
+    opts.locale = base.clone()
+}
+
+fn JSContext.locale_options(mut ctx: JSContext, args: Vec<JSValue>, depth: u64, at: u64) -> IntlOptions fails { JsError } {
+    let raw = args.get_cloned(0) ?? JSValue.Undefined
+    if kind(raw) != "string" && !reference_value(raw) { fail JsError { message: "Expected locale tag", offset: at } }
+    let tag = if ctx.locale_slot(raw) is .Some(slot) { slot.clone() } else { ctx.implicit_string(raw,depth,at)? }
+    let input = args.get_cloned(1) ?? JSValue.Undefined
+    if input is .Null { fail JsError { message: "Invalid locale options", offset: at } }
+    let parts = std.text.split(std.text.ascii_lower_str(tag),"-")
+    if parts.is_empty() { fail intl_range("Invalid locale",at) }
+    for part in parts {
+        if !locale_subtag(part,1) { fail intl_range("Invalid locale subtag",at) }
+    }
+    let lang = parts[0].clone()
+    if lang.len() < 2 || lang.len() == 4 || !locale_alpha(lang) { fail intl_range("Invalid language",at) }
+    let script = ""
+    let territory = ""
+    let i = 1u64
+    if i < parts.len() && parts[i].len() == 4 && locale_alpha(parts[i]) { script = parts[i].clone(); i += 1 }
+    if i < parts.len() && locale_region(parts[i]) { territory = parts[i].clone(); i += 1 }
+    let first = i
+    while i < parts.len() && parts[i].len() > 1 { i += 1 }
+    let variants = locale_variants(parts.slice(first,i),at)?
+    let ext = locale_extensions(parts.slice(i,parts.len()),at)?
+    if lang == "sh" && script.is_empty() { script = "latn" }
+    if lang == "cnr" && territory.is_empty() { territory = "me" }
+    if parts.len() == 1 && lang == "in" { lang = "id" }
+    if parts.len() == 1 && lang == "ji" { lang = "yi" }
+    lang = match lang {
+        "cmn" => "zh"
+        "mo" => "ro"
+        "aar" => "aa"
+        "heb" => "he"
+        "ces" => "cs"
+        "sh" | "cnr" => "sr"
+        _ => lang.clone()
+    }
+    if lang == "de" && territory == "dd" { territory = "de" }
+    if territory == "su" || territory == "810" { territory = if lang == "hy" || script == "armn" { "am" } else { "ru" } }
+    if territory == "554" { territory = "nz" }
+    if territory == "cs" { territory = "rs" }
+    if territory == "nt" { territory = "sa" }
+    if !(input is .Undefined) {
+        for key in ["language","script","region","variants"] {
+            let v = ctx.read_member(input,key,depth,at)?
+            if v is .Undefined { continue }
+            let s = std.text.ascii_lower_str(ctx.implicit_string(v,depth,at)?)
+            if key == "language" && s.len() >= 2 && s.len() <= 8 && s.len() != 4 && locale_alpha(s) { lang = s.clone() }
+            else if key == "script" && s.len() == 4 && locale_alpha(s) { script = s.clone() }
+            else if key == "region" && locale_region(s) { territory = s.clone() }
+            else if key == "variants" && !s.is_empty() { variants = locale_variants(std.text.split(s,"-"),at)? }
+            else { fail intl_range("Invalid $key option",at) }
+        }
+        ctx.locale_overrides(input,mut ext,depth,at)?
+    }
+    let opts = IntlOptions { brand: "Intl.Locale", locale: "" }
+    opts.fields.insert("language",lang.clone())
+    if !script.is_empty() {
+        script = "${std.text.ascii_upper_str(script[0..1].clone())}${script[1..4]}"
+        opts.fields.insert("script",script.clone())
+    }
+    territory = std.text.ascii_upper_str(territory)
+    if !territory.is_empty() { opts.fields.insert("region",territory.clone()) }
+    if !variants.is_empty() { opts.fields.insert("variants",variants) }
+    opts.finish_locale(mut ext)
+    let start = locale_base(lang,script,territory).len()
+    opts.fields.insert("suffix",opts.locale[start..opts.locale.len()].clone())
+    opts
+}

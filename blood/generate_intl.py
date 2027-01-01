@@ -1,4 +1,5 @@
 """Extract calendar names and formatting patterns from the local QuickJS CLDR data."""
+import codecs
 import json
 import re
 from pathlib import Path
@@ -131,6 +132,56 @@ def relative_data():
     return lines
 
 
+def check_locales(keys):
+    for start in range(0, len(keys), 200):
+        batch = keys[start:start + 200]
+        script = 'for (const key of ' + json.dumps(batch) + ''') {
+            const l = new Intl.Locale(key);
+            print(key, String(l), String(l.maximize()), String(l.minimize()), l.getTextInfo().direction);
+        }'''
+        expected, actual = [
+            subprocess.check_output([*command, "-e", script], timeout=15).splitlines()
+            for command in ([HERE.parent / "qjs", "--experimental"], [HERE / "bloodjs"])
+        ]
+        if len(expected) != len(batch) or len(actual) != len(batch):
+            raise SystemExit(f"Unexpected output length at {batch[0]}")
+        for key, a, b in zip(batch, expected, actual):
+            if a != b:
+                raise SystemExit(f"{key}: QuickJS {a!r}, BloodJS {b!r}")
+    print(f"{len(keys)} likely subtag keys matched QuickJS")
+
+
+def locale_data(source):
+    def array(name):
+        return source.split(name + "[] = {", 1)[1].split("};", 1)[0]
+
+    scripts = re.findall(r'"([^"]*)"', array("intl_script_codes"))
+    regions = re.findall(r'"([^"]*)"', array("intl_region_codes"))
+    table = source.split("likely_subtags_tab[] =", 1)[1].split(";", 1)[0]
+    entries = {}
+    for encoded in re.findall(r'"([^"]+)"', table):
+        key, lang, codes = codecs.decode(encoded, "unicode_escape").split("\0", 2)
+        script, region = codes
+        entries[key] = "-".join([(lang or key).split("-")[0], scripts[ord(script)], regions[ord(region)]])
+    count = int(re.search(r"likely_subtags_count = (\d+)", source)[1])
+    if len(entries) != count:
+        raise ValueError("Incomplete likely subtag table")
+    if "--check-locales" in sys.argv:
+        check_locales(sorted(entries))
+    # Fixed-width ASCII records allow binary search without a runtime map.
+    width = max(map(len, entries))
+    size = width + max(map(len, entries.values()))
+    records = "".join((key.ljust(width) + entries[key]).ljust(size) for key in sorted(entries))
+    lines = [f"const LIKELY_KEY: u64 = {width}", f"const LIKELY_SIZE: u64 = {size}",
+             f'const LIKELY_DATA: str = "{records}"', "",
+             "fn locale_direction(script: str) -> str {", "    match script {"]
+    for bit, direction in enumerate(["ltr", "rtl"]):
+        names = re.findall(r'("[A-Za-z]+"), ' + str(bit), array("script_dir_tab"))
+        lines.append(f'        {" | ".join(names)} => "{direction}"')
+    lines.extend(['        _ => ""', '    }', '}', ''])
+    return lines
+
+
 def generate():
     source = (HERE.parent / "intl/locale-data.c").read_text()
     codes = re.findall(r'"([A-Z]{3})"', source.split("currency_code_tab[] = {")[1].split("};")[0])
@@ -160,13 +211,14 @@ def generate():
         lines.append(f"        {names} => {width}")
     lines.extend(["        _ => 2", "    }", "}", ""])
     lines.extend(relative_data())
+    lines.extend(locale_data(source))
     return "\n".join(lines)
 
 
 if __name__ == "__main__":
     output = HERE / "intl_data.blood"
     source = generate()
-    if "--check" in sys.argv:
+    if "--check" in sys.argv or "--check-locales" in sys.argv:
         if output.read_text() != source:
             raise SystemExit("Regenerate intl_data.blood with generate_intl.py")
     else:

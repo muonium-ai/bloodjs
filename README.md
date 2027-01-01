@@ -356,6 +356,13 @@ budget for that isolated RegExp fixture. To compare an existing release build, r
   alone, with `en-US` as the default. Locale validation is partial.
   Run `python3 blood/generate_intl.py` with the local QuickJS executable
   to refresh the tables. The BloodJS runtime uses the checked-in data.
+- [Intl.Locale](blood/intl_locale.blood) accepts language tags and locale
+  objects, exposes their components, and supports Unicode option overrides.
+  `maximize()` and `minimize()` use the bundled QuickJS likely-subtag data.
+  `getTextInfo()` returns the direction of the explicit or inferred script.
+  Alias handling and extension validation are partial. Calendar, collation,
+  hour cycle, numbering system, time zone and week preference methods
+  remain unsupported.
 - [Intl.PluralRules](blood/intl_plural.blood) supports `select`, `selectRange`,
   `resolvedOptions` and `supportedLocalesOf`. It rounds decimal strings
   and BigInt values directly and supports nine rounding modes. The bundled
