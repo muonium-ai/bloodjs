@@ -1,0 +1,170 @@
+namespace bloodjs
+
+fn JSContext.init_bigint(mut ctx: JSContext) {
+    let id = ctx.store_object(Object { native_name: "BigInt", array: false, prototype: OBJECT_PROTO })
+    ctx.big_ctor = id
+    ctx.function_info(id,"BigInt",1.0)
+    ctx.scopes[0].vars.insert("BigInt",.Native { name: "BigInt" })
+    for name in ["asIntN","asUintN"] { ctx.heap[id].fields.insert(name.clone(),.Native { name: "BigInt.$name" }) }
+    let proto = ctx.with_proto(OBJECT_PROTO)
+    ctx.big_proto = ctx.object_id(proto)
+    ctx.heap[id].fields.insert("prototype",proto)
+    ctx.heap[ctx.big_proto].fields.insert("constructor",.Native { name: "BigInt" })
+    for name in ["toString","valueOf"] {
+        ctx.heap[ctx.big_proto].fields.insert(name.clone(),.Native { name: "BigInt.$name" })
+    }
+}
+
+// Recover the integer part of a finite binary64 without rounding through
+// its shortest decimal spelling (which can differ above 2^53).
+fn big_number(n: f64, at: u64) -> BigInteger fails { JsError } {
+    let x = std.f64.abs(n)
+    if x < 1.0 { return BigInteger {} }
+    let a = BigInteger {}
+    if x < 9007199254740992.0 { a = big_small(x.to_u64()) }
+    else {
+        let hidden = 4503599627370496u64
+        let bits = std.f64.to_bits(x)
+        a = big_small(bits%hidden+hidden).shift(true,bits/hidden-1075,at)?
+    }
+    a.negative = n < 0.0
+    a
+}
+
+fn big_type(at: u64) -> JsError {
+    JsError { message: "Cannot convert between BigInt and Number implicitly", offset: at }
+}
+
+fn to_big(v: JSValue, allow_number: bool, at: u64) -> BigInteger fails { JsError } {
+    if v is .Big { value } { return value.clone() }
+    if v is .Bool { b } { return big_small(if b { 1 } else { 0 }) }
+    if v is .Number { n } && allow_number {
+        if !std.f64.is_finite(n) || n != std.f64.trunc(n) {
+            fail JsError { category: "RangeError", message: "Expected integer", offset: at }
+        }
+        return big_number(n,at)?
+    }
+    if kind(v) == "string" {
+        if parse_big(numeric_trim(JS_ToString(v)),at)? is .Some(x) { return x.clone() }
+        fail JsError { category: "SyntaxError", message: "Invalid BigInt string", offset: at }
+    }
+    fail big_type(at)
+}
+
+fn JSContext.big_call(mut ctx: JSContext, name: str, receiver: JSValue, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
+    let first = args.get_cloned(0) ?? JSValue.Undefined
+    if name == "BigInt" { return to_big(ctx.primitive(first,false,depth,at)?,true,at)?.checked(at)? }
+    if name == "BigInt.toString" || name == "BigInt.valueOf" {
+        let .Big { value } = receiver.clone() else { fail big_type(at) }
+        if name == "BigInt.valueOf" { return receiver.clone() }
+        let radix = ctx.primitive(first,false,depth,at)?
+        if radix is .Big { .. } { fail big_type(at) }
+        let base = if radix is .Undefined { 10.0 } else { integer(radix) }
+        if base < 2.0 || base > 36.0 { fail JsError { category: "RangeError", message: "Invalid radix", offset: at } }
+        return string(value.format(base.to_u64()))
+    }
+    let width = ctx.primitive(first,false,depth,at)?
+    if width is .Big { .. } { fail big_type(at) }
+    let bits = integer(width)
+    if bits < 0.0 || bits > 9007199254740991.0 { fail big_range(at) }
+    let input = ctx.primitive(args.get_cloned(1) ?? JSValue.Undefined,false,depth,at)?
+    let a = to_big(input,false,at)?
+    let signed = name == "BigInt.asIntN"
+    if bits > BIG_BITS.to_f64() {
+        if signed || !a.negative { return a.checked(at)? }
+        fail big_range(at)
+    }
+    let n = bits.to_u64()
+    let x = a.fixed((n+31)/32)
+    x.signed(n,signed)
+    x.checked(at)?
+}
+
+// None denotes an unordered comparison, including invalid integer strings.
+fn big_compare(a: BigInteger, other: JSValue, at: u64) -> Option<i64> fails { JsError } {
+    if other is .Big { value } { return .Some(a.order(value)) }
+    if kind(other) == "string" {
+        let .Some(x) = parse_big(numeric_trim(JS_ToString(other)),at)? else { return .None }
+        return .Some(a.order(x))
+    }
+    let n = number(other)
+    if n != n { return .None }
+    if std.f64.is_infinite(n) { return .Some(if n < 0.0 { 1 } else { -1 }) }
+    let cmp = a.order(big_number(n,at)?)
+    if cmp != 0 || n == std.f64.trunc(n) { return .Some(cmp) }
+    .Some(if n < 0.0 { 1 } else { -1 })
+}
+
+fn big_binary(op: str, a: JSValue, b: JSValue, at: u64) -> JSValue fails { JsError } {
+    if op == "+" && (kind(a) == "string" || kind(b) == "string") { return text_concat(a,b) }
+    if op == "===" || op == "!==" || ((nullish(a) || nullish(b)) && (op == "==" || op == "!=")) {
+        return binary(op,a,b)
+    }
+    if op == "<" || op == ">" || op == "<=" || op == ">=" || op == "==" || op == "!=" {
+        let order: Option<i64> = .None
+        if a is .Big { value } { order = big_compare(value,b,at)? }
+        else if b is .Big { value } && big_compare(value,a,at)? is .Some(c) { order = .Some(-c) }
+        let .Some(c) = order else { return boolean(op == "!=") }
+        return boolean(match op {
+            "<" => c < 0
+            "<=" => c <= 0
+            ">" => c > 0
+            ">=" => c >= 0
+            "==" => c == 0
+            _ => c != 0
+        })
+    }
+    let .Big { value: x } = a.clone() else { fail big_type(at) }
+    let .Big { value: y } = b.clone() else { fail big_type(at) }
+    // Beyond the size limit only the parity of a power of -1 matters.
+    let low = y.words.get_cloned(0) ?? 0u64
+    let count = if y.words.len() > 1 { BIG_BITS+low%2 } else { low }
+    let result = match op {
+        "+" => x.plus(y)
+        "-" => x.plus(y.negated())
+        "*" => x.times(y,at)?
+        "/" | "%" => x.divide(y,op == "%",at)?
+        "&" | "|" | "^" => x.bitwise(y,op)
+        "<<" | ">>" => x.shift((op == "<<") != y.negative,count,at)?
+        "**" => {
+            if y.negative { fail JsError { category: "RangeError", message: "Negative BigInt exponent", offset: at } }
+            if count != 0 && x.words.is_empty() { return a.clone() }
+            let n = count
+            let power = x.clone()
+            let out = big_small(1)
+            while n != 0 {
+                if n%2 == 1 { out = out.times(power,at)? }
+                n /= 2
+                if n != 0 { power = power.times(power,at)? }
+            }
+            out
+        }
+        _ => { fail big_type(at) }
+    }
+    result.checked(at)?
+}
+
+fn numeric_update(v: JSValue, increment: bool, at: u64) -> JSValue fails { JsError } {
+    if v is .Big { value } {
+        let one = big_small(1)
+        one.negative = !increment
+        return value.plus(one).checked(at)?
+    }
+    num(if increment { number(v)+1.0 } else { number(v)-1.0 })
+}
+
+fn to_numeric(v: JSValue) -> JSValue {
+    if v is .Big { .. } { return v.clone() }
+    num(number(v))
+}
+
+// A numeric BigInt property name denotes its decimal string even when the
+// source uses a radix prefix. Quoted names retain the literal suffix.
+fn Parser.property_name(p: Parser) -> str fails { JsError } {
+    let token = p.tokens[p.pos].text.clone()
+    if !p.tokens[p.pos].literal && digit(byte_at(token,0)) && token.ends_with("n") {
+        let .Some(n) = parse_big(token[0..token.len()-1],p.tokens[p.pos].at)? else { fail p.error_at("Bad BigInt") }
+        return n.format(10)
+    }
+    token
+}

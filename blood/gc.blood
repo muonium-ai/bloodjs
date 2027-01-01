@@ -202,6 +202,8 @@ pub fn JS_RunGC(mut ctx: JSContext, roots: Vec<JSValue>) -> GCStats {
     marks.visit(.Object { id: ctx.proxy_ctor })
     marks.visit(.Object { id: ctx.object_ctor })
     marks.visit(.Object { id: ctx.array_ctor })
+    marks.visit(.Object { id: ctx.big_ctor })
+    marks.visit(.Object { id: ctx.big_proto })
     marks.visit(.Object { id: ctx.number_ctor })
     marks.visit(.Object { id: ctx.string_ctor })
     marks.visit(.Object { id: ctx.string_proto })

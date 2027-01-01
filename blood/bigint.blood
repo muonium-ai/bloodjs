@@ -1,0 +1,239 @@
+namespace bloodjs
+
+// Little-endian base 2^32. A product, carry and destination word fit in
+// one u64. The empty magnitude is the only zero and never has a sign.
+const BIG_BASE: u64 = 4294967296
+const BIG_BITS: u64 = 32768
+pub struct BigInteger { words: Vec<u64> = [], negative: bool = false }
+
+fn big_small(n: u64) -> BigInteger {
+    let a = BigInteger {}
+    let x = n
+    while x != 0 { a.words.push(x%BIG_BASE); x /= BIG_BASE }
+    a
+}
+
+fn BigInteger.normalize(mut a: BigInteger) {
+    while !a.words.is_empty() && a.words[a.words.len()-1] == 0 { let _zero = try a.words.pop() }
+    if a.words.is_empty() { a.negative = false }
+}
+
+fn BigInteger.negated(a: BigInteger) -> BigInteger {
+    BigInteger { words: a.words.clone(), negative: !a.negative && !a.words.is_empty() }
+}
+
+fn BigInteger.order(a: BigInteger, b: BigInteger) -> i64 {
+    if a.negative != b.negative { return if a.negative { -1 } else { 1 } }
+    let sign = if a.negative { -1i64 } else { 1i64 }
+    let i = a.words.len()
+    if i != b.words.len() { return sign*(i.to_i64()-b.words.len().to_i64()) }
+    while i > 0 {
+        i -= 1
+        if a.words[i] != b.words[i] { return sign*(a.words[i].to_i64()-b.words[i].to_i64()) }
+    }
+    0
+}
+
+fn big_range(at: u64) -> JsError {
+    JsError { category: "RangeError", message: "BigInt size limit exceeded", offset: at }
+}
+
+fn BigInteger.checked(a: BigInteger, at: u64) -> JSValue fails { JsError } {
+    if a.words.len() > BIG_BITS/32 { fail big_range(at) }
+    .Big { value: a.clone() }
+}
+
+fn BigInteger.accumulate(mut a: BigInteger, factor: u64, digit: u64) {
+    let carry = digit
+    for i in 0..a.words.len() {
+        let v = a.words[i]*factor+carry
+        a.words[i] = v%BIG_BASE
+        carry = v/BIG_BASE
+    }
+    if carry != 0 { a.words.push(carry) }
+}
+
+fn parse_big(s: str, at: u64) -> Option<BigInteger> fails { JsError } {
+    let a = BigInteger {}
+    if s.is_empty() { return .Some(a) }
+    let base = radix_prefix(s,0)
+    let start = 2u64
+    if base == 0 {
+        base = 10
+        start = if s.starts_with("-") || s.starts_with("+") { 1 } else { 0 }
+    }
+    if start >= s.len() { return .None }
+    for i in start..s.len() {
+        let d = numeric_digit(s.byte(i))
+        if d >= base { return .None }
+        a.accumulate(base,d)
+        if a.words.len() > BIG_BITS/32 { fail big_range(at) }
+    }
+    a.negative = s.starts_with("-") && !a.words.is_empty()
+    .Some(a)
+}
+
+fn BigInteger.format(a: BigInteger, base: u64) -> str {
+    if a.words.is_empty() { return "0" }
+    let alphabet = "0123456789abcdefghijklmnopqrstuvwxyz"
+    let digits: Vec<u64> = []
+    let x = a.clone()
+    while !x.words.is_empty() {
+        let rem = 0u64
+        let i = x.words.len()
+        while i > 0 {
+            i -= 1
+            let v = rem*BIG_BASE+x.words[i]
+            x.words[i] = v/base
+            rem = v%base
+        }
+        digits.push(rem)
+        x.normalize()
+    }
+    let out = if a.negative { "-" } else { "" }
+    while !digits.is_empty() {
+        let d = (try digits.pop()).ok() ?? 0u64
+        out.push(alphabet[d..d+1])
+    }
+    out
+}
+
+// Subtract magnitudes, given |a| >= |b|.
+fn BigInteger.reduce(mut a: BigInteger, b: BigInteger) {
+    let borrow = 0u64
+    for i in 0..a.words.len() {
+        let sub = (b.words.get_cloned(i) ?? 0u64)+borrow
+        borrow = if a.words[i] < sub { 1 } else { 0 }
+        a.words[i] = a.words[i]+borrow*BIG_BASE-sub
+    }
+    a.normalize()
+}
+
+fn BigInteger.plus(a: BigInteger, b: BigInteger) -> BigInteger {
+    if a.negative != b.negative {
+        let smaller = if a.negative { a.negated().order(b) < 0 } else { a.order(b.negated()) < 0 }
+        if smaller { let x = b.clone(); x.reduce(a); return x }
+        let x = a.clone()
+        x.reduce(b)
+        return x
+    }
+    let out = BigInteger { negative: a.negative }
+    let carry = 0u64
+    for i in 0..std.num.max(a.words.len(),b.words.len()) {
+        let sum = (a.words.get_cloned(i) ?? 0u64)+(b.words.get_cloned(i) ?? 0u64)+carry
+        out.words.push(sum%BIG_BASE)
+        carry = sum/BIG_BASE
+    }
+    if carry != 0 { out.words.push(carry) }
+    out
+}
+
+fn BigInteger.times(a: BigInteger, b: BigInteger, at: u64) -> BigInteger fails { JsError } {
+    if a.words.is_empty() || b.words.is_empty() { return BigInteger {} }
+    if a.words.len()+b.words.len() > BIG_BITS/32+1 { fail big_range(at) }
+    let out = BigInteger { negative: a.negative != b.negative }
+    for _i in 0..a.words.len()+b.words.len() { out.words.push(0) }
+    for i in 0..a.words.len() {
+        let carry = 0u64
+        for j in 0..b.words.len() {
+            let v = a.words[i]*b.words[j]+out.words[i+j]+carry
+            out.words[i+j] = v%BIG_BASE
+            carry = v/BIG_BASE
+        }
+        out.words[i+b.words.len()] = carry
+    }
+    out.normalize()
+    if out.words.len() > BIG_BITS/32 { fail big_range(at) }
+    out
+}
+
+fn BigInteger.divide(a: BigInteger, b: BigInteger, remainder: bool, at: u64) -> BigInteger fails { JsError } {
+    if b.words.is_empty() { fail JsError { category: "RangeError", message: "Division by zero", offset: at } }
+    let divisor = b.clone()
+    divisor.negative = false
+    let rem = BigInteger {}
+    let q = BigInteger { negative: a.negative != b.negative }
+    for _i in 0..a.words.len() { q.words.push(0) }
+    let i = a.words.len()*32
+    while i > 0 {
+        i -= 1
+        let mask = 1u64 << (i%32)
+        rem.accumulate(2,(a.words[i/32]/mask)%2)
+        if rem.order(divisor) >= 0 {
+            rem.reduce(divisor)
+            q.words[i/32] += mask
+        }
+    }
+    if remainder { rem.negative = a.negative && !rem.words.is_empty(); return rem }
+    q.normalize()
+    q
+}
+
+fn BigInteger.shift(a: BigInteger, left: bool, n: u64, at: u64) -> BigInteger fails { JsError } {
+    if a.words.is_empty() || n == 0 { return a.clone() }
+    let out = BigInteger { negative: a.negative }
+    if left {
+        if n >= BIG_BITS { fail big_range(at) }
+        for _i in 0..n/32 { out.words.push(0) }
+        for w in a.words { out.words.push(w) }
+        out.accumulate(1u64 << (n%32),0)
+        return out
+    }
+    // Arithmetic right shift rounds negative values down.
+    let factor = 1u64 << (n%32)
+    let lost = false
+    for i in 0..a.words.len() {
+        if i < n/32 { lost = lost || a.words[i] != 0; continue }
+        if i == n/32 && a.words[i]%factor != 0 { lost = true }
+        let high = a.words.get_cloned(i+1) ?? 0u64
+        out.words.push(a.words[i]/factor+(high%factor)*(BIG_BASE/factor))
+    }
+    if lost && a.negative { out.accumulate(1,1) }
+    out.normalize()
+    out
+}
+
+// Convert a fixed-width magnitude to or from two's complement.
+fn BigInteger.complement(mut a: BigInteger) {
+    let carry = 1u64
+    for i in 0..a.words.len() {
+        let v = BIG_BASE-1-a.words[i]+carry
+        a.words[i] = v%BIG_BASE
+        carry = v/BIG_BASE
+    }
+}
+
+fn BigInteger.fixed(a: BigInteger, size: u64) -> BigInteger {
+    let x = BigInteger {}
+    for i in 0..size { x.words.push(a.words.get_cloned(i) ?? 0u64) }
+    if a.negative { x.complement() }
+    x
+}
+
+fn BigInteger.signed(mut a: BigInteger, bits: u64, signed: bool) {
+    if bits == 0 { return }
+    let i = a.words.len()-1
+    let base = 1u64 << ((bits-1)%32+1)
+    a.words[i] %= base
+    if signed && a.words[i] >= base/2 {
+        a.words[i] += BIG_BASE-base
+        a.complement()
+        a.negative = true
+    }
+    a.normalize()
+}
+
+fn BigInteger.bitwise(a: BigInteger, b: BigInteger, op: str) -> BigInteger {
+    let size = std.num.max(a.words.len(),b.words.len())+1
+    let x = a.fixed(size)
+    let y = b.fixed(size)
+    for i in 0..size {
+        x.words[i] = match op {
+            "&" => x.words[i] & y.words[i]
+            "|" => x.words[i] | y.words[i]
+            _ => x.words[i] ^ y.words[i]
+        }
+    }
+    x.signed(size*32,true)
+    x
+}

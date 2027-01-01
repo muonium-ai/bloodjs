@@ -9,6 +9,7 @@ pub struct JsError {
 }
 
 pub enum JSValue {
+    Big { value: BigInteger },
     Units { data: Vec<u32> },
     NumberMethod { n: f64, name: str },
     Resolver { gate: u64, reject: bool },
@@ -22,6 +23,7 @@ fn string(s: str) -> JSValue { .Text { s: s.clone() } }
 
 pub fn JS_ToString(v: JSValue) -> str {
     match v {
+        .Big { value } => value.format(10)
         .Undefined => "undefined"
         .Null => "null"
         .Bool { b } => if b { "true" } else { "false" }
@@ -50,6 +52,7 @@ fn number(v: JSValue) -> f64 {
 
 fn truth(v: JSValue) -> bool {
     match v {
+        .Big { value } => !value.words.is_empty()
         .Null | .Undefined => false
         .Bool { b } => b
         .Number { n } => n != 0.0 && n == n
@@ -61,6 +64,7 @@ fn truth(v: JSValue) -> bool {
 fn kind(v: JSValue) -> str {
     match v {
         .Undefined => "undefined"
+        .Big { .. } => "bigint"
         .Number { .. } => "number"
         .Bool { .. } => "boolean"
         .Text { .. } | .Units { .. } => "string"
@@ -76,6 +80,7 @@ fn equal(a: JSValue, b: JSValue, loose: bool) -> bool {
     }
     if kind(a) != kind(b) { return loose && number(a) == number(b) }
     match (a, b) {
+        (.Big { value: x }, .Big { value: y }) => x.order(y) == 0
         (.Resolver { gate: x, reject: a1 }, .Resolver { gate: y, reject: b1 }) => x == y && a1 == b1
         (.Object { id: x }, .Object { id: y }) => x == y
         (.Bound { id: x }, .Bound { id: y }) => x == y

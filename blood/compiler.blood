@@ -243,7 +243,7 @@ fn Parser.primary(mut p: Parser) fails { JsError } {
             let generator = p.eat("*")
             if !asynchronous && !generator { accessor = p.accessor_kind() }
             if p.tokens[p.pos].literal || digit(byte_at(p.peek(),0)) {
-                key = p.tokens[p.pos].text.clone()
+                key = p.property_name()?
                 p.pos += 1
             } else { key = p.name_token()? }
             if (generator || !accessor.is_empty()) && p.peek() != "(" { fail p.error_at("Expected accessor") }
@@ -262,10 +262,15 @@ fn Parser.primary(mut p: Parser) fails { JsError } {
             if !p.eat(",") { p.expect(end)?; break }
         }
     } else if digit(byte_at(t,0)) || t.starts_with(".") {
-        let n = numeric_text(t)
-        if std.f64.is_nan(n) { fail p.error_at("Bad number") }
+        if t.ends_with("n") {
+            let .Some(n) = parse_big(t[0..t.len()-1],p.tokens[p.pos].at)? else { fail p.error_at("Bad BigInt") }
+            p.emit(.Push { value: .Big { value: n } })
+        } else {
+            let n = numeric_text(t)
+            if std.f64.is_nan(n) { fail p.error_at("Bad number") }
+            p.emit(.Push { value: num(n) })
+        }
         p.pos += 1
-        p.emit(.Push { value: num(n) })
     } else if p.eat("class") {
         let name = if p.peek() == "{" || p.peek() == "extends" { "" } else { p.name_token()? }
         p.class_body(name,true)?
@@ -380,10 +385,9 @@ fn Parser.update(mut p: Parser, start: u64, op: str, prefix: bool) fails { JsErr
     }
     if last != start { fail p.error_at("Invalid update") }
     let .Load { name } = p.code[last].op.clone() else { fail p.error_at("Expected variable or property") }
-    p.emit(.Unary { op: "+" })
+    p.emit(.Unary { op: "numeric" })
     if !prefix { p.emit(.Dup) }
-    p.emit(.Push { value: num(1.0) })
-    p.emit(.Binary { op: op[0..1].clone() })
+    p.emit(.Unary { op: op.clone() })
     p.emit(.Store { name })
     if !prefix { p.emit(.Drop) }
 }
@@ -418,6 +422,14 @@ fn Parser.expr(mut p: Parser, min_prec: u64) fails { JsError } {
         }
         p.depth -= 1
         return
+    }
+    if min_prec == 1 && (p.peek() == "[" || p.peek() == "{") {
+        let end = p.group_end(p.pos)
+        if end+1 < p.tokens.len() && p.tokens[end+1].text == "=" && !p.tokens[end+1].literal {
+            let _names = p.compile_pattern("assign")?
+            p.depth -= 1
+            return
+        }
     }
     if min_prec <= 9 && private_name(p.peek()) {
         let name = p.private_reference()?
@@ -667,7 +679,7 @@ fn Parser.statement(mut p: Parser) fails { JsError } {
         p.pos += 1
         while true {
             if p.peek() == "[" || p.peek() == "{" {
-                let names = p.pattern_declaration(t)?
+                let names = p.compile_pattern(t)?
                 for name in names { p.eval_declaration(t,name)? }
                 if p.eat(",") { continue }
                 break

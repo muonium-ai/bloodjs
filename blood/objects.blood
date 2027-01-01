@@ -49,6 +49,7 @@ fn JSContext.object_id(ctx: JSContext, value: JSValue) -> u64 {
         .Native { name: "Function" } => ctx.function_ctor
         .Native { name: "FunctionPrototype" } => ctx.function_proto
         .Function { id } => if id < ctx.functions.len() { ctx.functions[id].object } else { NO_OBJECT }
+        .Native { name: "BigInt" } => ctx.big_ctor
         .Native { name: "Number" } => ctx.number_ctor
         .Native { name: "String" } => ctx.string_ctor
         .Native { name: "Proxy" } => ctx.proxy_ctor
@@ -154,7 +155,7 @@ fn JSContext.accessor(mut ctx: JSContext, id: u64, key: str, getter: bool, value
 fn JSContext.read_member(mut ctx: JSContext, obj: JSValue, key: str, depth: u64, at: u64) -> JSValue fails { JsError } {
     let base = if kind(obj) == "string" && key != "length" && !digit(byte_at(key,0)) {
         ctx.string_proto
-    } else { ctx.object_id(obj) }
+    } else if obj is .Big { .. } { ctx.big_proto } else { ctx.object_id(obj) }
     ctx.read_from(base,obj,key,depth,at)?
 }
 

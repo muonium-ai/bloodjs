@@ -495,10 +495,10 @@ fn JSContext.super_member(mut ctx: JSContext, ins: Instruction, mut stack: Vec<J
     } else {
         let v = ctx.read_from(base,receiver,key,depth,at)?
         if ins.op is .SuperUpdate { increment, prefix } {
-            let old = number(ctx.primitive(v,false,depth,at)?)
-            let next = if increment { old+1.0 } else { old-1.0 }
-            ctx.write_from(base,receiver,key,num(next),depth,at)?
-            stack.push(num(if prefix { next } else { old }))
+            let old = to_numeric(ctx.primitive(v,false,depth,at)?)
+            let next = numeric_update(old,increment,at)?
+            ctx.write_from(base,receiver,key,next,depth,at)?
+            stack.push(if prefix { next } else { old })
         } else {
             if ins.op is .SuperGet { method: true } { stack.push(receiver) }
             stack.push(v)
@@ -511,6 +511,7 @@ fn JSContext.invoke_native(mut ctx: JSContext, name: str, receiver: JSValue, arg
         if !constructing { fail JsError { message: "$name requires new", offset: at } }
         return ctx.new_binary(name,args,depth,at)?
     }
+    if name == "BigInt" || name.starts_with("BigInt.") { return ctx.big_call(name,receiver,args,depth,at)? }
     if name.starts_with("String.") { return ctx.string_call(receiver,name[7..name.len()],args,depth,at)? }
     if name == "Date" { return string(date_format(ctx.now_ms,ctx.zone_ms,"toString")) }
     if name.starts_with("Date.") { return ctx.date_method(name[5..name.len()],receiver,args,depth,at)? }
@@ -566,7 +567,8 @@ fn JSContext.invoke_native(mut ctx: JSContext, name: str, receiver: JSValue, arg
     "Number" | "String" => {
         if args.is_empty() { return if name == "Number" { num(0.0) } else { string("") } }
         let v = ctx.primitive(args[0],name == "String",depth+1,at)?
-        if name == "Number" { num(number(v)) }
+        if name == "Number" && v is .Big { value } { num(numeric_text(value.format(10))) }
+        else if name == "Number" { num(number(v)) }
         else if kind(v) == "string" { v } else { string(JS_ToString(v)) }
     }
     "isError" => boolean(ctx.is_error(args.get_cloned(0) ?? JSValue.Undefined))
@@ -584,7 +586,19 @@ fn JSContext.invoke_native(mut ctx: JSContext, name: str, receiver: JSValue, arg
     "getPrototypeOf" => ctx.reflect_call("Object.getPrototypeOf",args,depth,at)?
     "Object" | "Array" | "isArray" =>
         ctx.object_call(name,args,at)?
-    _ => ctx.native_call(name,args)
+    _ => {
+        // Only arguments consumed as Numbers reject BigInt.
+        let count = match name {
+            "min" | "max" => args.len()
+            "pow" | "imul" | "parseInt" => 2u64
+            "print" | "Boolean" | "parseFloat" => 0u64
+            _ => if name.starts_with("Number.") { 0u64 } else { 1u64 }
+        }
+        for i in 0..std.num.min(count,args.len()) {
+            if args[i] is .Big { .. } && (name != "parseInt" || i != 0) { fail big_type(at) }
+        }
+        ctx.native_call(name,args)
+    }
     }
 }
 
@@ -621,10 +635,10 @@ fn JSContext.property_op(mut ctx: JSContext, ins: Instruction, mut stack: Vec<JS
     }
     let v = ctx.read_member(obj,key,depth,at)?
     if ins.op is .Update { increment, prefix } {
-        let old = number(ctx.primitive(v,false,depth,at)?)
-        let next = if increment { old+1.0 } else { old-1.0 }
-        ctx.assign_property(obj,key,num(next),ins.strict,depth,at)?
-        stack.push(num(if prefix { next } else { old }))
+        let old = to_numeric(ctx.primitive(v,false,depth,at)?)
+        let next = numeric_update(old,increment,at)?
+        ctx.assign_property(obj,key,next,ins.strict,depth,at)?
+        stack.push(if prefix { next } else { old })
     } else {
         if ins.op is .Method || ins.op is .ReadForSet { stack.push(obj) }
         if ins.op is .ReadForSet { stack.push(string(key)) }
@@ -726,7 +740,17 @@ fn JSContext.iteration_scope(mut ctx: JSContext, scope: u64) -> u64 {
 
 fn JSContext.apply_unary(mut ctx: JSContext, mut stack: Vec<JSValue>, op: str, depth: u64, at: u64) fails { JsError } {
     let a = pop_value(mut stack)?
-    if op == "+" || op == "-" || op == "~" { a = ctx.primitive(a,false,depth,at)? }
+    if op == "++" || op == "--" { stack.push(numeric_update(a,op == "++",at)?); return }
+    if op == "numeric" || op == "+" || op == "-" || op == "~" {
+        a = ctx.primitive(a,false,depth,at)?
+        if a is .Big { value } {
+            if op == "+" { fail big_type(at) }
+            if op == "-" { stack.push(value.negated().checked(at)?) }
+            else if op == "~" { stack.push(value.plus(big_small(1)).negated().checked(at)?) }
+            else { stack.push(a) }
+            return
+        }
+    }
     match op {
         "!" => stack.push(boolean(!truth(a)))
         "~" => stack.push(num(int32(uint32(number(a)) ^ 4294967295u64)))

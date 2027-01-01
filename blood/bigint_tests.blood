@@ -1,0 +1,39 @@
+namespace bloodjs
+
+test "BigInt literals keep precision and use decimal property names" {
+    assert evaluate("String(2n**65n)")? == "36893488147419103232"
+    assert evaluate("let o={0x10n:1,'16n':2};let {0b10000n:x}=o;[o[16n],o['16n'],x].join()")? == "1,2,1"
+    assert evaluate("BigInt(' -000 ' )===0n && BigInt('0o10')===8n && !0n")? == "true"
+    for src in ["1.5n","01n","0xn","1e3n","1nfoo","0b21n"] { assert (try evaluate(src)).is_err() }
+}
+
+test "BigInt mixed comparisons never round through Number" {
+    assert evaluate("9007199254740993n>9007199254740992 && 9007199254740993n!='9007199254740992'")? == "true"
+    assert evaluate("BigInt(1e30).toString()")? == "1000000000000000019884624838656"
+    assert evaluate("0n==false && 0n!=null && 0n!==0 && -1n < -0.1 && 0n > -0.1 && !(NaN>=1n)")? == "true"
+    assert evaluate("new Map([[1n,'a'],[1,'b']]).get(BigInt(true))")? == "a"
+}
+
+test "BigInt updates preserve numeric type and evaluate references once" {
+    assert evaluate("let a=3n,b=a++;[b,++a,typeof a].join()")? == "3,5,bigint"
+    assert evaluate("let n=1n,c=0,o={get x(){c++;return n},set x(v){n=v}};[o.x--,n,c].join()")? == "1,0,1"
+    assert evaluate("class C{#n=5n;next(){return ++this.#n}}new C().next()===6n")? == "true"
+    assert evaluate("let a={valueOf(){return 7n}};a++;a===8n")? == "true"
+}
+
+test "BigInt conversion, arithmetic and serialization errors are catchable" {
+    for src in ["1n+1","2*3n","+1n","1n>>>0n","new BigInt(2)","BigInt.asUintN(8,1)","Math.abs(1n)","JSON.stringify([1n])"] {
+        assert evaluate("try{$src;false}catch(e){e instanceof TypeError}")? == "true"
+    }
+    for src in ["1n/0n","2n**-1n","BigInt(2.5)","1n.toString(37)","1n<<32768n","(1n<<32767n)*2n"] {
+        assert evaluate("try{$src;false}catch(e){e instanceof RangeError}")? == "true"
+    }
+    assert evaluate("let n=1n<<32767n;(n>>32767n)===1n && (-n>>50000n)===-1n")? == "true"
+    assert evaluate("BigInt.prototype.toJSON=function(){return this.toString()};JSON.stringify([9n])")? == "[\"9\"]"
+}
+
+test "BigInt width and signed shifts cross word boundaries" {
+    assert evaluate("BigInt.asUintN(96,-1n).toString(16)")? == "ffffffffffffffffffffffff"
+    assert evaluate("BigInt.asIntN(33,1n<<32n)===-4294967296n && (-7n<<-1n)===-4n")? == "true"
+    assert evaluate("(-1n)**4294967297n===-1n && 0n**0n===1n")? == "true"
+}

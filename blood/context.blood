@@ -89,6 +89,8 @@ pub struct JSContext {
     free_objects: Vec<u64> = []
     error_ctors: Map<str,u64> = Map.new<str,u64>()
     object_ctor: u64 = 0
+    big_ctor: u64 = 0
+    big_proto: u64 = 0
     number_ctor: u64 = 0
     string_proto: u64 = 0
     string_ctor: u64 = 0
@@ -118,6 +120,7 @@ pub fn JS_NewContext() -> JSContext {
     ctx.init_objects()
     ctx.init_descriptors()
     ctx.init_primitives()
+    ctx.init_bigint()
     ctx.init_errors()
     ctx.init_date()
     ctx.init_regex()
@@ -184,6 +187,7 @@ pub fn JS_GetProperty(ctx: JSContext, obj: JSValue, key: str) -> JSValue {
         return .Undefined
     }
     if kind(obj) == "function" { return JS_GetProperty(ctx,.Object { id: ctx.function_proto },key) }
+    if obj is .Big { .. } { return JS_GetProperty(ctx,.Object { id: ctx.big_proto },key) }
     if obj is .Number { n } {
         match key {
             "toFixed" | "toPrecision" | "toExponential" | "toString" | "valueOf" => { return .NumberMethod { n, name: key.clone() } }
@@ -311,6 +315,7 @@ fn JSContext.console_text(ctx: JSContext, value: JSValue) -> str {
 }
 
 fn JSContext.inspect_value(ctx: JSContext, value: JSValue, mut parents: Vec<u64>, mut budget: u64) -> str {
+    if value is .Big { .. } { return "${JS_ToString(value)}n" }
     if value is .Units { data } && !parents.is_empty() { return quote_units(data) }
     if value is .Text { s } && !parents.is_empty() { return std.json.encode(s) }
     let .Object { id } = value else { return JS_ToString(value) }

@@ -173,7 +173,8 @@ its usual settings. To compare an existing release build, run
   support nested interpolation, multiline strings and escapes.
 - [Binding patterns](blood/bindings.blood) support nested array and object
   destructuring, aliases, skipped array elements, defaults and rest names
-  in declarations, function parameters and loop declarations. Array patterns
+  in declarations, parameters, loop declarations and assignments to existing
+  names. Assignment expressions return the original source. Array patterns
   consume arrays, strings, synchronous generators and iterable collections. Default expressions
   run from left to right when the input is `undefined`.
 - [VM](blood/vm.blood) executes stack bytecode with lexical scopes,
@@ -281,6 +282,12 @@ its usual settings. To compare an existing release build, run
   hexadecimal literals, `parseInt`, `parseFloat`, and the Number predicates
   for finite values, NaN, integers and safe integers. Math helpers include
   `imul`, `fround`, `trunc`, `sign`, logarithms and trigonometric functions.
+- [BigInt](blood/bigint.blood) supports decimal, binary, octal and hex
+  literals, signed arithmetic, bitwise operations, shifts and comparisons
+  with Numbers and strings. The [BigInt API](blood/bigint_api.blood) includes
+  `BigInt()`, `asIntN`, `asUintN`, `valueOf` and `toString` in bases 2–36.
+  Magnitudes are limited to 32,768 bits. Numeric separators and boxed BigInt
+  objects are unsupported. Some native methods still use Number coercion.
 - [Number formatting](blood/number_format.blood) rounds the exact binary64
   value for `toFixed`, `toExponential` and `toPrecision`.
   [Radix conversion](blood/radix.blood) supports bases 2 through 36.
@@ -368,7 +375,7 @@ its usual settings. To compare an existing release build, run
 This is a subset of JavaScript. Missing features include package resolution,
 network imports, `import.meta.resolve`, custom iterator protocols,
 Promise subclassing, timers, `extends null`,
-BigInt and most standard library and QuickJS host APIs.
+Symbols and most standard library and QuickJS host APIs.
 Block and variable hoisting, automatic semicolon insertion, assignment targets, coercion,
 Unicode, number formatting and object display differ from ECMAScript.
 Script operators and the `String` and `Number` functions can call `valueOf`
@@ -378,7 +385,7 @@ primitive wrappers, built-in property metadata, strict mode and argument
 aliasing are incomplete.
 The host property helpers access data directly. Script property reads and
 writes invoke getters and setters through the VM. Custom iterators,
-destructuring assignments, computed binding keys, tagged templates,
+property targets in destructuring assignments, computed binding keys, tagged templates,
 general statement labels and error stack traces are unsupported.
 Property enumeration snapshots keys before iteration.
 JSON parsing is limited to 128 nested containers. Serialization and

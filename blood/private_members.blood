@@ -155,10 +155,10 @@ fn JSContext.private_op(mut ctx: JSContext, mut stack: Vec<JSValue>, name: str, 
         ctx.call_value(getter,obj,[],depth+1,at)?
     } else { fail JsError { message: "Private member has no getter", offset: at } }
     if action is .Update { increment, prefix } {
-        let old = number(ctx.primitive(value,false,depth,at)?)
-        let next = if increment { old+1.0 } else { old-1.0 }
-        ctx.private_write(obj,id,brand,num(next),depth,at)?
-        stack.push(num(if prefix { next } else { old }))
+        let old = to_numeric(ctx.primitive(value,false,depth,at)?)
+        let next = numeric_update(old,increment,at)?
+        ctx.private_write(obj,id,brand,next,depth,at)?
+        stack.push(if prefix { next } else { old })
     } else {
         if action is .Keep { stack.push(obj) }
         stack.push(value)

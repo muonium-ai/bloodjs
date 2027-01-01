@@ -28,6 +28,11 @@ fn Parser.binding_default(mut p: Parser) fails { JsError } {
 }
 
 fn Parser.bind_name(mut p: Parser, kind: str, name: str, mut names: Vec<str>) {
+    if kind == "assign" {
+        p.emit(.Store { name: name.clone() })
+        p.emit(.Drop)
+        return
+    }
     names.push(name.clone())
     p.emit(.Define { name: name.clone(), fixed: kind == "const", lexical: kind != "var" })
 }
@@ -87,7 +92,7 @@ fn Parser.binding_pattern(mut p: Parser, kind: str, mut names: Vec<str>) fails {
             if !plain && !p.tokens[p.pos].literal && !digit(byte_at(p.peek(),0)) {
                 fail p.error_at("Expected binding property")
             }
-            let key = p.tokens[p.pos].text.clone()
+            let key = p.property_name()?
             p.pos += 1
             keys.push(key.clone())
             p.emit(.Dup)
@@ -106,20 +111,24 @@ fn Parser.binding_pattern(mut p: Parser, kind: str, mut names: Vec<str>) fails {
     p.depth -= 1
 }
 
-fn Parser.pattern_declaration(mut p: Parser, kind: str) -> Vec<str> fails { JsError } {
+fn Parser.compile_pattern(mut p: Parser, kind: str) -> Vec<str> fails { JsError } {
     let start = p.pos
     p.pos = p.group_end(start)
     if p.peek() == "" { fail p.error_at("Unclosed binding pattern") }
     p.pos += 1
     p.expect("=")?
     let reserve = p.code.len()
-    p.emit(.Jump)
+    if kind != "assign" { p.emit(.Jump) }
     p.expr(1)?
+    // Assignment returns the original RHS after the pattern consumes its copy.
+    if kind == "assign" { p.emit(.Dup) }
     let after = p.pos
     p.pos = start
     let names: Vec<str> = []
     p.binding_pattern(kind,mut names)?
-    p.code[reserve].op = .ReservePattern { names: names.clone(), lexical: kind != "var" }
+    if kind != "assign" {
+        p.code[reserve].op = .ReservePattern { names: names.clone(), lexical: kind != "var" }
+    }
     p.pos = after
     names
 }

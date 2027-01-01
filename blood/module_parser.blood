@@ -158,7 +158,7 @@ fn parse_module(source: str, path: str = "") -> ModuleSource fails { JsError } {
             p.pos += 1
             while true {
                 if p.peek() == "[" || p.peek() == "{" {
-                    let names = p.pattern_declaration(t)?
+                    let names = p.compile_pattern(t)?
                     for name in names {
                         m.declare(name,at)?
                         if exported { m.expose(name,name,at)? }

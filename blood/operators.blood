@@ -72,6 +72,7 @@ fn JSContext.object_tag(ctx: JSContext, v: JSValue) -> JSValue {
         if ctx.is_error(v) { return string("[object Error]") }
         return string("[object Object]")
     }
+    if v is .Big { .. } { return string("[object BigInt]") }
     if kind(v) == "function" { return string("[object Function]") }
     string(JS_ToString(v))
 }
@@ -120,5 +121,6 @@ fn JSContext.binary_op(mut ctx: JSContext, op: str, mut stack: Vec<JSValue>, dep
             b = ctx.primitive(b,text,depth,at)?
         }
     }
-    stack.push(binary(op,a,b))
+    if a is .Big { .. } || b is .Big { .. } { stack.push(big_binary(op,a,b,at)?) }
+    else { stack.push(binary(op,a,b)) }
 }

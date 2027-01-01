@@ -21,6 +21,7 @@ struct Collection {
 // treats all NaNs alike and normalizes the two representations of zero.
 fn collection_key(key: JSValue) -> str {
     match key {
+        .Big { value } => "big:${value.format(16)}"
         .Undefined => "undefined"
         .Null => "null"
         .Bool { b } => if b { "true" } else { "false" }
