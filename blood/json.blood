@@ -116,9 +116,14 @@ fn JSContext.json_part(mut ctx: JSContext, mut w: JsonWriter, holder: JSValue, k
         .Object { id } => {
             if w.ancestors.contains(id) { fail JsError { message: "Circular JSON structure", offset: at } }
             w.ancestors.push(id)
-            let array = ctx.heap[id].array
-            let keys = if array { Vec.new<str>() } else if w.filtered { w.names.clone() } else { ctx.property_names(v,.Enumerable) }
-            let count = if array { ctx.heap[id].length } else { keys.len() }
+            let base = ctx.proxy_base(id,at)?
+            let array = ctx.heap[base].array
+            let keys = if array { Vec.new<str>() } else if w.filtered { w.names.clone() } else { ctx.script_keys(v,.Enumerable,depth,at)? }
+            let count = if array && base != id {
+                let size = integer(ctx.read_member(v,"length",depth+1,at)?)
+                if size > ctx.remaining.to_f64() { fail JsError { message: "JSON work limit", offset: at, fatal: true } }
+                if size > 0.0 { size.to_u64() } else { 0u64 }
+            } else if array { ctx.heap[id].length } else { keys.len() }
             let pretty = !w.gap.is_empty()
             let next = "$indent${w.gap}"
             let out = if array { "[" } else { "{" }

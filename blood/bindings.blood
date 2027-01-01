@@ -249,7 +249,7 @@ fn JSContext.binding_op(mut ctx: JSContext, ins: Instruction, mut stack: Vec<JSV
         }
         .Enumerate { values } => {
             let source = pop_value(mut stack)?
-            let keys = if values { Vec.new<str>() } else { ctx.property_names(source,.Inherited) }
+            let keys = if values { Vec.new<str>() } else { ctx.script_keys(source,.Inherited,depth,at)? }
             cursors.push(Cursor { source, values, keys, scope })
         }
         .Current => stack.push(cursors[cursors.len()-1].current.clone())

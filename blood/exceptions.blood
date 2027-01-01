@@ -129,7 +129,7 @@ fn JSContext.error_constructor(mut ctx: JSContext, name: str, args: Vec<JSValue>
     }
     if pos+1 < args.len() {
         let options = args[pos+1].clone()
-        if ctx.owner(ctx.object_id(options),"cause") < ctx.heap.len() {
+        if ctx.has_member(ctx.object_id(options),"cause",depth,at)? {
             let cause = ctx.read_member(options,"cause",depth+1,at)?
             ctx.error_field(obj,"cause",cause)
         }

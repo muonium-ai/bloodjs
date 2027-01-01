@@ -1,0 +1,151 @@
+namespace bloodjs
+
+struct ProxyData { target: JSValue, handler: JSValue }
+struct Trap { target: JSValue, handler: JSValue, method: JSValue }
+
+fn JSContext.init_proxy(mut ctx: JSContext) {
+    let id = ctx.store_object(Object { array: false, prototype: OBJECT_PROTO, native_name: "Proxy" })
+    ctx.proxy_ctor = id
+    ctx.scopes[0].vars.insert("Proxy",.Native { name: "Proxy" })
+    ctx.function_info(id,"Proxy",2.0)
+    ctx.heap[id].fields.insert("revocable",.Native { name: "Proxy.revocable" })
+}
+
+fn JSContext.new_proxy(mut ctx: JSContext, args: Vec<JSValue>, revocable: bool, at: u64) -> JSValue fails { JsError } {
+    if args.len() < 2 || ctx.object_id(args[0]) >= ctx.heap.len() || ctx.object_id(args[1]) >= ctx.heap.len() {
+        fail JsError { message: "Expected proxy target and handler objects", offset: at }
+    }
+    let pair = ProxyData { target: args[0].clone(), handler: args[1].clone() }
+    let id = ctx.store_object(Object { array: false, proxy: .Some(pair) })
+    let proxy = if kind(args[0]) == "function" { JSValue.Bound { id } } else { JSValue.Object { id } }
+    if !revocable { return proxy }
+    let revoke = ctx.store_object(Object { array: false, prototype: ctx.function_proto, revoker: .Some(id) })
+    ctx.function_info(revoke,"",0.0)
+    let result = ctx.allocate(false)
+    let _proxy = JS_SetProperty(mut ctx,result,"proxy",proxy)
+    let _revoke = JS_SetProperty(mut ctx,result,"revoke",.Bound { id: revoke })
+    result
+}
+
+fn proxy_error(at: u64) -> JsError {
+    JsError { message: "Proxy trap violates target invariants", offset: at }
+}
+
+fn JSContext.proxy_data(ctx: JSContext, id: u64, at: u64) -> ProxyData fails { JsError } {
+    if ctx.heap[id].proxy is .Some(pair) && !(pair.handler is .Null) { return pair.clone() }
+    fail JsError { message: "Revoked proxy", offset: at }
+}
+
+fn JSContext.proxy_base(ctx: JSContext, id: u64, at: u64) -> u64 fails { JsError } {
+    let base = id
+    while base < ctx.heap.len() && ctx.heap[base].proxy.is_some() {
+        base = ctx.object_id(ctx.proxy_data(base,at)?.target)
+    }
+    base
+}
+
+// Snapshot both references before looking up the trap. A handler getter
+// can revoke this proxy or replace the trap during the lookup.
+fn JSContext.trap(mut ctx: JSContext, id: u64, name: str, depth: u64, at: u64) -> Trap fails { JsError } {
+    if depth >= 128 { fail JsError { category: "RangeError", message: "Proxy depth limit", offset: at } }
+    let pair = ctx.proxy_data(id,at)?
+    let method = ctx.read_member(pair.handler,name,depth+1,at)?
+    if !nullish(method) && kind(method) != "function" {
+        fail JsError { message: "Expected callable proxy trap", offset: at }
+    }
+    Trap { target: pair.target, handler: pair.handler, method }
+}
+
+fn JSContext.script_constructor(ctx: JSContext, obj: JSValue, at: u64) -> bool fails { JsError } {
+    let id = ctx.proxy_base(ctx.object_id(obj),at)?
+    if id >= ctx.heap.len() { return false }
+    let f = ctx.heap[id].function_id
+    f != NO_OBJECT && ctx.is_constructor(f)
+}
+
+fn JSContext.proxy_call(mut ctx: JSContext, id: u64, receiver: JSValue, args: Vec<JSValue>, constructing: bool, depth: u64, at: u64) -> JSValue fails { JsError } {
+    if ctx.heap[id].revoker is .Some(ref_id) {
+        if constructing { fail JsError { message: "Not a constructor", offset: at } }
+        if ref_id != NO_OBJECT {
+            ctx.heap[id].revoker = .Some(NO_OBJECT)
+            ctx.heap[ref_id].proxy = .Some(ProxyData { target: .Null, handler: .Null })
+        }
+        return .Undefined
+    }
+    if constructing {
+        let base = ctx.proxy_base(id,at)?
+        let f = ctx.heap[base].function_id
+        if (f != NO_OBJECT && !ctx.is_constructor(f)) || ctx.heap[base].revoker.is_some() || base == ctx.eval_fn {
+            fail JsError { message: "Not a constructor", offset: at }
+        }
+    }
+    let op = if constructing { "construct" } else { "apply" }
+    let t = ctx.trap(id,op,depth,at)?
+    if nullish(t.method) {
+        if constructing && t.target is .Function { .. } {
+            return ctx.construct_function(t.target,.Bound { id },args,depth+1,at)?
+        }
+        if constructing { return ctx.construct(t.target,args,depth+1,at)? }
+        return ctx.call_value(t.target,receiver,args,depth+1,at)?
+    }
+    let list = ctx.allocate(true)
+    for arg in args { ctx.append_item(list,arg,at)? }
+    if !constructing { return ctx.call_value(t.method,t.handler,[t.target,receiver.clone(),list],depth+1,at)? }
+    let result = ctx.call_value(t.method,t.handler,[t.target,list,JSValue.Bound { id }],depth+1,at)?
+    if !reference_value(result) { fail JsError { message: "Expected object from construct trap", offset: at } }
+    result
+}
+
+fn JSContext.check_proxy_value(ctx: JSContext, target: JSValue, key: str, value: JSValue, write: bool, at: u64) fails { JsError } {
+    let id = ctx.proxy_base(ctx.object_id(target),at)?
+    if !ctx.owns(id,key) || ctx.heap[id].attributes(key).configurable { return }
+    if ctx.heap[id].accessor_key(key) {
+        let method = if write { ctx.heap[id].setters.lookup(key) } else { ctx.heap[id].getters.lookup(key) }
+        if (method ?? JSValue.Undefined) is .Undefined && (write || !(value is .Undefined)) { fail proxy_error(at) }
+    } else if !ctx.heap[id].attributes(key).writable && !same_value(value,JS_GetProperty(ctx,.Object { id },key)) {
+        fail proxy_error(at)
+    }
+}
+
+fn JSContext.proxy_get(mut ctx: JSContext, id: u64, receiver: JSValue, key: str, depth: u64, at: u64) -> JSValue fails { JsError } {
+    let t = ctx.trap(id,"get",depth,at)?
+    if nullish(t.method) { return ctx.read_from(ctx.object_id(t.target),receiver,key,depth+1,at)? }
+    let value = ctx.call_value(t.method,t.handler,[t.target.clone(),string(key),receiver.clone()],depth+1,at)?
+    ctx.check_proxy_value(t.target,key,value,false,at)?
+    value
+}
+
+fn JSContext.proxy_set(mut ctx: JSContext, id: u64, receiver: JSValue, key: str, value: JSValue, depth: u64, at: u64) -> bool fails { JsError } {
+    let t = ctx.trap(id,"set",depth,at)?
+    if nullish(t.method) { return ctx.try_write(ctx.object_id(t.target),receiver,key,value,depth+1,at)? }
+    let ok = truth(ctx.call_value(t.method,t.handler,[t.target.clone(),string(key),value.clone(),receiver.clone()],depth+1,at)?)
+    if ok { ctx.check_proxy_value(t.target,key,value,true,at)? }
+    ok
+}
+
+fn JSContext.check_hidden(ctx: JSContext, target: JSValue, key: str, at: u64) fails { JsError } {
+    let id = ctx.proxy_base(ctx.object_id(target),at)?
+    if ctx.owns(id,key) && (!ctx.heap[id].attributes(key).configurable || !ctx.heap[id].extensible) {
+        fail proxy_error(at)
+    }
+}
+
+fn JSContext.has_member(mut ctx: JSContext, base: u64, key: str, depth: u64, at: u64) -> bool fails { JsError } {
+    let id = ctx.owner(base,key,true)
+    if id >= ctx.heap.len() { return false }
+    if ctx.heap[id].proxy.is_none() { return true }
+    let t = ctx.trap(id,"has",depth,at)?
+    if nullish(t.method) { return ctx.has_member(ctx.object_id(t.target),key,depth+1,at)? }
+    let ok = truth(ctx.call_value(t.method,t.handler,[t.target.clone(),string(key)],depth+1,at)?)
+    if !ok { ctx.check_hidden(t.target,key,at)? }
+    ok
+}
+
+fn JSContext.delete_member(mut ctx: JSContext, id: u64, key: str, depth: u64, at: u64) -> bool fails { JsError } {
+    if id >= ctx.heap.len() || ctx.heap[id].proxy.is_none() { return ctx.delete_property(id,key) }
+    let t = ctx.trap(id,"deleteProperty",depth,at)?
+    if nullish(t.method) { return ctx.delete_member(ctx.object_id(t.target),key,depth+1,at)? }
+    let ok = truth(ctx.call_value(t.method,t.handler,[t.target.clone(),string(key)],depth+1,at)?)
+    if ok { ctx.check_hidden(t.target,key,at)? }
+    ok
+}

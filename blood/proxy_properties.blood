@@ -1,0 +1,181 @@
+namespace bloodjs
+
+// Ordinary assignment through a proxy receiver asks for its own descriptor,
+// then defines a value. Re-entering the set trap here would recurse forever.
+fn JSContext.proxy_store(mut ctx: JSContext, obj: JSValue, key: str, value: JSValue, depth: u64, at: u64) -> bool fails { JsError } {
+    let old = ctx.script_descriptor(obj,key,depth+1,at)?
+    let desc = Map.new<str,JSValue>()
+    desc.insert("value",value.clone())
+    if old is .Undefined {
+        for flag in ["writable","enumerable","configurable"] { desc.insert(flag.clone(),boolean(true)) }
+    } else if !truth(JS_GetProperty(ctx,old,"writable")) { return false }
+    ctx.define_property(obj,key,desc,depth+1,at)?
+}
+
+fn JSContext.descriptor_object(mut ctx: JSContext, desc: Map<str,JSValue>) -> JSValue {
+    let arg = ctx.allocate(false)
+    for field in desc.keys_view() {
+        let value = desc.lookup(field) ?? JSValue.Undefined
+        let flag = field == "enumerable" || field == "configurable" || field == "writable"
+        let _ok = JS_SetProperty(mut ctx,arg,field,if flag { boolean(truth(value)) } else { value })
+    }
+    arg
+}
+
+fn JSContext.proxy_define(mut ctx: JSContext, id: u64, key: str, desc: Map<str,JSValue>, depth: u64, at: u64) -> bool fails { JsError } {
+    let t = ctx.trap(id,"defineProperty",depth,at)?
+    if nullish(t.method) { return ctx.define_property(t.target,key,desc,depth+1,at)? }
+    let arg = ctx.descriptor_object(desc)
+    if !truth(ctx.call_value(t.method,t.handler,[t.target.clone(),string(key),arg],depth+1,at)?) { return false }
+    ctx.validate_trap_descriptor(t.target,key,desc,at)?
+    true
+}
+
+fn JSContext.validate_trap_descriptor(ctx: JSContext, target: JSValue, key: str, desc: Map<str,JSValue>, at: u64) fails { JsError } {
+    let id = ctx.proxy_base(ctx.object_id(target),at)?
+    let exists = ctx.owns(id,key)
+    if !exists && !ctx.heap[id].extensible { fail proxy_error(at) }
+    let old = ctx.heap[id].attributes(key)
+    if !exists || old.configurable {
+        if desc.lookup("configurable") is .Some(config) && !truth(config) { fail proxy_error(at) }
+        return
+    }
+    if truth(desc.lookup("configurable") ?? JSValue.Undefined) { fail proxy_error(at) }
+    if desc.lookup("enumerable") is .Some(v) && truth(v) != ctx.heap[id].enumerable(key) { fail proxy_error(at) }
+    if ctx.heap[id].accessor_key(key) {
+        if desc.contains("writable") || desc.contains("value") { fail proxy_error(at) }
+        if desc.lookup("get") is .Some(g) && !same_value(g,ctx.heap[id].getters.lookup(key) ?? JSValue.Undefined) { fail proxy_error(at) }
+        if desc.lookup("set") is .Some(s) && !same_value(s,ctx.heap[id].setters.lookup(key) ?? JSValue.Undefined) { fail proxy_error(at) }
+    } else {
+        if desc.contains("get") || desc.contains("set") { fail proxy_error(at) }
+        if desc.lookup("writable") is .Some(w) && truth(w) != old.writable { fail proxy_error(at) }
+        if !old.writable && desc.lookup("value") is .Some(v) && !same_value(v,JS_GetProperty(ctx,.Object { id },key)) { fail proxy_error(at) }
+    }
+}
+
+fn JSContext.script_descriptor(mut ctx: JSContext, obj: JSValue, key: str, depth: u64, at: u64) -> JSValue fails { JsError } {
+    let id = ctx.object_id(obj)
+    if id >= ctx.heap.len() || ctx.heap[id].proxy.is_none() { return ctx.own_descriptor(obj,key) }
+    let t = ctx.trap(id,"getOwnPropertyDescriptor",depth,at)?
+    if nullish(t.method) { return ctx.script_descriptor(t.target,key,depth+1,at)? }
+    let result = ctx.call_value(t.method,t.handler,[t.target.clone(),string(key)],depth+1,at)?
+    if result is .Undefined { ctx.check_hidden(t.target,key,at)?; return .Undefined }
+    let desc = ctx.read_descriptor(result,depth+1,at)?
+    let accessor = desc.contains("get") || desc.contains("set")
+    if !desc.contains("configurable") { desc.insert("configurable",boolean(false)) }
+    if !desc.contains("enumerable") { desc.insert("enumerable",boolean(false)) }
+    if accessor {
+        if !desc.contains("get") { desc.insert("get",.Undefined) }
+        if !desc.contains("set") { desc.insert("set",.Undefined) }
+    } else {
+        if !desc.contains("writable") { desc.insert("writable",boolean(false)) }
+        if !desc.contains("value") { desc.insert("value",.Undefined) }
+    }
+    ctx.validate_trap_descriptor(t.target,key,desc,at)?
+    ctx.descriptor_object(desc)
+}
+
+fn JSContext.visible_key(mut ctx: JSContext, obj: JSValue, key: str, enumerable: bool, depth: u64, at: u64) -> bool fails { JsError } {
+    let id = ctx.object_id(obj)
+    if id >= ctx.heap.len() { return false }
+    if ctx.heap[id].proxy.is_none() { return ctx.owns(id,key) && (!enumerable || ctx.heap[id].enumerable(key)) }
+    let desc = ctx.script_descriptor(obj,key,depth,at)?
+    !(desc is .Undefined) && (!enumerable || truth(JS_GetProperty(ctx,desc,"enumerable")))
+}
+
+fn JSContext.proxy_keys(mut ctx: JSContext, id: u64, depth: u64, at: u64) -> Vec<str> fails { JsError } {
+    let t = ctx.trap(id,"ownKeys",depth,at)?
+    if nullish(t.method) { return ctx.script_keys(t.target,.AllOwn,depth+1,at)? }
+    let list = ctx.call_value(t.method,t.handler,[t.target.clone()],depth+1,at)?
+    if !reference_value(list) { fail JsError { message: "Expected proxy key list", offset: at } }
+    let keys: Vec<str> = []
+    let seen = Set.new<str>()
+    for v in ctx.apply_args(list,depth+1,at)? {
+        if kind(v) != "string" { fail JsError { message: "Invalid proxy key", offset: at } }
+        let key = JS_ToString(v)
+        if !seen.insert(key.clone()) { fail JsError { message: "Duplicate proxy key", offset: at } }
+        keys.push(key)
+    }
+    let base = ctx.proxy_base(ctx.object_id(t.target),at)?
+    let actual = ctx.script_keys(t.target,.AllOwn,depth+1,at)?
+    if !ctx.heap[base].extensible && keys.len() != actual.len() { fail proxy_error(at) }
+    for key in actual {
+        if !seen.contains(key) { ctx.check_hidden(t.target,key,at)? }
+    }
+    keys
+}
+
+fn JSContext.script_keys(mut ctx: JSContext, obj: JSValue, mode: KeyMode, depth: u64, at: u64) -> Vec<str> fails { JsError } {
+    let id = ctx.object_id(obj)
+    if id >= ctx.heap.len() || ctx.heap[id].proxy.is_none() { return ctx.property_names(obj,mode) }
+    let keys = ctx.proxy_keys(id,depth,at)?
+    if mode is .AllOwn { return keys }
+    let visible: Vec<str> = []
+    for key in keys {
+        if ctx.visible_key(obj,key,true,depth+1,at)? { visible.push(key.clone()) }
+    }
+    if mode is .Inherited {
+        let parent = ctx.proxy_meta(obj,"getPrototypeOf",.Undefined,true,depth,at)?
+        if !(parent is .Null) {
+            for key in ctx.script_keys(parent,mode,depth+1,at)? {
+                if !keys.contains(key) { visible.push(key.clone()) }
+            }
+        }
+    }
+    visible
+}
+
+// Object operations throw on refusal where the Reflect form returns false.
+fn JSContext.proxy_meta(mut ctx: JSContext, obj: JSValue, op: str, proto: JSValue, reflect: bool, depth: u64, at: u64) -> JSValue fails { JsError } {
+    let id = ctx.object_id(obj)
+    if op == "setPrototypeOf" && !reference_value(proto) && !(proto is .Null) {
+        fail JsError { message: "Invalid prototype", offset: at }
+    }
+    let t = ctx.trap(id,op,depth,at)?
+    let params: Vec<JSValue> = [t.target.clone()]
+    if op == "setPrototypeOf" { params.push(proto.clone()) }
+    let result = if nullish(t.method) { ctx.reflect_call("Reflect.$op",params,depth+1,at)? }
+        else { ctx.call_value(t.method,t.handler,params,depth+1,at)? }
+    if !nullish(t.method) {
+        let base = ctx.proxy_base(ctx.object_id(t.target),at)?
+        let extensible = ctx.heap[base].extensible && !ctx.heap[base].module_namespace
+        if op == "getPrototypeOf" && !(result is .Null) && !reference_value(result) { fail proxy_error(at) }
+        if op == "isExtensible" && truth(result) != extensible { fail proxy_error(at) }
+        if op == "preventExtensions" && truth(result) && extensible { fail proxy_error(at) }
+        if !extensible && (op == "getPrototypeOf" || (op == "setPrototypeOf" && truth(result))) {
+            let reported = if op == "getPrototypeOf" { result.clone() } else { proto.clone() }
+            if ctx.object_id(reported) != ctx.heap[base].prototype { fail proxy_error(at) }
+        }
+    }
+    if op == "getPrototypeOf" { return result }
+    if reflect || op == "isExtensible" { return boolean(truth(result)) }
+    if !truth(result) { fail JsError { message: "Proxy refused $op", offset: at } }
+    obj.clone()
+}
+
+fn JSContext.proxy_integrity(mut ctx: JSContext, obj: JSValue, op: str, depth: u64, at: u64) -> JSValue fails { JsError } {
+    let check = op == "isFrozen" || op == "isSealed"
+    let freeze = op == "freeze" || op == "isFrozen"
+    if check {
+        if truth(ctx.proxy_meta(obj,"isExtensible",.Undefined,true,depth,at)?) { return boolean(false) }
+    } else {
+        let _ok = ctx.proxy_meta(obj,"preventExtensions",.Undefined,false,depth,at)?
+    }
+    for key in ctx.script_keys(obj,.AllOwn,depth,at)? {
+        let desc = Map.new<str,JSValue>()
+        desc.insert("configurable",boolean(false))
+        if check || freeze {
+            let current = ctx.script_descriptor(obj,key,depth,at)?
+            if current is .Undefined { continue }
+            if check {
+                if truth(JS_GetProperty(ctx,current,"configurable")) || (freeze && truth(JS_GetProperty(ctx,current,"writable"))) {
+                    return boolean(false)
+                }
+                continue
+            }
+            if ctx.owns(ctx.object_id(current),"value") { desc.insert("writable",boolean(false)) }
+        }
+        if !ctx.define_property(obj,key,desc,depth,at)? { fail proxy_error(at) }
+    }
+    if check { boolean(true) } else { obj.clone() }
+}

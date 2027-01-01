@@ -17,6 +17,8 @@ struct Scope {
 struct Initializer { name: str, function_id: u64, brand: u64 = NO_OBJECT }
 
 struct Object {
+    proxy: Option<ProxyData> = .None
+    revoker: Option<u64> = .None
     error: bool = false
     bytes: Vec<u8> = []
     buffer: u64 = NO_OBJECT
@@ -71,6 +73,7 @@ pub struct JSContext {
     generator_proto: u64 = 0
     function_ctor: u64 = 0
     function_proto: u64 = 0
+    proxy_ctor: u64 = 0
     promise_ctor: u64 = 0
     promise_proto: u64 = 0
     unhandled: Set<u64> = Set.new<u64>()
@@ -118,6 +121,7 @@ pub fn JS_NewContext() -> JSContext {
     ctx.init_errors()
     ctx.init_date()
     ctx.init_regex()
+    ctx.init_proxy()
     ctx.init_promises()
     ctx.init_collections()
     ctx.init_binary()

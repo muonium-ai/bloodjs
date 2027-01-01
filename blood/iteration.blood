@@ -164,7 +164,7 @@ fn Cursor.advance(mut c: Cursor, mut ctx: JSContext, depth: u64, at: u64) -> boo
         while c.index < c.keys.len() {
             let key = c.keys[c.index].clone()
             c.index += 1
-            if id < ctx.heap.len() && ctx.owner(id,key) == NO_OBJECT { continue }
+            if id < ctx.heap.len() && ctx.heap[id].proxy.is_none() && ctx.owner(id,key) == NO_OBJECT { continue }
             c.current = string(key)
             return true
         }
@@ -203,6 +203,14 @@ fn Cursor.advance(mut c: Cursor, mut ctx: JSContext, depth: u64, at: u64) -> boo
         c.index += 1
         return true
     }
+    if id < ctx.heap.len() && ctx.heap[id].proxy.is_some() && ctx.heap[ctx.proxy_base(id,at)?].array {
+        if c.index == std.u64.MAX { return false }
+        let length = integer(ctx.read_member(c.source,"length",depth,at)?)
+        if !(c.index.to_f64() < length) { c.index = std.u64.MAX; return false }
+        c.current = ctx.read_member(c.source,"${c.index}",depth,at)?
+        c.index += 1
+        return true
+    }
     if id >= ctx.heap.len() || !ctx.heap[id].array { fail JsError { message: "Value is not iterable", offset: at } }
     // An exhausted array iterator stays done even if a later default
     // initializer appends to its source.
@@ -223,12 +231,12 @@ fn JSContext.spread_into(mut ctx: JSContext, dest: JSValue, source: JSValue, dep
 fn JSContext.collect_properties(mut ctx: JSContext, name: str, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
     let source = args.get_cloned(0) ?? JSValue.Undefined
     if source is .Null || source is .Undefined { fail JsError { message: "Expected object", offset: at } }
-    let keys = ctx.property_names(source,.Enumerable)
+    let keys = ctx.script_keys(source,.AllOwn,depth,at)?
     let out = ctx.allocate(true)
     let id = ctx.object_id(source)
     let index = 0u64
     for key in keys {
-        if id < ctx.heap.len() && !ctx.owns(id,key) { continue }
+        if id < ctx.heap.len() && !ctx.visible_key(source,key,true,depth,at)? { continue }
         let value = string(key)
         if name != "keys" {
             value = ctx.read_member(source,key,depth,at)?

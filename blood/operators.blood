@@ -99,12 +99,12 @@ fn JSContext.property_key(mut ctx: JSContext, key: JSValue, depth: u64, at: u64)
 fn JSContext.binary_op(mut ctx: JSContext, op: str, mut stack: Vec<JSValue>, depth: u64, at: u64) fails { JsError } {
     let b = pop_value(mut stack)?
     let a = pop_value(mut stack)?
-    if op == "instanceof" { stack.push(boolean(ctx.instance_of(a,b,at)?)); return }
+    if op == "instanceof" { stack.push(boolean(ctx.instance_of(a,b,depth,at)?)); return }
     if op == "in" {
         let id = ctx.object_id(b)
         if id >= ctx.heap.len() { fail JsError { message: "Expected object", offset: at } }
         let key = ctx.property_key(a,depth,at)?
-        stack.push(boolean(ctx.owner(id,key) < ctx.heap.len()))
+        stack.push(boolean(ctx.has_member(id,key,depth,at)?))
         return
     }
     let loose = op == "==" || op == "!="

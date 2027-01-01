@@ -332,7 +332,12 @@ fn JSContext.invoke(mut ctx: JSContext, callee: JSValue, receiver: JSValue, args
     }
     if depth >= 128 { fail JsError { message: "Call depth limit", category: "RangeError", offset: at } }
     match callee {
-        .Bound { id } => ctx.invoke_bound(id,args,depth,at,false)?
+        .Bound { id } => {
+            if ctx.heap[id].proxy.is_some() || ctx.heap[id].revoker.is_some() {
+                return ctx.proxy_call(id,receiver,args,false,depth,at)?
+            }
+            ctx.invoke_bound(id,args,depth,at,false)?
+        }
         .Resolver { gate, reject } => {
             let target = ctx.heap[gate].resolver_target
             if target != NO_OBJECT {
@@ -388,7 +393,13 @@ fn JSContext.invoke(mut ctx: JSContext, callee: JSValue, receiver: JSValue, args
 }
 
 fn JSContext.construct(mut ctx: JSContext, ctor: JSValue, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
-    if ctor is .Bound { id } { return ctx.invoke_bound(id,args,depth,at,true)? }
+    if ctor is .Bound { id } {
+        if ctx.heap[id].proxy.is_some() || ctx.heap[id].revoker.is_some() {
+            return ctx.proxy_call(id,.Undefined,args,true,depth,at)?
+        }
+        return ctx.invoke_bound(id,args,depth,at,true)?
+    }
+    if ctor is .Native { name: "Proxy" } { return ctx.new_proxy(args,false,at)? }
     if ctor is .Native { name: "Promise" } {
         if args.is_empty() || kind(args[0]) != "function" { fail JsError { message: "Expected executor", offset: at } }
         let target = ctx.pending_promise()
@@ -411,7 +422,8 @@ fn JSContext.construct(mut ctx: JSContext, ctor: JSValue, args: Vec<JSValue>, de
 }
 
 fn JSContext.construct_function(mut ctx: JSContext, ctor: JSValue, target: JSValue, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
-    let proto = ctx.object_id(JS_GetProperty(ctx,target,"prototype"))
+    let prototype = ctx.read_member(target,"prototype",depth+1,at)?
+    let proto = ctx.object_id(prototype)
     let instance = ctx.with_proto(if proto < ctx.heap.len() { proto } else { OBJECT_PROTO })
     let result = ctx.invoke(ctor,instance,args,depth,at,true)?
     if result is .Object { .. } || kind(result) == "function" { return result }
@@ -523,6 +535,8 @@ fn JSContext.invoke_native(mut ctx: JSContext, name: str, receiver: JSValue, arg
         let (step,_index) = ctx.collection_step(id,0,at)?
         ctx.step_object(step)
     }
+    "Proxy" => { fail JsError { message: "Proxy requires new", offset: at } }
+    "Proxy.revocable" => ctx.new_proxy(args,true,at)?
     "eval" => ctx.eval_source(args,0,0,false,"",depth,at)?
     "Function" => ctx.dynamic_function(args,depth,at)?
     "FunctionPrototype" => .Undefined
@@ -557,18 +571,19 @@ fn JSContext.invoke_native(mut ctx: JSContext, name: str, receiver: JSValue, arg
     }
     "isError" => boolean(ctx.is_error(args.get_cloned(0) ?? JSValue.Undefined))
     "errorToString" => ctx.error_string(receiver,depth,at)?
-    "propertyIsEnumerable" => {
-        let key = ctx.property_key(args.get_cloned(0) ?? JSValue.Undefined,depth,at)?
-        let id = ctx.object_id(receiver)
-        boolean(ctx.owns(id,key) && ctx.heap[id].enumerable(key))
+    "propertyIsEnumerable" | "hasOwnProperty" | "hasOwn" => {
+        let target = if name == "hasOwn" { args.get_cloned(0) ?? JSValue.Undefined } else { receiver.clone() }
+        let key = ctx.property_key(args.get_cloned(if name == "hasOwn" { 1 } else { 0 }) ?? JSValue.Undefined,depth,at)?
+        boolean(ctx.visible_key(target,key,name == "propertyIsEnumerable",depth,at)?)
     }
     "create" => {
-        let obj = ctx.object_call(name,receiver,args,at)?
+        let obj = ctx.object_call(name,args,at)?
         if args.len() > 1 && !(args[1] is .Undefined) { ctx.define_properties(obj,args[1],depth,at)? }
         obj
     }
-    "Object" | "Array" | "getPrototypeOf" | "hasOwn" | "isArray" | "hasOwnProperty" =>
-        ctx.object_call(name,receiver,args,at)?
+    "getPrototypeOf" => ctx.reflect_call("Object.getPrototypeOf",args,depth,at)?
+    "Object" | "Array" | "isArray" =>
+        ctx.object_call(name,args,at)?
     _ => ctx.native_call(name,args)
     }
 }
@@ -599,7 +614,7 @@ fn JSContext.property_op(mut ctx: JSContext, ins: Instruction, mut stack: Vec<JS
         if id < ctx.heap.len() && ctx.heap[id].module_namespace && ctx.heap[id].fields.contains(key) {
             fail JsError { message: "Cannot delete module export", offset: at }
         }
-        let deleted = ctx.delete_property(id,key)
+        let deleted = ctx.delete_member(id,key,depth,at)?
         if !deleted && ins.strict { fail JsError { message: "Cannot delete property", offset: at } }
         stack.push(boolean(deleted))
         return

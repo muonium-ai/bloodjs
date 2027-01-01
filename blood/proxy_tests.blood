@@ -1,0 +1,71 @@
+namespace bloodjs
+
+test "proxy forwards accessor receivers and resolves traps at each operation" {
+    assert evaluate("let t={get x(){return this.n},set x(v){this.n=v}},p=new Proxy(t,{}),r={n:4};let a=Reflect.get(p,'x',r);Reflect.set(p,'x',8,r);[a,r.n,t.n].join()")? == "4,8,"
+    assert evaluate("let h={n:1,get(t,k,r){return this.n+t[k]}},p=new Proxy({x:4},h);let a=p.x;h.get=null;a+p.x")? == "9"
+    assert evaluate("let p=new Proxy({},{get(t,k,r){return r===child?42:0}});let child=Object.create(p);child.x")? == "42"
+    assert evaluate("let p=new Proxy({x:1},{set(){return false}});p.x=3;!Reflect.set(p,'x',4)&&p.x===1")? == "true"
+    assert evaluate("'use strict';let p=new Proxy({},{set(){return false}});try{p.x=1}catch(e){e instanceof TypeError}")? == "true"
+}
+
+test "proxy key lists descriptors and enumeration" {
+    assert evaluate("let p=new Proxy({a:1,b:2},{ownKeys(){return ['b','a']}});let s='';for(let k in p)s+=k;s+Object.values(p).join()")? == "ba2,1"
+    assert evaluate("let p=new Proxy({},{getOwnPropertyDescriptor(){return {configurable:true,value:7}}});let d=Object.getOwnPropertyDescriptor(p,'x');d.value===7&&!d.writable&&!d.enumerable&&Object.hasOwn(p,'x')")? == "true"
+    assert evaluate("let calls=[];let p=new Proxy({},{defineProperty(t,k,d){calls.push(k);return Reflect.defineProperty(t,k,d)}});p.x=4;Object.defineProperty(p,'y',{value:5});calls.join()+':'+(p.x+p.y)")? == "x,y:9"
+    assert evaluate("let p=new Proxy({x:1},{has(){return false},deleteProperty(){return false}});!('x' in p)&&!Reflect.has(p,'x')&&!Reflect.deleteProperty(p,'x')&&p.x===1")? == "true"
+}
+
+test "proxy invariant violations are catchable TypeErrors" {
+    for script in [
+        "new Proxy(Object.freeze({x:1}),{get(){return 2}}).x",
+        "Reflect.set(new Proxy(Object.freeze({x:1}),{set(){return true}}),'x',2)",
+        "'x' in new Proxy(Object.seal({x:1}),{has(){return false}})",
+        "Reflect.deleteProperty(new Proxy(Object.seal({x:1}),{deleteProperty(){return true}}),'x')",
+        "Reflect.ownKeys(new Proxy({},{ownKeys(){return ['x','x']}}))",
+        "Object.keys(new Proxy({},{ownKeys(){return [1]}}))",
+        "Object.keys(new Proxy(Object.seal({x:1}),{ownKeys(){return []}}))",
+        "Object.hasOwn(new Proxy(Object.freeze({x:1}),{getOwnPropertyDescriptor(){}}),'x')",
+        "Object.defineProperty(new Proxy(Object.seal({}),{defineProperty(){return true}}),'x',{value:2})",
+        "Object.getPrototypeOf(new Proxy(Object.seal({}),{getPrototypeOf(){return null}}))",
+        "Object.isExtensible(new Proxy({},{isExtensible(){return false}}))",
+        "Object.preventExtensions(new Proxy({},{preventExtensions(){return true}}))",
+        "new Proxy({},{get:1}).x","new Proxy(null,{})","new Proxy({},1)","Proxy({},{})"
+    ] {
+        assert evaluate("try{$script;false}catch(e){e instanceof TypeError}")? == "true"
+    }
+}
+
+test "proxy prototypes and integrity operations reach the target" {
+    assert evaluate("let t={n:1},p=new Proxy(t,{});Object.freeze(p)===p&&Object.isFrozen(t)&&Object.isFrozen(p)&&!Reflect.set(p,'n',2)")? == "true"
+    assert evaluate("let proto={};let p=new Proxy({},{getPrototypeOf(){return proto},setPrototypeOf(){return false}});Object.getPrototypeOf(p)===proto&&!Reflect.setPrototypeOf(p,null)")? == "true"
+    assert evaluate("class Box{#x=3;get(){return this.#x}}let p=new Proxy(new Box(),{});try{p.get()}catch(e){p instanceof Box&&e instanceof TypeError}")? == "true"
+}
+
+test "callable proxy supports apply construct and forwarding" {
+    assert evaluate("function f(x){return this.n+x}let p=new Proxy(f,{apply(t,r,a){return Reflect.apply(t,r,a)*2}});p.call({n:2},3)")? == "10"
+    assert evaluate("class C{constructor(n){this.n=n}}let P=new Proxy(C,{construct(t,a,n){return Reflect.construct(t,a,n)}});let c=new P(5);c.n===5&&c instanceof P&&c instanceof C")? == "true"
+    assert evaluate("let P=new Proxy(function(){},{construct(){return 1}});try{new P()}catch(e){e instanceof TypeError}")? == "true"
+    assert evaluate("let P=new Proxy(()=>1,{construct(){return {}}});try{new P()}catch(e){e instanceof TypeError}")? == "true"
+}
+
+test "revocation preserves active trap and rejects later operations" {
+    assert evaluate("let pair=Proxy.revocable({x:4},{get get(){pair.revoke();return t=>t.x}});let a=pair.proxy.x;try{pair.proxy.x}catch(e){a===4&&e instanceof TypeError}")? == "true"
+    assert evaluate("let {proxy,revoke}=Proxy.revocable(()=>7,{});let a=proxy();revoke();revoke();try{proxy()}catch(e){a===7&&e instanceof TypeError}")? == "true"
+    assert evaluate("let {proxy,revoke}=Proxy.revocable([],{});revoke();try{Array.isArray(proxy)}catch(e){e instanceof TypeError}")? == "true"
+}
+
+test "garbage collection traces and releases proxy references" {
+    let ctx = JS_NewContext()
+    let _setup = JS_Eval(mut ctx,"let pair=Proxy.revocable({x:{n:3}},{get(t,k){return t[k].n+1}})")?
+    let live = JS_RunGC(mut ctx,[])
+    assert JS_ToString(JS_Eval(mut ctx,"pair.proxy.x")?) == "4"
+    let _revoke = JS_Eval(mut ctx,"pair.revoke()")?
+    let after = JS_RunGC(mut ctx,[])
+    assert after.objects < live.objects
+    assert after.functions < live.functions
+    assert JS_ToString(JS_Eval(mut ctx,"try{pair.proxy.x}catch(e){e.name}")?) == "TypeError"
+}
+
+test "proxy array reads honor traps in spread and JSON" {
+    assert evaluate("let p=new Proxy([1,2],{get(t,k,r){return k==='0'?8:Reflect.get(t,k,r)}});Array.isArray(p)&&[...p].join()==='8,2'&&JSON.stringify(p)==='[8,2]'")? == "true"
+}

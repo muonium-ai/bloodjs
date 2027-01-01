@@ -87,6 +87,8 @@ fn Marks.trace(mut m: Marks, ctx: JSContext) {
         match edge {
             .Object { id } => {
                 m.visit(.Object { id: ctx.heap[id].prototype })
+                if ctx.heap[id].proxy is .Some(p) { m.value(p.target); m.value(p.handler) }
+                if ctx.heap[id].revoker is .Some(target) { m.visit(.Object { id: target }) }
                 m.visit(.Object { id: ctx.heap[id].buffer })
                 m.visit(.Object { id: ctx.heap[id].resolver_target })
                 m.visit(.Object { id: ctx.heap[id].iter_source })
@@ -197,6 +199,7 @@ pub fn JS_RunGC(mut ctx: JSContext, roots: Vec<JSValue>) -> GCStats {
     marks.visit(.Scope { id: 0 })
     marks.visit(.Object { id: OBJECT_PROTO })
     marks.visit(.Object { id: ARRAY_PROTO })
+    marks.visit(.Object { id: ctx.proxy_ctor })
     marks.visit(.Object { id: ctx.object_ctor })
     marks.visit(.Object { id: ctx.array_ctor })
     marks.visit(.Object { id: ctx.number_ctor })

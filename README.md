@@ -345,8 +345,17 @@ its usual settings. To compare an existing release build, run
   or made non-extensible. Array length changes respect protected indices.
 - `Reflect` supports property reads, writes, deletion, key enumeration,
   descriptors, prototype operations, extensibility checks, `apply` and
-  `construct`. A distinct `newTarget` requires ordinary script constructors.
+  `construct`. A distinct `newTarget` requires script constructors, which
+  can be wrapped in proxies.
   Property writes and deletes honor a leading `"use strict"` directive.
+- [Proxy](blood/proxy.blood) and `Proxy.revocable` support ordinary objects,
+  arrays and script functions. All 13 traps are available, including
+  [descriptor, key, prototype and extensibility traps](blood/proxy_properties.blood).
+  Missing traps forward to the target. Revocation releases the target and
+  handler references. Keys are strings only. Native functions without object
+  handles cannot be targets. Some native array methods and host property
+  helpers bypass traps. Invariant checks on nested proxies can inspect the
+  underlying target directly.
 - Available helpers include `Object.create`, `Object.getPrototypeOf`,
   `Object.hasOwn`, `Object.is`, `Object.fromEntries`, `hasOwnProperty` and
   `Array.isArray`. `Object.assign` copies enumerable own properties to an

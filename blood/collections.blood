@@ -194,6 +194,10 @@ fn JSContext.collection_method(mut ctx: JSContext, name: str, receiver: JSValue,
 
 fn JSContext.sync_iterable(ctx: JSContext, source: JSValue) -> bool {
     let id = ctx.object_id(source)
+    if id < ctx.heap.len() && ctx.heap[id].proxy.is_some() {
+        let base = (try ctx.proxy_base(id,0)).ok() ?? NO_OBJECT
+        return base < ctx.heap.len() && ctx.heap[base].array
+    }
     kind(source) == "string" || (id < ctx.heap.len() && (ctx.heap[id].array || ctx.heap[id].width > 0 || ctx.heap[id].generator ||
         !ctx.heap[id].iter_kind.is_empty() || (ctx.heap[id].table != NO_OBJECT && !ctx.tables[ctx.heap[id].table].weak)))
 }

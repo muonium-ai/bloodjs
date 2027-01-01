@@ -51,6 +51,7 @@ fn JSContext.object_id(ctx: JSContext, value: JSValue) -> u64 {
         .Function { id } => if id < ctx.functions.len() { ctx.functions[id].object } else { NO_OBJECT }
         .Native { name: "Number" } => ctx.number_ctor
         .Native { name: "String" } => ctx.string_ctor
+        .Native { name: "Proxy" } => ctx.proxy_ctor
         .Native { name: "Promise" } => ctx.promise_ctor
         .Native { name: "Date" } => ctx.date_ctor
         .Native { name: "RegExp" } => ctx.regex_ctor
@@ -68,9 +69,10 @@ fn JSContext.owns(ctx: JSContext, id: u64, key: str) -> bool {
     ctx.heap[id].fields.contains(key) || (ctx.heap[id].array && key == "length")
 }
 
-fn JSContext.owner(ctx: JSContext, id: u64, key: str) -> u64 {
+fn JSContext.owner(ctx: JSContext, id: u64, key: str, traps: bool = false) -> u64 {
     let i = id
     while i < ctx.heap.len() && !ctx.owns(i,key) {
+        if traps && ctx.heap[i].proxy.is_some() { return i }
         if ctx.heap[i].width > 0 && typed_index(key).is_some() { return NO_OBJECT }
         i = ctx.heap[i].prototype
     }
@@ -82,24 +84,32 @@ fn JSContext.with_proto(mut ctx: JSContext, proto: u64) -> JSValue {
     .Object { id }
 }
 
-fn JSContext.instance_of(ctx: JSContext, value: JSValue, ctor: JSValue, at: u64) -> bool fails { JsError } {
+fn JSContext.instance_of(mut ctx: JSContext, value: JSValue, ctor: JSValue, depth: u64, at: u64) -> bool fails { JsError } {
     if ctor is .Bound { id } && ctx.heap[id].bound is .Some(b) {
-        return ctx.instance_of(value,b.target,at)?
+        let target = b.target.clone()
+        return ctx.instance_of(value,target,depth+1,at)?
     }
     if kind(ctor) != "function" { fail JsError { message: "Expected constructor", offset: at } }
     let i = ctx.object_id(value)
     if i >= ctx.heap.len() { return false }
     if ctor is .Native { name: "String" | "Number" | "Boolean" } { return false }
-    let proto = ctx.object_id(JS_GetProperty(ctx,ctor,"prototype"))
+    let prototype = ctx.read_member(ctor,"prototype",depth,at)?
+    let proto = ctx.object_id(prototype)
     if proto >= ctx.heap.len() { fail JsError { message: "Invalid prototype", offset: at } }
+    let remaining = ctx.heap.len()
     while i < ctx.heap.len() {
-        i = ctx.heap[i].prototype
+        if remaining == 0 { fail JsError { category: "RangeError", message: "Prototype cycle", offset: at } }
+        remaining -= 1
+        if ctx.heap[i].proxy.is_some() {
+            let parent = ctx.proxy_meta(.Object { id: i },"getPrototypeOf",.Undefined,true,depth,at)?
+            i = ctx.object_id(parent)
+        } else { i = ctx.heap[i].prototype }
         if i == proto { return true }
     }
     false
 }
 
-fn JSContext.object_call(mut ctx: JSContext, name: str, receiver: JSValue, args: Vec<JSValue>, at: u64) -> JSValue fails { JsError } {
+fn JSContext.object_call(mut ctx: JSContext, name: str, args: Vec<JSValue>, at: u64) -> JSValue fails { JsError } {
     let first = args.get_cloned(0) ?? JSValue.Undefined
     let id = ctx.object_id(first)
     match name {
@@ -117,7 +127,7 @@ fn JSContext.object_call(mut ctx: JSContext, name: str, receiver: JSValue, args:
             }
             array
         }
-        "isArray" => boolean(id < ctx.heap.len() && ctx.heap[id].array)
+        "isArray" => boolean(id < ctx.heap.len() && ctx.heap[ctx.proxy_base(id,at)?].array)
         "create" => {
             if id >= ctx.heap.len() && !(first is .Null) { fail JsError { message: "Invalid prototype", offset: at } }
             ctx.with_proto(id)
@@ -131,8 +141,7 @@ fn JSContext.object_call(mut ctx: JSContext, name: str, receiver: JSValue, args:
             if ctx.heap[proto].function_id != NO_OBJECT { return .Function { id: ctx.heap[proto].function_id } }
             .Object { id: proto }
         }
-        "hasOwn" => boolean(ctx.owns(id,JS_ToString(args.get_cloned(1) ?? JSValue.Undefined)))
-        _ => boolean(ctx.owns(ctx.object_id(receiver),JS_ToString(first)))
+        _ => { fail JsError { message: "Unknown object operation", offset: at } }
     }
 }
 
@@ -150,8 +159,9 @@ fn JSContext.read_member(mut ctx: JSContext, obj: JSValue, key: str, depth: u64,
 }
 
 fn JSContext.read_from(mut ctx: JSContext, base: u64, obj: JSValue, key: str, depth: u64, at: u64) -> JSValue fails { JsError } {
-    let id = ctx.owner(base,key)
+    let id = ctx.owner(base,key,true)
     if id < ctx.heap.len() {
+        if ctx.heap[id].proxy.is_some() { return ctx.proxy_get(id,obj,key,depth,at)? }
         if ctx.heap[id].bindings.lookup(key) is .Some(b) && ctx.scopes[b.scope].uninitialized.contains(b.name) {
             fail uninitialized_export(key,at)
         }
@@ -182,8 +192,9 @@ fn JSContext.write_from(mut ctx: JSContext, base: u64, obj: JSValue, key: str, v
 }
 
 fn JSContext.try_write(mut ctx: JSContext, base: u64, obj: JSValue, key: str, v: JSValue, depth: u64, at: u64) -> bool fails { JsError } {
-    let id = ctx.owner(base,key)
+    let id = ctx.owner(base,key,true)
     if id < ctx.heap.len() {
+        if ctx.heap[id].proxy.is_some() { return ctx.proxy_set(id,obj,key,v,depth,at)? }
         if ctx.heap[id].setters.lookup(key) is .Some(f) && !(f is .Undefined) {
             let _result = ctx.call_value(f,obj,[v.clone()],depth,at)?
             return true
@@ -191,6 +202,9 @@ fn JSContext.try_write(mut ctx: JSContext, base: u64, obj: JSValue, key: str, v:
         if ctx.heap[id].accessor_key(key) || !ctx.heap[id].attributes(key).writable { return false }
     }
     let dest = ctx.object_id(obj)
+    if dest < ctx.heap.len() && ctx.heap[dest].proxy.is_some() {
+        return ctx.proxy_store(obj,key,v,depth,at)?
+    }
     if dest >= ctx.heap.len() || ctx.heap[dest].accessor_key(key) { return false }
     if ctx.heap[dest].width > 0 && typed_index(key) is .Some(i) {
         let n = number(ctx.primitive(v,false,depth+1,at)?)
@@ -347,8 +361,8 @@ fn JSContext.copy_properties(mut ctx: JSContext, target: JSValue, source: JSValu
     let excluded = Set.new<str>()
     for key in keys { let _ok = excluded.insert(key.clone()) }
     let id = ctx.object_id(source)
-    for key in ctx.property_names(source,.Enumerable) {
-        if excluded.contains(key) || (id < ctx.heap.len() && !ctx.owns(id,key)) { continue }
+    for key in ctx.script_keys(source,.AllOwn,depth,at)? {
+        if excluded.contains(key) || (id < ctx.heap.len() && !ctx.visible_key(source,key,true,depth,at)?) { continue }
         ctx.job_step(at)?
         let value = ctx.read_member(source,key,depth+1,at)?
         if assign { ctx.write_member(target,key,value,depth+1,at)? }

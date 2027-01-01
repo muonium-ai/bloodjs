@@ -62,7 +62,7 @@ fn JSContext.read_descriptor(mut ctx: JSContext, source: JSValue, depth: u64, at
     if id >= ctx.heap.len() { fail JsError { message: "Expected property descriptor", offset: at } }
     let desc = Map.new<str,JSValue>()
     for key in ["enumerable","configurable","value","writable","get","set"] {
-        if ctx.owner(id,key) >= ctx.heap.len() { continue }
+        if !ctx.has_member(id,key,depth,at)? { continue }
         let value = ctx.read_member(source,key,depth+1,at)?
         if (key == "get" || key == "set") && !(value is .Undefined) && kind(value) != "function" {
             fail JsError { message: "Expected accessor function", offset: at }
@@ -99,6 +99,7 @@ fn JSContext.own_descriptor(mut ctx: JSContext, obj: JSValue, key: str) -> JSVal
 
 fn JSContext.define_property(mut ctx: JSContext, obj: JSValue, key: str, desc: Map<str,JSValue>, depth: u64, at: u64) -> bool fails { JsError } {
     let id = ctx.object_id(obj)
+    if ctx.heap[id].proxy.is_some() { return ctx.proxy_define(id,key,desc,depth,at)? }
     let length = ctx.heap[id].array && key == "length"
     let value = desc.lookup("value") ?? JSValue.Undefined
     if ctx.heap[id].width > 0 && typed_index(key) is .Some(i) {
@@ -159,9 +160,9 @@ fn JSContext.define_properties(mut ctx: JSContext, obj: JSValue, source: JSValue
     let id = ctx.object_id(source)
     let keys: Vec<str> = []
     let descriptors: Vec<Map<str,JSValue>> = []
-    for key in ctx.property_names(source,.AllOwn) {
+    for key in ctx.script_keys(source,.AllOwn,depth,at)? {
         // A preceding descriptor getter may have removed or hidden this key.
-        if id < ctx.heap.len() && (!ctx.owns(id,key) || !ctx.heap[id].enumerable(key)) { continue }
+        if id < ctx.heap.len() && !ctx.visible_key(source,key,true,depth,at)? { continue }
         let desc = ctx.read_member(source,key,depth+1,at)?
         descriptors.push(ctx.read_descriptor(desc,depth,at)?)
         keys.push(key.clone())
@@ -210,7 +211,7 @@ fn JSContext.reflect_call(mut ctx: JSContext, name: str, args: Vec<JSValue>, dep
         let list = if op == "apply" { third.clone() } else { second.clone() }
         if kind(obj) != "function" || !reference_value(list) { fail JsError { message: "Expected function and arguments object", offset: at } }
         if op == "construct" && args.len() > 2 && !same_value(obj,third) {
-            if obj is .Function { id: ctor } && third is .Function { id: target } && ctx.is_constructor(ctor) && ctx.is_constructor(target) {
+            if obj is .Function { id: ctor } && ctx.is_constructor(ctor) && ctx.script_constructor(third,at)? {
                 let values = ctx.apply_args(list,depth+1,at)?
                 return ctx.construct_function(obj,third,values,depth+1,at)?
             }
@@ -221,6 +222,17 @@ fn JSContext.reflect_call(mut ctx: JSContext, name: str, args: Vec<JSValue>, dep
         return ctx.construct(obj,values,depth+1,at)?
     }
     if reflect && id >= ctx.heap.len() { fail JsError { message: "Expected object target", offset: at } }
+    if id < ctx.heap.len() && ctx.heap[id].proxy.is_some() {
+        match op {
+            "getPrototypeOf" | "setPrototypeOf" | "preventExtensions" | "isExtensible" => {
+                return ctx.proxy_meta(obj,op,second,reflect,depth,at)?
+            }
+            "freeze" | "seal" | "isFrozen" | "isSealed" => {
+                return ctx.proxy_integrity(obj,op,depth,at)?
+            }
+            _ => {}
+        }
+    }
     match op {
         "preventExtensions" | "isExtensible" | "freeze" | "seal" | "isFrozen" | "isSealed" => {
             if (op == "freeze" || op == "seal") && id < ctx.heap.len() && ctx.heap[id].width > 0 && ctx.heap[id].length > 0 {
@@ -240,7 +252,7 @@ fn JSContext.reflect_call(mut ctx: JSContext, name: str, args: Vec<JSValue>, dep
         if !success { fail JsError { message: "Cannot set prototype", offset: at } }
         return obj
     }
-    if op == "getPrototypeOf" { return ctx.object_call(op,.Undefined,args,at)? }
+    if op == "getPrototypeOf" { return ctx.object_call(op,args,at)? }
     if op == "defineProperties" {
         ctx.define_properties(obj,second,depth,at)?
         return obj
@@ -248,10 +260,11 @@ fn JSContext.reflect_call(mut ctx: JSContext, name: str, args: Vec<JSValue>, dep
     if op == "ownKeys" || op == "getOwnPropertyNames" || op == "getOwnPropertyDescriptors" {
         let list = op != "getOwnPropertyDescriptors"
         let result = ctx.allocate(list)
-        for key in ctx.property_names(obj,.AllOwn) {
+        for key in ctx.script_keys(obj,.AllOwn,depth,at)? {
             if list { ctx.append_item(result,string(key),at)? }
             else {
-                let desc = ctx.own_descriptor(obj,key)
+                let desc = ctx.script_descriptor(obj,key,depth,at)?
+                if desc is .Undefined { continue }
                 let _ok = JS_SetProperty(mut ctx,result,key,desc)
             }
         }
@@ -261,9 +274,9 @@ fn JSContext.reflect_call(mut ctx: JSContext, name: str, args: Vec<JSValue>, dep
     match op {
         "get" => ctx.read_from(id,if args.len() > 2 { third.clone() } else { obj.clone() },key,depth+1,at)?
         "set" => boolean(ctx.try_write(id,args.get_cloned(3) ?? obj.clone(),key,third,depth+1,at)?)
-        "has" => boolean(ctx.owner(id,key) < ctx.heap.len())
-        "deleteProperty" => boolean(ctx.delete_property(id,key))
-        "getOwnPropertyDescriptor" => ctx.own_descriptor(obj,key)
+        "has" => boolean(ctx.has_member(id,key,depth,at)?)
+        "deleteProperty" => boolean(ctx.delete_member(id,key,depth,at)?)
+        "getOwnPropertyDescriptor" => ctx.script_descriptor(obj,key,depth,at)?
         "defineProperty" => {
             let desc = ctx.read_descriptor(third,depth,at)?
             let success = ctx.define_property(obj,key,desc,depth,at)?
