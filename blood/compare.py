@@ -81,6 +81,7 @@ def cases():
         for name in (
             "test_function", "test_enum", "test_array", "test_string", "test_math",
             "test_number", "test_eval", "test_typed_array", "test_date", "test_symbol",
+            "test_weak_map", "test_weak_map_cycles", "test_weak_ref",
             "test_array_iterator", "test_regexp", "test_json", "test_map", "test_line_column_numbers",
         ):
             yield upstream_case(Path(tmp), "builtin", name)
@@ -128,6 +129,9 @@ def main():
             if path.suffix == ".mjs" or path.name == "hello_module.js":
                 expected = run(QJS, "-m", path)
                 actual = run(BLOODJS, "-m", path)
+            elif path.name in {"test_weak_map.js", "test_weak_map_cycles.js", "test_weak_ref.js", "weak.js"}:
+                expected = run(QJS, "--std", path)
+                actual = run(BLOODJS, "--std", path)
             elif path == ROOT / "tests/test_language.js":
                 # Compare script execution without printing the final Promise.
                 expected = run(QJS, path)

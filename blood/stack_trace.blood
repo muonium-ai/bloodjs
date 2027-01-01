@@ -39,7 +39,7 @@ fn Parser.locate(mut p: Parser, file: str) {
 }
 
 @derive(Copy)
-struct TraceFrame { pc: u64, function: u64 }
+struct TraceFrame { scope: u64 = 0, pc: u64, function: u64 }
 
 fn JSContext.stack_trace(ctx: JSContext) -> str {
     let out = ""

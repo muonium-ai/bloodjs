@@ -29,6 +29,7 @@ make blood-release
 ./blood/bloodjs -p blood/tests/functions.js
 ./blood/bloodjs -e 'print("item:42".replace(/(\w+):(\d+)/, "$1=$2"))'
 ./blood/bloodjs --gc-stats blood/tests/fields.js
+./blood/bloodjs --std blood/tests/weak.js
 echo 'print(6 * 7)' | ./blood/bloodjs
 ```
 
@@ -42,6 +43,13 @@ local files using dynamic imports. Run trusted code only.
 The optional leading `--gc-stats` flag collects after evaluation and reports
 before and after counts on standard error. Counts refer to live slots and
 bytecode instructions, not bytes.
+
+The CLI accepts `--std` after any `--gc-stats` flag. This exposes
+`std.gc()` and enables reachability checks on `WeakRef.deref()`.
+The CLI traces active scopes, call operands and iterators to update weak
+references and queue cleanup work. It defers slot reuse and bytecode
+compaction until evaluation returns. Other QuickJS `std` and `os` APIs
+are unavailable.
 
 ## Use from Blood
 
@@ -404,6 +412,11 @@ its usual settings. To compare an existing release build, run
   `WeakMap` and `WeakSet` accept objects, functions and non-registered symbols. During
   `JS_RunGC`, a weak map keeps a value alive only when its key is reachable.
   Set algebra methods are unsupported.
+- [Weak references](blood/weak.blood) support `WeakRef.deref()` and
+  `FinalizationRegistry` registration and cancellation. In embedded contexts,
+  `JS_RunGC` clears unreachable targets and queues cleanup callbacks for live
+  registries. Call `JS_RunJobs` or `JS_RunModuleJobs` to execute them. Holdings
+  remain reachable through the queue. Cleanup timing can differ from QuickJS.
 - [Symbols](blood/symbols.blood) support unique identities, descriptions,
   `Symbol.for` and `Symbol.keyFor` within a context, and `Object(symbol)`.
   Computed object literal keys, descriptors, proxy traps, object spread
@@ -482,8 +495,8 @@ Regex input, backtracking and non-ASCII normalization output before
 composition also count against this budget. Parse nesting and
 combined call and handler depth are limited to 128. Syntax failures occur
 before execution. Instruction exhaustion bypasses script handlers and
-cleanup blocks. Collection does not run during script execution and there
-is no heap limit. Use trusted scripts. The comparison
+cleanup blocks. The VM reclaims heap slots between evaluations. There is
+no heap limit. Use trusted scripts. The comparison
 suite covers selected programs and does not measure Test262 conformance.
 
 The original `make`, `make qjs` and `make test` targets still build and

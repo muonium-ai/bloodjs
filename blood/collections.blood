@@ -56,7 +56,7 @@ fn Collection.clear(mut table: Collection) {
 }
 
 fn Collection.put(mut table: Collection, key: JSValue, value: JSValue, at: u64) fails { JsError } {
-    if table.weak && !reference_value(key) && !(key is .Symbol { registered: false, .. }) { fail JsError { message: "Invalid weak key", offset: at } }
+    if table.weak && !weak_target(key) { fail JsError { message: "Invalid weak key", offset: at } }
     let hash = collection_key(key)
     if table.positions.lookup(hash) is .Some(i) {
         if table.keyed { table.entries[i].value = value.clone() }

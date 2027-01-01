@@ -1,0 +1,47 @@
+namespace bloodjs
+
+test "weak references follow host roots and stay cleared across slot reuse" {
+    let ctx = JS_NewContext()
+    let target = JS_Eval(mut ctx,"let obj={}, ref=new WeakRef(obj); obj.self=obj; obj")?
+    let _drop = JS_Eval(mut ctx,"obj=null")?
+    let _live = JS_RunGC(mut ctx,[target.clone()])
+    assert same_value(JS_Eval(mut ctx,"ref.deref()")?,target)
+    let _dead = JS_RunGC(mut ctx,[])
+    let _again = JS_RunGC(mut ctx,[])
+    assert JS_ToString(JS_Eval(mut ctx,"obj={};ref.deref()===undefined")?) == "true"
+}
+
+test "cleanup jobs keep callbacks and holdings alive across collection" {
+    let ctx = JS_NewContext()
+    let _start = JS_Eval(mut ctx,"let log=[], r=new FinalizationRegistry(v=>log.push(v.code));r.register({},{code:42})")?
+    let _first = JS_RunGC(mut ctx,[])
+    let _drop = JS_Eval(mut ctx,"r=null")?
+    let _second = JS_RunGC(mut ctx,[])
+    assert JS_ToString(JS_Eval(mut ctx,"log.length")?) == "0"
+    JS_RunJobs(mut ctx)?
+    let _again = JS_RunGC(mut ctx,[])
+    JS_RunJobs(mut ctx)?
+    assert JS_ToString(JS_Eval(mut ctx,"log.join()")?) == "42"
+}
+
+test "unregister removes all matches and dead tokens do not cancel registrations" {
+    let ctx = JS_NewContext()
+    let matched = JS_Eval(mut ctx,"let log=[], r=new FinalizationRegistry(v=>log.push(v)), t={}, x={};r.register({},1,t);r.register({},2,t);r.register(x,3,{});r.unregister(t)&&!r.unregister(t)")?
+    assert JS_ToString(matched) == "true"
+    let _first = JS_RunGC(mut ctx,[])
+    assert !JS_ExecutePendingJob(mut ctx)?
+    let _release = JS_Eval(mut ctx,"x=null")?
+    let _second = JS_RunGC(mut ctx,[])
+    JS_RunJobs(mut ctx)?
+    assert JS_ToString(JS_Eval(mut ctx,"log.join()")?) == "3"
+}
+
+test "standard CLI marks active scopes, pending arguments and weak map values" {
+    let ctx = JS_NewContext()
+    ctx.enable_std()
+    assert JS_ToString(JS_Eval(mut ctx,"function collect(){std.gc()} function f(){let t={},w=new WeakRef(t);collect();return w.deref()===t} f()")?) == "true"
+    assert JS_ToString(JS_Eval(mut ctx,"let a={},ref=new WeakRef(a);function check(arg){return arg===ref.deref()} check(a,a=null,collect())")?) == "true"
+    assert JS_ToString(JS_Eval(mut ctx,"let m=new WeakMap(),k={},v={},w=new WeakRef(v);m.set(k,v);v=null;std.gc();w.deref()===m.get(k)")?) == "true"
+    assert JS_ToString(JS_Eval(mut ctx,"let arr=[0,{}],wr=new WeakRef(arr[1]),live;for(let i of arr){arr=null;collect();live=wr.deref()!==undefined;break} live")?) == "true"
+    assert JS_ToString(JS_Eval(mut ctx,"k=null;std.gc();w.deref()===undefined")?) == "true"
+}

@@ -1,0 +1,133 @@
+namespace bloodjs
+
+struct Registration {
+    target: JSValue
+    held: JSValue
+    token: JSValue
+}
+
+fn weak_target(v: JSValue) -> bool {
+    reference_value(v) || v is .Symbol { registered: false, .. }
+}
+
+fn JSContext.init_weak(mut ctx: JSContext) {
+    for name in ["WeakRef","FinalizationRegistry"] {
+        let ctor = ctx.store_object(Object { array: false, prototype: OBJECT_PROTO, native_name: name.clone() })
+        let proto = ctx.store_object(Object { array: false, prototype: OBJECT_PROTO })
+        ctx.weak_ctors.insert(name.clone(),ctor)
+        ctx.function_info(ctor,name,1.0)
+        ctx.scopes[0].vars.insert(name.clone(),.Native { name: name.clone() })
+        ctx.heap[ctor].fields.insert("prototype",.Object { id: proto })
+        ctx.heap[ctor].flags.insert("prototype",Attributes { writable: false, configurable: false })
+        ctx.heap[proto].fields.insert("constructor",.Native { name: name.clone() })
+        ctx.heap[proto].fields.insert(ctx.well_known("toStringTag"),string(name))
+        if name == "WeakRef" {
+            ctx.heap[proto].fields.insert("deref",.Native { name: "WeakRef.deref" })
+        } else {
+            for method in ["register","unregister"] {
+                ctx.heap[proto].fields.insert(method.clone(),.Native { name: "$name.$method" })
+            }
+        }
+    }
+}
+
+fn JSContext.new_weak(mut ctx: JSContext, name: str, args: Vec<JSValue>, at: u64) -> JSValue fails { JsError } {
+    let first = args.get_cloned(0) ?? JSValue.Undefined
+    let ctor = ctx.weak_ctors.lookup(name) ?? NO_OBJECT
+    let proto = ctx.object_id(ctx.heap[ctor].fields.lookup("prototype") ?? JSValue.Undefined)
+    let obj = Object { array: false, prototype: proto }
+    if name == "WeakRef" {
+        if !weak_target(first) { fail JsError { message: "Invalid WeakRef target", offset: at } }
+        obj.weak_ref = .Some(first)
+    } else {
+        if kind(first) != "function" { fail JsError { message: "Expected cleanup function", offset: at } }
+        obj.cleanup = .Some(first)
+    }
+    .Object { id: ctx.store_object(obj) }
+}
+
+fn JSContext.weak_method(mut ctx: JSContext, name: str, receiver: JSValue, args: Vec<JSValue>, at: u64) -> JSValue fails { JsError } {
+    let id = ctx.object_id(receiver)
+    if name == "WeakRef.deref" {
+        if id >= ctx.heap.len() || ctx.heap[id].weak_ref.is_none() { fail JsError { message: "Invalid WeakRef receiver", offset: at } }
+        if ctx.std_enabled { ctx.refresh_weak(receiver,at)? }
+        return ctx.heap[id].weak_ref.clone() ?? JSValue.Undefined
+    }
+    if id >= ctx.heap.len() || ctx.heap[id].cleanup.is_none() { fail JsError { message: "Invalid registry receiver", offset: at } }
+    let target = args.get_cloned(0) ?? JSValue.Undefined
+    if !weak_target(target) { fail JsError { message: "Invalid weak target", offset: at } }
+    let held = args.get_cloned(1) ?? JSValue.Undefined
+    let token = args.get_cloned(2) ?? JSValue.Undefined
+    let add = name == "FinalizationRegistry.register"
+    if add && (same_value(target,held) || (!(token is .Undefined) && !weak_target(token))) {
+        fail JsError { message: "Invalid finalization registration", offset: at }
+    }
+    if add {
+        ctx.heap[id].registrations.push(Registration { target, held, token })
+        return .Undefined
+    }
+    let kept: Vec<Registration> = []
+    for entry in ctx.heap[id].registrations {
+        if !same_value(target,entry.token) { kept.push(entry.clone()) }
+    }
+    let removed = kept.len() != ctx.heap[id].registrations.len()
+    ctx.heap[id].registrations = kept
+    boolean(removed)
+}
+
+// Never follow a target or unregister token while marking. Queue callbacks
+// only after the weak-map fixed point, before any dead handles can be reused.
+fn JSContext.clear_weak(mut ctx: JSContext, marks: Marks) {
+    for id in marks.weak_objects {
+        if ctx.heap[id].weak_ref is .Some(target) && !marks.key_alive(target) {
+            ctx.heap[id].weak_ref = .Some(.Undefined)
+        }
+        if ctx.heap[id].cleanup is .Some(callback) {
+            let kept: Vec<Registration> = []
+            for entry in ctx.heap[id].registrations {
+                if marks.key_alive(entry.target) {
+                    let token = if marks.key_alive(entry.token) { entry.token.clone() } else { JSValue.Undefined }
+                    kept.push(Registration { target: entry.target.clone(), held: entry.held.clone(), token })
+                } else {
+                    ctx.jobs.push(.Cleanup { callback: callback.clone(), held: entry.held.clone() })
+                }
+            }
+            ctx.heap[id].registrations = kept
+        }
+    }
+}
+
+// The CLI has no opaque host roots. During execution update weak state
+// without compacting bytecode or recycling any active VM handles.
+fn JSContext.refresh_weak(mut ctx: JSContext, receiver: JSValue, at: u64) fails { JsError } {
+    // Charge the temporary mark vectors in 64-byte blocks.
+    let cost = 1+(ctx.heap.len()+ctx.functions.len()+ctx.scopes.len())/64
+    if cost > ctx.remaining { fail JsError { message: "Instruction limit", fatal: true, offset: at } }
+    ctx.remaining -= cost
+    let marks = ctx.mark_roots([receiver.clone()])
+    ctx.clear_weak(marks)
+    ctx.gc_requested = true
+}
+
+fn JSContext.enable_std(mut ctx: JSContext) {
+    ctx.std_enabled = true
+    let host = ctx.allocate(false)
+    let _gc = JS_SetProperty(mut ctx,host,"gc",.Native { name: "std.gc" })
+    let _std = JS_SetProperty(mut ctx,.Object { id: ctx.global_id },"std",host)
+}
+
+// Keep tracing temporaries out of recursive eval and call frames.
+fn JSContext.save_call_roots(mut ctx: JSContext, stack: Vec<JSValue>, cursors: Vec<Cursor>) {
+    for cursor in cursors {
+        ctx.call_roots.push(cursor.source.clone())
+        ctx.call_roots.push(cursor.next.clone())
+        ctx.call_roots.push(cursor.current.clone())
+    }
+    for value in stack {
+        if weak_target(value) { ctx.call_roots.push(value.clone()) }
+    }
+}
+
+fn JSContext.restore_call_roots(mut ctx: JSContext, base: u64) {
+    while ctx.call_roots.len() > base { let _root = try ctx.call_roots.pop() }
+}

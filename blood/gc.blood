@@ -45,6 +45,7 @@ struct Marks {
     functions: Vec<bool>
     scopes: Vec<bool>
     pending: Vec<Edge> = []
+    weak_objects: Vec<u64> = []
     weak_tables: Vec<u64> = []
     scanned_code: Set<u64> = Set.new<u64>()
 }
@@ -88,6 +89,11 @@ fn Marks.trace(mut m: Marks, ctx: JSContext) {
         match edge {
             .Object { id } => {
                 m.visit(.Object { id: ctx.heap[id].prototype })
+                if ctx.heap[id].weak_ref.is_some() || ctx.heap[id].cleanup.is_some() { m.weak_objects.push(id) }
+                if ctx.heap[id].cleanup is .Some(callback) {
+                    m.value(callback)
+                    for entry in ctx.heap[id].registrations { m.value(entry.held) }
+                }
                 if ctx.heap[id].proxy is .Some(p) { m.value(p.target); m.value(p.handler) }
                 if ctx.heap[id].revoker is .Some(target) { m.visit(.Object { id: target }) }
                 m.visit(.Object { id: ctx.heap[id].buffer })
@@ -204,15 +210,21 @@ fn trim_arena<T: std.Clone>(mut slots: Vec<T>, live: Vec<bool>) {
     }
 }
 
-/// Collect between evaluations. Include every host-held handle needed after
-/// this call, including any thrown values. Unrooted handles expire here.
-pub fn JS_RunGC(mut ctx: JSContext, roots: Vec<JSValue>) -> GCStats {
+fn JSContext.mark_roots(ctx: JSContext, roots: Vec<JSValue>) -> Marks {
     let marks = Marks {
         objects: Vec.filled<bool>(ctx.heap.len(),false)
         functions: Vec.filled<bool>(ctx.functions.len(),false)
         scopes: Vec.filled<bool>(ctx.scopes.len(),false)
     }
     marks.visit(.Scope { id: 0 })
+    for frame in ctx.trace {
+        marks.visit(.Scope { id: frame.scope })
+        marks.visit(.Function { id: frame.function })
+    }
+    for value in ctx.call_roots { marks.value(value) }
+    for name in ctx.weak_ctors.keys_view() {
+        if ctx.weak_ctors.lookup(name) is .Some(id) { marks.visit(.Object { id }) }
+    }
     marks.visit(.Object { id: ctx.global_id })
     for name in ctx.stack_ctors.keys_view() {
         if ctx.stack_ctors.lookup(name) is .Some(id) { marks.visit(.Object { id }) }
@@ -247,6 +259,7 @@ pub fn JS_RunGC(mut ctx: JSContext, roots: Vec<JSValue>) -> GCStats {
     for id in ctx.unhandled.items_view() { marks.visit(.Object { id }) }
     for i in ctx.job_head..ctx.jobs.len() {
         match ctx.jobs[i] {
+            .Cleanup { callback, held } => { marks.value(callback); marks.value(held) }
             .React { source, reaction } => { marks.visit(.Object { id: source }); marks.reaction(reaction) }
             .Import { target, .. } => marks.visit(.Object { id: target })
             .Assimilate { target, value, then } => {
@@ -277,6 +290,15 @@ pub fn JS_RunGC(mut ctx: JSContext, roots: Vec<JSValue>) -> GCStats {
     for v in roots { marks.value(v) }
     marks.trace(ctx)
     marks.trace_weak(ctx)
+    marks
+}
+
+/// Collect between evaluations. Include every host-held handle needed after
+/// this call, including any thrown values. Unrooted handles expire here.
+pub fn JS_RunGC(mut ctx: JSContext, roots: Vec<JSValue>) -> GCStats {
+    let marks = ctx.mark_roots(roots)
+    ctx.clear_weak(marks)
+    ctx.gc_requested = false
     ctx.sweep_tables(marks)
     ctx.compact_code(marks)
     trim_arena(mut ctx.heap,marks.objects)

@@ -24,6 +24,9 @@ struct Scope {
 struct Initializer { name: str, function_id: u64, brand: u64 = NO_OBJECT }
 
 struct Object {
+    weak_ref: Option<JSValue> = .None
+    cleanup: Option<JSValue> = .None
+    registrations: Vec<Registration> = []
     boxed: Option<JSValue> = .None
     stack_kind: str = ""
     disposed: bool = false
@@ -79,6 +82,10 @@ struct Object {
 }
 
 pub struct JSContext {
+    std_enabled: bool = false
+    gc_requested: bool = false
+    call_roots: Vec<JSValue> = []
+    weak_ctors: Map<str,u64> = Map.new<str,u64>()
     stack_ctors: Map<str,u64> = Map.new<str,u64>()
     global_id: u64 = NO_OBJECT
     binary_ctors: Map<str,u64> = Map.new<str,u64>()
@@ -159,6 +166,7 @@ pub fn JS_NewContext() -> JSContext {
     ctx.init_collections()
     ctx.init_binary()
     ctx.init_disposal()
+    ctx.init_weak()
     ctx.init_functions()
     ctx.generator_proto = ctx.store_object(Object { array: false, prototype: OBJECT_PROTO })
     ctx.async_generator_proto = ctx.store_object(Object { array: false, prototype: OBJECT_PROTO })

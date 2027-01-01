@@ -4,7 +4,9 @@ pub fn main() fails { std.sys.IoError, std.Malformed, JsError } {
     provide { std.sys.Host } {
         let raw = std.os.args()
         let stats = !raw.is_empty() && raw[0] == "--gc-stats"
-        let args = if stats { raw.slice(1,raw.len()) } else { raw }
+        let options = if stats { raw.slice(1,raw.len()) } else { raw }
+        let standard = !options.is_empty() && options[0] == "--std"
+        let args = if standard { options.slice(1,options.len()) } else { options }
         let show = args.len() == 2 && args[0] == "-p"
         let module = (args.len() == 2 && args[0] == "-m") || (args.len() == 1 && args[0].ends_with(".mjs"))
         let source = if module { args[args.len()-1].clone() }
@@ -12,8 +14,9 @@ pub fn main() fails { std.sys.IoError, std.Malformed, JsError } {
             else if args.len() == 2 && args[0] == "-e" { args[1].clone() }
             else if args.len() == 1 && args[0] != "-e" && args[0] != "-p" && args[0] != "-m" { std.sys.Fs.read_text(args[0])? }
             else if args.is_empty() { std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()? }
-            else { fail JsError { message: "Usage: bloodjs [--gc-stats] [-e script | -p file | -m module | file]", offset: 0 } }
+            else { fail JsError { message: "Usage: bloodjs [--gc-stats] [--std] [-e script | -p file | -m module | file]", offset: 0 } }
         let ctx = JS_NewContext()
+        if standard { ctx.enable_std() }
         let now = std.sys.Clock.wall()
         let offset = (try std.sys.Clock.zone_offset(now)).ok() ?? 0
         JS_SetDateClock(mut ctx,now.ns/1000000,offset/60)
@@ -26,6 +29,7 @@ pub fn main() fails { std.sys.IoError, std.Malformed, JsError } {
         std.sys.Stdio.write_out(JS_TakeOutput(mut ctx))?
         if show && result is .Ok(v) { std.sys.Stdio.write_out("${JS_ToString(v)}\n")? }
         if result.is_ok() {
+            if ctx.gc_requested { let _collected = JS_RunGC(mut ctx,[]) }
             let drained = try JS_RunModuleJobs(mut ctx)
             std.sys.Stdio.write_out(JS_TakeOutput(mut ctx))?
             if drained is .Err(err) { result = .Err(err.clone()) }

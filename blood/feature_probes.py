@@ -83,5 +83,5 @@ if __name__ == "__main__":
         path = f"tests/test_{suite}.js"
         flags = {"builtin": ["--std"], "intl": ["--experimental"]}.get(suite, [])
         ref = run(qjs, *flags, path)
-        other = run(blood, path)
+        other = run(blood, *flags, path) if suite == "builtin" else run(blood, path)
         print(path, ref.returncode, other.returncode, other.stderr.decode().splitlines()[:1])

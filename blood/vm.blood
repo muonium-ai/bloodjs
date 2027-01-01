@@ -125,6 +125,7 @@ fn JSContext.dispatch(mut ctx: JSContext, start: u64, end: u64, depth: u64, fram
     }
     while pc < end {
         ctx.trace[ctx.trace.len()-1].pc = pc
+        if ctx.std_enabled { ctx.trace[ctx.trace.len()-1].scope = scope }
         let ins = ctx.code[pc].clone()
         let at = ins.at
         if ctx.remaining == 0 { fail JsError { message: "Instruction limit", fatal: true, offset: at } }
@@ -308,7 +309,7 @@ fn JSContext.dispatch(mut ctx: JSContext, start: u64, end: u64, depth: u64, fram
                 stack.push(f)
                 pc = ins.target
             }
-            .EvalCall { .. } | .Call { .. } => ctx.dispatch_call(ins,mut stack,scope,variables,depth)?
+            .EvalCall { .. } | .Call { .. } => ctx.dispatch_call(ins,mut stack,cursors,scope,variables,depth)?
             .Return => { return .Returned { value: pop_value(mut stack)? } }
         }
     }
@@ -329,8 +330,11 @@ pub fn JS_EvalScript(mut ctx: JSContext, source: str, path: str) -> JSValue fail
 
 // Keep argument materialization and receiver temporaries out of the
 // dispatch frame, which stays live across recursive accessor calls.
-fn JSContext.dispatch_call(mut ctx: JSContext, ins: Instruction, mut stack: Vec<JSValue>, scope: u64, frame: u64, depth: u64) fails { JsError } {
+fn JSContext.dispatch_call(mut ctx: JSContext, ins: Instruction, mut stack: Vec<JSValue>, cursors: Vec<Cursor>, scope: u64, frame: u64, depth: u64) fails { JsError } {
     let at = ins.at
+    let base = ctx.call_roots.len()
+    if ctx.std_enabled { ctx.save_call_roots(stack,cursors) }
+    defer { if ctx.std_enabled { ctx.restore_call_roots(base) } }
     match ins.op {
         .EvalCall { count, packed, origin } => {
             let args = ctx.call_arguments(mut stack,count,packed,at)?
@@ -448,6 +452,7 @@ fn JSContext.construct(mut ctx: JSContext, ctor: JSValue, args: Vec<JSValue>, de
         }
         return ctx.invoke_bound(id,args,depth,at,true)?
     }
+    if ctor is .Native { name } && ctx.weak_ctors.contains(name) { return ctx.new_weak(name,args,at)? }
     if ctor is .Native { name } && ctx.stack_ctors.contains(name) { return ctx.new_disposal_stack(name) }
     if ctor is .Native { name: "String" | "Number" | "Boolean" } {
         return ctx.invoke(ctor,.Undefined,args,depth,at,true)?
@@ -599,6 +604,14 @@ fn JSContext.invoke_native(mut ctx: JSContext, name: str, receiver: JSValue, arg
     }
     if name.starts_with("BoxNumber.") || name.starts_with("BoxBoolean.") {
         return ctx.wrapper_method(receiver,name,args,at)?
+    }
+    if name == "std.gc" { ctx.refresh_weak(receiver,at)?; return .Undefined }
+    if ctx.weak_ctors.contains(name) {
+        if constructing { return ctx.new_weak(name,args,at)? }
+        fail JsError { message: "$name requires new", offset: at }
+    }
+    if name == "WeakRef.deref" || name.starts_with("FinalizationRegistry.") {
+        return ctx.weak_method(name,receiver,args,at)?
     }
     if ctx.stack_ctors.contains(name) { fail JsError { message: "$name requires new", offset: at } }
     if name.starts_with("DisposableStack.") || name.starts_with("AsyncDisposableStack.") {
