@@ -236,13 +236,16 @@ its usual settings. To compare an existing release build, run
   cycle detection. Parsing treats `__proto__` as an ordinary data key.
 - The [regular expression compiler](blood/regexp.blood) and
   [matcher](blood/regexp_vm.blood) implement literals, `RegExp`, `exec`,
-  `test`, `lastIndex`, and the `g`, `i`, `m`, `s`, `u`, `y` flags. Patterns
+  `test`, `lastIndex`, and the `d`, `g`, `i`, `m`, `s`, `u`, `y` flags. Patterns
   support character classes, anchors, word boundaries, alternation, greedy
-  and lazy quantifiers, captures, numeric backreferences, and positive and
-  negative lookahead.
+  and lazy quantifiers, numbered and named captures and backreferences,
+  and positive and negative lookahead and lookbehind. The `d` flag adds
+  UTF-16 start and end offsets in `indices` and `indices.groups`.
 - [String matching](blood/regexp_string.blood) includes `match`, `search`,
   `replace`, `replaceAll` and regex separators for `split`. Replacements
   accept functions or strings with capture and context substitutions.
+  Named groups are available as `$<name>` in templates and as the final
+  argument to replacement callbacks.
 - [String operations](blood/methods.blood) support UTF-16 indexing, `at`,
   `charAt`, `charCodeAt`, `codePointAt`, `slice`, `substring`, `concat`,
   forward and reverse searches, split limits, padding and trimming.
@@ -337,10 +340,11 @@ and regular expressions still rely on Unicode scalar strings.
 
 The regex engine matches Unicode scalars and reports UTF-16 offsets.
 Without `u`, this differs from JavaScript when a match would split a
-surrogate pair. Lookbehind, named captures, Unicode property escapes and
-the `d` and `v` flags are unsupported. Literal detection uses the previous
+surrogate pair. Unicode property escapes and the `v` flag are unsupported.
+Capture names use approximate Unicode identifier checks and must be unique
+across alternatives. Literal detection uses the previous
 token and can misclassify a slash after a control statement. Patterns
-allow 256 captures and up to 64 matcher levels including lookahead.
+allow 256 captures and up to 64 matcher levels including lookahead and lookbehind.
 
 Each evaluation has a one-million-instruction budget. Regex input and
 backtracking work count against this budget. Parse nesting and

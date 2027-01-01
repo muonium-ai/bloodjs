@@ -1,0 +1,16 @@
+const r = /(?<=(?<prefix>🙂))(?<letter>[a-z])(?<suffix>!)?/ugd;
+const m = r.exec("🙂a");
+print(r.flags, r.hasIndices, r.lastIndex, m.index, m[0]);
+print(Object.keys(m.groups).join(), Object.getPrototypeOf(m.groups) === null);
+print(m.groups.prefix, m.groups.letter, m.groups.suffix);
+print(JSON.stringify(m.indices), m.indices.groups.prefix === m.indices[1]);
+print(m.indices.groups.suffix, Object.getPrototypeOf(m.indices.groups) === null);
+print(/(?<=([ab]+)([bc]+))$/.exec("abc").join());
+print(/(?<=((?:ab|cd)+))x/.exec("abcdx")[1]);
+print(/(?<!foo)bar/.exec("foobar bar").index);
+print(/(?<=\k<part>(?<part>ab))x/.test("ababx"));
+print("abc abc".match(/(?<word>\w+) \k<word>/).groups.word);
+print("ab a".replace(/(?<x>a)(?<y>b)?/g, "$<y>$<x>$<missing>"));
+print("ab".replaceAll(/(?<x>.)/g, (s,x,i,t,g) => g.x+i));
+print(/a{1+/.exec("a{11")[0]);
+print("indices" in /x/.exec("x"), ({in:12}).in / 2);

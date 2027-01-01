@@ -58,7 +58,7 @@ fn JSContext.pattern_string(mut ctx: JSContext, text: str, name: str, args: Vec<
     }
     if name == "match" {
         if matches.is_empty() { return .Null }
-        if !global { return ctx.match_array(input,matches[0]) }
+        if !global { return ctx.match_array(re.names,re.flags.contains("d"),input,matches[0]) }
         let result = ctx.allocate(true)
         for i in 0..matches.len() {
             let _ok = JS_SetProperty(mut ctx,result,"$i",input.capture(matches[i][0]))
@@ -75,12 +75,13 @@ fn JSContext.pattern_string(mut ctx: JSContext, text: str, name: str, args: Vec<
             for part in hit { params.push(input.capture(part)) }
             params.push(num(input.units[span.start].to_f64()))
             params.push(string(text))
+            if !re.names.is_empty() { params.push(ctx.match_groups(re.names,input,hit,.Undefined)) }
             let v = ctx.call_value(replacement,.Undefined,params,depth,at)?
             out.push(ctx.describe(v))
         } else {
             let template = ctx.describe(replacement)
             rx_charge(mut ctx.remaining,template.len(),at)?
-            out.push(substitution(template,input,hit))
+            out.push(substitution(template,input,hit,re))
         }
         last = span.end
     }
@@ -88,10 +89,11 @@ fn JSContext.pattern_string(mut ctx: JSContext, text: str, name: str, args: Vec<
     string(out)
 }
 
-fn substitution(template: str, input: RxInput, hit: Vec<RxSpan>) -> str {
+fn substitution(template: str, input: RxInput, hit: Vec<RxSpan>, re: Pattern) -> str {
     let out = ""
     let i = 0u64
     let mark = 0u64
+    let scan_names = !re.names.is_empty()
     while i+1 < template.len() {
         if template.byte(i) != 36 { i += 1; continue }
         let code = template.byte(i+1)
@@ -101,6 +103,20 @@ fn substitution(template: str, input: RxInput, hit: Vec<RxSpan>) -> str {
         else if code == 38 { out.push(input.slice(hit[0].start,hit[0].end)) }
         else if code == 96 { out.push(input.slice(0,hit[0].start)) }
         else if code == 39 { out.push(input.slice(hit[0].end,input.chars.len())) }
+        else if code == 60 && scan_names {
+            let end = i+2
+            while end < template.len() && template.byte(end) != 62 { end += 1 }
+            if end == template.len() {
+                scan_names = false
+                size = 1
+                out.push(template[i..i+1])
+            } else {
+                size = end-i+1
+                if re.names.lookup(template[i+2..end]) is .Some(n) && hit[n].end != std.u64.MAX {
+                    out.push(input.slice(hit[n].start,hit[n].end))
+                }
+            }
+        }
         else if digit(code) {
             let n = (code-48).to_u64()
             let next = byte_at(template,i+2)

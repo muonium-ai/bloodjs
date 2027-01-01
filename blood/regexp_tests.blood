@@ -53,7 +53,7 @@ test "unicode scalar escapes and UTF-16 offsets" {
 }
 
 test "invalid patterns and flags report syntax failures" {
-    for src in ["/[/", "/foo/gg", "/a/z", "/a{4,2}/", "/[z-a]/", "/(/", "/a**/", "/(?<=a)b/"] {
+    for src in ["/[/", "/foo/gg", "/a/z", "/a{4,2}/", "/[z-a]/", "/(/", "/a**/", "/(?<=a)+b/", "/(?<1x>a)/", "/(?<x>a)(?<x>b)/", "/(?<x>a)\\k<y>/"] {
         assert (try evaluate(src)).is_err()
     }
     assert evaluate("try{new RegExp('(')}catch(e){e instanceof SyntaxError}")? == "true"
@@ -71,4 +71,40 @@ test "deep groups use an iterative stack and runaway matching stops" {
     let result = try evaluate("try{/(a+)+$/.test('a'.repeat(40)+'!')}catch(e){false}")
     let .Err(err) = result else { assert false; return }
     assert err.fatal
+}
+
+test "lookbehind matches backward with source ordered alternatives and nested assertions" {
+    assert evaluate("/(?<=([ab]+)([bc]+))$/.exec('abc').join()")? == ",a,bc"
+    assert evaluate("/(?<=(a|ba))c/.exec('bac')[1]")? == "a"
+    assert evaluate("/(?<!foo)bar/.exec('foobar bar').index")? == "7"
+    assert evaluate("/(?<=^a(?=bc)b)c/.test('abc')")? == "true"
+    assert evaluate("/(?<=((?:ab|cd)+))x/.exec('abcdx')[1]")? == "abcd"
+    assert evaluate("/(?<=\\1(ab))x/.test('ababx')")? == "true"
+    assert evaluate("/(?<=a{2,3}?)b/.test('ab')")? == "false"
+}
+
+test "named groups include unmatched properties and support forward and escaped references" {
+    assert evaluate("let g=/(?<word>a)(?<opt>b)?/.exec('a').groups; Object.getPrototypeOf(g)===null && Object.hasOwn(g,'opt') && g.opt===undefined && g.word==='a'")? == "true"
+    assert evaluate("/^\\k<x>(?<x>ab)\\k<x>$/i.test('abAB')")? == "true"
+    assert evaluate("/(?<\\u0061>.)/.exec('x').groups.a")? == "x"
+    assert evaluate("/(?<π>.)/.exec('x').groups['π']")? == "x"
+    assert evaluate("/(?<=a)\\k/.test('ak')")? == "true"
+    assert evaluate("try{new RegExp('(?<x>a)\\\\k<bad>')}catch(e){e instanceof SyntaxError}")? == "true"
+}
+
+test "indices report UTF-16 offsets and preserve named pair identity" {
+    assert evaluate("let r=/(?<=(?<left>🙂))(?<x>b)(c)?/ugd;let m=r.exec('🙂b');r.flags==='dgu' && r.hasIndices && m.indices.groups.x===m.indices[2] && m.indices[3]===undefined && r.lastIndex===3 && JSON.stringify(m.indices)")? == "[[2,3],[0,2],[2,3],null]"
+    assert evaluate("let m='hi'.match(/()/d);m.indices.groups===undefined && m.indices[1].join()==='0,0'")? == "true"
+    assert evaluate("!(/x/.hasIndices) && !('indices' in /x/.exec('x'))")? == "true"
+}
+
+test "named substitution templates and replacer groups" {
+    assert evaluate("'ab a'.replaceAll(/(?<x>a)(?<y>b)?/g,'$<y>$<x>$<absent>')")? == "ba a"
+    assert evaluate("'a'.replace(/(a)/,'$<x>')")? == "$<x>"
+    assert evaluate("'ab'.replace(/(?<x>.)/g,(s,x,i,t,g)=>g.x+i)")? == "a0b1"
+}
+
+test "incomplete brace repeats are literal only in legacy mode" {
+    assert evaluate("/a{1+/.exec('a{11')[0]")? == "a{11"
+    assert (try evaluate("/a{1+/u")).is_err()
 }

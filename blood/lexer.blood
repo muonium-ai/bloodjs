@@ -200,6 +200,7 @@ fn regex_allowed(tokens: Vec<Token>) -> bool {
     if tokens[n].literal { return false }
     match tokens[n].text {
         "#{" | "..." | "(" | "[" | "{" | "," | ":" | ";" | "?" | "=" | "=>" | "return" | "throw" |
+        "in" | "instanceof" => n == 0 || (tokens[n-1].text != "." && tokens[n-1].text != "?.")
         "case" | "yield" | "await" | "default" | "typeof" | "void" | "!" | "&&" | "||" | "+" | "-" | "*" | "/" | "%" |
         "==" | "===" | "!=" | "!==" | "<" | ">" | "<=" | ">=" | "+=" | "-=" | "*=" | "/=" | "%=" |
         "~" | "&" | "|" | "^" | "<<" | ">>" | ">>>" | "**" | "??" | "&&=" | "||=" | "??=" |

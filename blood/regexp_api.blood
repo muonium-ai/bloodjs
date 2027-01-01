@@ -5,7 +5,7 @@ fn JSContext.init_regex(mut ctx: JSContext) {
     ctx.regex_proto = ctx.store_object(Object { array: false, prototype: OBJECT_PROTO })
     ctx.scopes[0].vars.insert("RegExp",.Native { name: "RegExp" })
     ctx.heap[ctx.regex_ctor].fields.insert("prototype",.Object { id: ctx.regex_proto })
-    for key in ["source","flags","global","sticky","unicode","multiline","dotAll","ignoreCase"] {
+    for key in ["source","flags","hasIndices","global","sticky","unicode","multiline","dotAll","ignoreCase"] {
         ctx.heap[ctx.regex_proto].fields.insert(key.clone(),.Undefined)
     }
     ctx.heap[ctx.regex_proto].fields.insert("constructor",.Native { name: "RegExp" })
@@ -61,6 +61,7 @@ fn Pattern.property(re: Pattern, key: str) -> JSValue {
     match key {
         "source" => string(re.display_source())
         "flags" => string(re.flags)
+        "hasIndices" => boolean(re.flags.contains("d"))
         "global" => boolean(re.flags.contains("g"))
         "sticky" => boolean(re.flags.contains("y"))
         "unicode" => boolean(re.flags.contains("u"))
@@ -76,14 +77,42 @@ fn RxInput.capture(s: RxInput, span: RxSpan) -> JSValue {
     string(s.slice(span.start,span.end))
 }
 
-fn JSContext.match_array(mut ctx: JSContext, input: RxInput, spans: Vec<RxSpan>) -> JSValue {
+fn JSContext.match_groups(mut ctx: JSContext, names: Map<str,u64>, input: RxInput, spans: Vec<RxSpan>, indices: JSValue) -> JSValue {
+    if names.is_empty() { return .Undefined }
+    let groups = ctx.with_proto(NO_OBJECT)
+    for name in names.keys_view() {
+        let i = names.lookup(name) ?? 0
+        // Named indices must refer to the very same pair as the numbered entry.
+        let v = if indices is .Undefined { input.capture(spans[i]) } else { JS_GetProperty(ctx,indices,"$i") }
+        let _field = JS_SetProperty(mut ctx,groups,name,v)
+    }
+    groups
+}
+
+fn JSContext.match_array(mut ctx: JSContext, names: Map<str,u64>, has_indices: bool, input: RxInput, spans: Vec<RxSpan>) -> JSValue {
     let array = ctx.allocate(true)
     for i in 0..spans.len() {
         let _ok = JS_SetProperty(mut ctx,array,"$i",input.capture(spans[i]))
     }
     let _index = JS_SetProperty(mut ctx,array,"index",num(input.units[spans[0].start].to_f64()))
     let _input = JS_SetProperty(mut ctx,array,"input",string(input.text))
-    let _groups = JS_SetProperty(mut ctx,array,"groups",.Undefined)
+    let groups = ctx.match_groups(names,input,spans,.Undefined)
+    let _groups = JS_SetProperty(mut ctx,array,"groups",groups)
+    if has_indices {
+        let indices = ctx.allocate(true)
+        for i in 0..spans.len() {
+            let pair = JSValue.Undefined
+            if spans[i].end != std.u64.MAX {
+                pair = ctx.allocate(true)
+                let _start = JS_SetProperty(mut ctx,pair,"0",num(input.units[spans[i].start].to_f64()))
+                let _end = JS_SetProperty(mut ctx,pair,"1",num(input.units[spans[i].end].to_f64()))
+            }
+            let _pair = JS_SetProperty(mut ctx,indices,"$i",pair)
+        }
+        let named = ctx.match_groups(names,input,spans,indices)
+        let _names = JS_SetProperty(mut ctx,indices,"groups",named)
+        let _indices = JS_SetProperty(mut ctx,array,"indices",indices)
+    }
     array
 }
 
@@ -115,6 +144,10 @@ fn JSContext.regex_call(mut ctx: JSContext, receiver: JSValue, name: str, args: 
         ctx.heap[id].fields.insert("lastIndex",num(end.to_f64()))
     }
     if name == "regexTest" { return boolean(hit.is_some()) }
-    if hit is .Some(spans) { return ctx.match_array(input,spans) }
+    if hit is .Some(spans) {
+        let names = re.names.clone()
+        let has_indices = re.flags.contains("d")
+        return ctx.match_array(names,has_indices,input,spans)
+    }
     .Null
 }

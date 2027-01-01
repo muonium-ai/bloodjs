@@ -88,10 +88,14 @@ fn RxState.save(st: RxState, mut choices: Vec<RxState>, mut fuel: u64, at: u64) 
     choices.push(st.clone())
 }
 
+fn Pattern.next_pc(re: Pattern, pc: u64) -> u64 {
+    if re.code[pc].resume == 0 { pc+1 } else { re.code[pc].resume }
+}
+
 // Save the lower-priority branch before taking the preferred one. Repetition
 // frames remember the previous position so empty matches cannot loop.
-fn Pattern.run(re: Pattern, s: RxInput, move st: RxState, stop: u64, level: u64, mut fuel: u64, at: u64) -> Option<RxState> fails { JsError } {
-    if level >= 64 { fail JsError { message: "RegExp lookahead limit", category: "RangeError", offset: at } }
+fn Pattern.run(re: Pattern, s: RxInput, move st: RxState, stop: u64, backward: bool, level: u64, mut fuel: u64, at: u64) -> Option<RxState> fails { JsError } {
+    if level >= 64 { fail JsError { message: "RegExp assertion limit", category: "RangeError", offset: at } }
     let choices: Vec<RxState> = []
     let size = s.chars.len()
     while true {
@@ -100,7 +104,7 @@ fn Pattern.run(re: Pattern, s: RxInput, move st: RxState, stop: u64, level: u64,
             rx_charge(mut fuel,1,at)?
             if !st.repeats.is_empty() {
                 let frame = st.repeats[st.repeats.len()-1]
-                if st.pc == re.code[frame.pc].target {
+                if st.pc == re.next_pc(re.code[frame.pc].target-1) {
                     let _done = try st.repeats.pop()
                     if st.pos == frame.start && frame.count >= re.code[frame.pc].min { break }
                     st.pc = frame.pc
@@ -114,17 +118,18 @@ fn Pattern.run(re: Pattern, s: RxInput, move st: RxState, stop: u64, level: u64,
             let min = re.code[pc].min
             let max = re.code[pc].max
             if min != 1 || max != 1 {
-                if st.count == max { st.pc = end; st.count = 0; continue }
+                let after = re.next_pc(end-1)
+                if st.count == max { st.pc = after; st.count = 0; continue }
                 if st.count >= min && !st.forced {
                     st.save(mut choices,mut fuel,at)?
                     let idx = choices.len()-1
                     if re.code[pc].lazy {
                         choices[idx].forced = true
-                        st.pc = end
+                        st.pc = after
                         st.count = 0
                         continue
                     }
-                    choices[idx].pc = end
+                    choices[idx].pc = after
                     choices[idx].count = 0
                 }
                 st.repeats.push(RxRepeat { pc, start: st.pos, count: st.count })
@@ -132,7 +137,7 @@ fn Pattern.run(re: Pattern, s: RxInput, move st: RxState, stop: u64, level: u64,
                 st.forced = false
                 for i in re.code[pc].first..re.code[pc].past { st.spans[i] = RxSpan {} }
             }
-            st.pc += 1
+            st.pc = re.next_pc(pc)
             let pos = st.pos
             match re.code[pc].op {
                 .Choice => {
@@ -144,15 +149,20 @@ fn Pattern.run(re: Pattern, s: RxInput, move st: RxState, stop: u64, level: u64,
                 .Jump => { st.pc = end }
                 .Open { capture, look } => {
                     if capture > 0 { st.spans[capture].start = pos }
-                    if look != 0 {
+                    if !(look is .None) {
                         let inner = RxState { pc: st.pc, pos, spans: st.spans.clone() }
-                        let hit = re.run(s,inner,end-1,level+1,mut fuel,at)?
-                        failed = hit.is_some() != (look == 1)
+                        let hit = re.run(s,inner,end-1,look.backward(),level+1,mut fuel,at)?
+                        failed = hit.is_some() != (look is .Ahead || look is .Behind)
                         if hit is .Some(found) { st.spans = found.spans.clone() }
-                        st.pc = end
+                        st.pc = re.next_pc(end-1)
                     }
                 }
-                .Close { capture } => { if capture > 0 { st.spans[capture].end = pos } }
+                .Close { capture } => {
+                    if capture > 0 {
+                        let start = st.spans[capture].start
+                        st.spans[capture] = RxSpan { start: std.num.min(start,pos), end: std.num.max(start,pos) }
+                    }
+                }
                 .Start => { failed = pos != 0 && !(re.multiline && rx_line(s.chars[pos-1])) }
                 .End => { failed = pos != size && !(re.multiline && rx_line(s.chars[pos])) }
                 .Boundary { negative } => {
@@ -160,35 +170,38 @@ fn Pattern.run(re: Pattern, s: RxInput, move st: RxState, stop: u64, level: u64,
                     let after = pos < size && rx_word(s.chars[pos])
                     failed = (before != after) == negative
                 }
-                .Char { c } => {
-                    failed = pos == size || !rx_equal(s.chars[pos],c,re.ignore_case)
-                    if !failed { st.pos += 1 }
-                }
-                .Any => {
-                    failed = pos == size || (!re.dot_all && rx_line(s.chars[pos]))
-                    if !failed { st.pos += 1 }
-                }
-                .Set { parts, negative } => {
-                    if pos == size { break }
-                    let found = for part in parts {
-                        rx_charge(mut fuel,1,at)?
-                        if rx_part_matches(part,s.chars[pos],re.ignore_case) { break true }
-                    } else { false }
-                    failed = found == negative
-                    if !failed { st.pos += 1 }
+                .Char { .. } | .Any | .Set { .. } => {
+                    if (backward && pos == 0) || (!backward && pos == size) { break }
+                    let ch = s.chars[if backward { pos-1 } else { pos }]
+                    failed = match re.code[pc].op {
+                        .Char { c } => !rx_equal(ch,c,re.ignore_case)
+                        .Any => !re.dot_all && rx_line(ch)
+                        .Set { parts, negative } => {
+                            let found = for part in parts {
+                                rx_charge(mut fuel,1,at)?
+                                if rx_part_matches(part,ch,re.ignore_case) { break true }
+                            } else { false }
+                            found == negative
+                        }
+                        _ => false
+                    }
+                    if !failed { st.pos = if backward { pos-1 } else { pos+1 } }
                 }
                 .Reference { index } => {
                     if index >= st.spans.len() { break }
                     let span = st.spans[index]
                     if span.end != std.u64.MAX {
-                        rx_charge(mut fuel,span.end-span.start,at)?
-                        for i in span.start..span.end {
-                            if st.pos == size || !rx_equal(s.chars[i],s.chars[st.pos],re.ignore_case) {
+                        let len = span.end-span.start
+                        rx_charge(mut fuel,len,at)?
+                        if (backward && pos < len) || (!backward && size-pos < len) { break }
+                        let base = if backward { pos-len } else { pos }
+                        for i in 0..len {
+                            if !rx_equal(s.chars[span.start+i],s.chars[base+i],re.ignore_case) {
                                 failed = true
                                 break
                             }
-                            st.pos += 1
                         }
+                        st.pos = if backward { base } else { pos+len }
                     }
                 }
             }
@@ -204,7 +217,7 @@ fn Pattern.search(re: Pattern, s: RxInput, from: u64, sticky: bool, mut fuel: u6
     while start <= s.chars.len() {
         rx_charge(mut fuel,re.captures+1,at)?
         let st = RxState { pc: 0, pos: start, spans: Vec.filled<RxSpan>(re.captures+1,RxSpan {}) }
-        if re.run(s,st,re.code.len(),0,mut fuel,at)? is .Some(hit) {
+        if re.run(s,st,re.code.len(),false,0,mut fuel,at)? is .Some(hit) {
             let spans = hit.spans.clone()
             spans[0] = RxSpan { start, end: hit.pos }
             return .Some(spans)
