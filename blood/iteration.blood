@@ -85,9 +85,13 @@ fn Parser.iteration(mut p: Parser, separator: u64, label: str, asynchronous: boo
     } else {
         p.primary()?
         let last = p.code.len()-1
-        if !(p.code[last].op is .Get) { fail p.error_at("Invalid loop target") }
+        let store = match p.code[last].op.clone() {
+            .Get => Op.Set
+            .Private { name, action: .Read } => Op.Private { name, action: .Write }
+            _ => { fail p.error_at("Invalid loop target") }
+        }
         p.code[last].op = current.clone()
-        p.emit(.Set)
+        p.emit(store)
         p.emit(.Drop)
     }
     if p.pos != separator { fail p.error_at("Invalid loop target") }

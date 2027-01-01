@@ -1,6 +1,7 @@
 namespace bloodjs
 
 struct EvalDeclarations {
+    private_uses: Set<str> = Set.new<str>()
     vars: Set<str> = Set.new<str>()
     lexical: Set<str> = Set.new<str>()
 }
@@ -33,6 +34,9 @@ fn JSContext.eval_scope(mut ctx: JSContext, declarations: EvalDeclarations, scop
     let root = Scope { parent: scope, lexical: declarations.lexical.clone(), uninitialized: declarations.lexical.clone() }
     for name in declarations.lexical.items_view() {
         root.vars.insert(name.clone(),.Undefined)
+    }
+    for name in declarations.private_uses.items_view() {
+        let _brand = ctx.private_brand(scope,name,at)?
     }
     // Check every name before introducing any variables into the caller.
     for name in declarations.vars.items_view() {

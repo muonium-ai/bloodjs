@@ -206,12 +206,13 @@ fn JSContext.try_write(mut ctx: JSContext, base: u64, obj: JSValue, key: str, v:
     JS_SetProperty(mut ctx,obj,key,v)
 }
 
-fn JSContext.link_class(mut ctx: JSContext, mut stack: Vec<JSValue>, members: Vec<Member>, ctor: u64, parent: JSValue, implicit: bool, at: u64) fails { JsError } {
+fn JSContext.link_class(mut ctx: JSContext, mut stack: Vec<JSValue>, name: str, members: Vec<Member>, ctor: u64, parent: JSValue, implicit: bool, scope: u64, at: u64) fails { JsError } {
     let base = stack.len()-members.len()
     let constructor = stack[base+ctor].clone()
     let proto = JS_GetProperty(ctx,constructor,"prototype")
     let class_id = ctx.object_id(constructor)
     let proto_id = ctx.object_id(proto)
+    ctx.heap[class_id].fields.insert("name",string(if name == "#default" { "default" } else { name }))
     let base_ctor = NO_OBJECT
     if !(parent is .Undefined) {
         base_ctor = ctx.object_id(parent)
@@ -229,9 +230,12 @@ fn JSContext.link_class(mut ctx: JSContext, mut stack: Vec<JSValue>, members: Ve
     }
     for i in 0..members.len() {
         let f = stack[base+i].clone()
+        let brand = if private_name(members[i].key) {
+            ctx.link_private(class_id,scope,members[i],f)
+        } else { NO_OBJECT }
         if f is .Function { id } {
             if members[i].field {
-                let field = Initializer { name: members[i].key.clone(), function_id: id }
+                let field = Initializer { name: members[i].key.clone(), function_id: id, brand }
                 if members[i].shared { ctx.heap[class_id].static_fields.push(field) }
                 else { ctx.heap[class_id].instance_fields.push(field) }
             }
@@ -242,7 +246,7 @@ fn JSContext.link_class(mut ctx: JSContext, mut stack: Vec<JSValue>, members: Ve
                 ctx.functions[id].forward = implicit && base_ctor != NO_OBJECT
             }
         }
-        if i == ctor || members[i].field { continue }
+        if i == ctor || members[i].field || brand != NO_OBJECT { continue }
         let target = if members[i].shared { constructor } else { proto }
         let target_id = ctx.object_id(target)
         let _hidden = ctx.heap[target_id].hidden.insert(members[i].key.clone())
@@ -314,16 +318,24 @@ fn JSContext.invoke_base(mut ctx: JSContext, base: u64, receiver: JSValue, args:
 // The initializer can allocate objects or invoke arbitrary user code, so
 // never keep a view into the heap across the call.
 fn JSContext.initialize_fields(mut ctx: JSContext, class_id: u64, receiver: JSValue, shared: bool, depth: u64, at: u64) fails { JsError } {
+    let target = ctx.object_id(receiver)
+    if !shared {
+        for i in 0..ctx.heap[class_id].private_methods.len() {
+            let brand = ctx.heap[class_id].private_methods[i]
+            ctx.add_private(target,brand,.Undefined,at)?
+        }
+    }
     let count = if shared { ctx.heap[class_id].static_fields.len() } else { ctx.heap[class_id].instance_fields.len() }
     for i in 0..count {
         let field = if shared { ctx.heap[class_id].static_fields[i].clone() }
             else { ctx.heap[class_id].instance_fields[i].clone() }
         let value = ctx.call_value(.Function { id: field.function_id },receiver,[],depth+1,at)?
-        if !field.name.is_empty() {
+        if field.brand != NO_OBJECT {
+            ctx.add_private(target,field.brand,value,at)?
+        } else if !field.name.is_empty() {
             if !JS_SetProperty(mut ctx,receiver,field.name,value) {
                 fail JsError { message: "Cannot define class field", offset: at }
             }
-            let target = ctx.object_id(receiver)
             let _visible = ctx.heap[target].hidden.remove(field.name)
         }
     }

@@ -145,6 +145,10 @@ fn lex(s: str) -> Vec<Token> fails { JsError } {
         }
         if c == 46 && next == 46 && byte_at(s,i+1) == 46 {
             i += 2
+        } else if c == 35 {
+            let name = lex_private(s,mut i,start)?
+            tokens.push(Token { text: name, at: start })
+            continue
         } else if ident(c) {
             while ident(byte_at(s,i)) || digit(byte_at(s,i)) { i += 1 }
         } else if c == 48 && radix_prefix(s,start) != 0 {

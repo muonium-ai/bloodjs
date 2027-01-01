@@ -14,7 +14,7 @@ struct Scope {
     lexical: Set<str> = Set.new<str>()
     fixed: Set<str> = Set.new<str>()
 }
-struct Initializer { name: str, function_id: u64 }
+struct Initializer { name: str, function_id: u64, brand: u64 = NO_OBJECT }
 
 struct Object {
     error: bool = false
@@ -46,6 +46,8 @@ struct Object {
     bindings: Map<str,Binding> = Map.new<str,Binding>()
     date: Option<f64> = .None
     regex: Option<Pattern> = .None
+    private_slots: Map<u64,JSValue> = Map.new<u64,JSValue>()
+    private_methods: Vec<u64> = []
     instance_fields: Vec<Initializer> = []
     static_fields: Vec<Initializer> = []
     bound: Option<BoundCall> = .None

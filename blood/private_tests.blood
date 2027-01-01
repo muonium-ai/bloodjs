@@ -1,0 +1,63 @@
+namespace bloodjs
+
+test "private fields are per instance and absent from public property operations" {
+    assert evaluate("class C{#n=0;next(){return ++this.#n}}let a=new C(),b=new C();a.next();Object.freeze(a);[a.next(),b.next(),Object.getOwnPropertyNames(a).length,JSON.stringify(a)].join()")? == "2,1,0,{}"
+    assert evaluate("class C{#x=4;read(){return this.#x}}let c=new C();c['#x']=8;[c.read(),c['#x'],Object.keys(c).join()].join()")? == "4,8,#x"
+    assert evaluate("class C{#x;read(){return this.#x}static has(o){return #x in o}}let a=new C();C.has(a)&&a.read()===undefined&&!C.has(Object.create(a))&&!C.has({...a})")? == "true"
+}
+
+test "private methods precede fields and fields initialize in source order" {
+    assert evaluate("class C{#x=this.#init();#init(){return 7}read(){return this.#x}}new C().read()")? == "7"
+    assert evaluate("class C{early=#x in this;#x;late=#x in this}let c=new C();!c.early&&c.late")? == "true"
+    assert evaluate("class C{a=this.#x;#x=2}try{new C()}catch(e){e instanceof TypeError}")? == "true"
+    assert evaluate("class C{static #x=this.#init();static{this.#x++}static #init(){return 2}static get(){return this.#x}}C.get()")? == "3"
+}
+
+test "private accessors and updates retain receiver and short circuit" {
+    assert evaluate("class C{#n=1;get #v(){return this.#n}set #v(v){this.#n=v}run(){let x=this.#v++;this.#v*=3;return x+this.#v}}new C().run()")? == "7"
+    assert evaluate("class C{#n;run(){let count=0;let recv=()=>{count++;return this};recv().#n??=4;recv().#n||=99;return count+this.#n}}new C().run()")? == "6"
+    assert evaluate("class C{#n;run(){for(this.#n of [1,2,3]){}return this.#n}}new C().run()")? == "3"
+    assert evaluate("class C{#f(){return this}run(){return this.#f?.()===this}}new C().run()")? == "true"
+    assert evaluate("class C{#f(){}run(){this.#f=3}}try{new C().run()}catch(e){e instanceof TypeError}")? == "true"
+    assert evaluate("class C{set #x(v){}run(){return this.#x}}try{new C().run()}catch(e){e instanceof TypeError}")? == "true"
+}
+
+test "private checks distinguish inheritance, static receivers and fresh class expressions" {
+    assert evaluate("class A{#x=1;get(){return this.#x}}class B extends A{#x=2;get(){return super.get()+this.#x}}new B().get()")? == "3"
+    assert evaluate("class A{static #x=1;static get(){return this.#x}}class B extends A{}try{B.get()}catch(e){e instanceof TypeError}")? == "true"
+    assert evaluate("let make=()=>class {#x;static has(o){return #x in o}};let A=make(),B=make();A.has(new A())&&!B.has(new A())")? == "true"
+    assert evaluate("class A{#x;static has(o){return #x in o}}try{A.has(0)}catch(e){e instanceof TypeError}")? == "true"
+    assert evaluate("class Base{constructor(o){return o}}class C extends Base{#x=1}let o={};new C(o);try{new C(o)}catch(e){e instanceof TypeError}")? == "true"
+}
+
+test "private identifiers are lexical across nested classes and direct eval" {
+    assert evaluate("class A{#x=7;inner(){return class {read(o){return o.#x}}}}let a=new A(),B=a.inner();new B().read(a)")? == "7"
+    assert evaluate("class A{#x=7;inner(){return class {read(){return this.#x}#x=3}}}let B=new A().inner();new B().read()")? == "3"
+    assert evaluate("let C=class Hidden{#π=4;#m(){return this.#\\u03c0}read(){return [Hidden.name,this.#m.name,eval('this.#m()'),typeof Hidden].join()}};new C().read()+':'+typeof Hidden")? == "Hidden,#m,4,function:undefined"
+    assert evaluate("class C{#n;read(){return (0,eval)('this.#n')}}try{new C().read()}catch(e){e instanceof SyntaxError}")? == "true"
+}
+
+test "invalid private names and declarations fail before executing the body" {
+    for src in ["a.#x", "#x in {}", "class C{#constructor}", "class C{#x;static #x}",
+        "class C{get #x(){} get #x(){}}", "class C{get #x(){}static set #x(n){}}",
+        "class C{#x;m(){delete this.#x}}", "class C{m(){return this.#missing}}",
+        "class C{#a;#\\u0061}", "class C{#1x}"] {
+        assert (try evaluate(src)).is_err()
+    }
+    assert evaluate("let x=0;try{eval('x=1;class C{#a;#a}')}catch(e){x===0 && e instanceof SyntaxError}")? == "true"
+}
+
+test "private data and closures remain reachable after garbage collection" {
+    let ctx = JS_NewContext()
+    let _setup = JS_Eval(mut ctx,"class C{#state={n:39};#add(){return ++this.#state.n}reader(){return ()=>this.#add()}}let read=new C().reader();C=null")?
+    let _gc = JS_RunGC(mut ctx,[])
+    assert JS_ToString(JS_Eval(mut ctx,"read()")?) == "40"
+    let _again = JS_RunGC(mut ctx,[])
+    assert JS_ToString(JS_Eval(mut ctx,"read()")?) == "41"
+}
+
+test "object spread copies enumerable data in order without invoking target setters" {
+    assert evaluate("let n=0;let src={get x(){n++;return 4}};let o={set x(v){n+=10},...src,...null,...undefined,y:3};[n,o.x,o.y].join()")? == "1,4,3"
+    assert evaluate("let p=Object.create({inherited:1});p.x=2;Object.defineProperty(p,'hidden',{value:3});JSON.stringify({...p,x:4,...'ab'})")? == "{\"0\":\"a\",\"1\":\"b\",\"x\":4}"
+    assert evaluate("let o={...JSON.parse('{\"__proto__\":7}')};Object.hasOwn(o,'__proto__')&&o.__proto__===7")? == "true"
+}

@@ -305,7 +305,7 @@ its usual settings. To compare an existing release build, run
   access, template substitutions, conditions, return and throw statements.
   Borrowed array methods require an array receiver.
 - [Objects](blood/objects.blood) support constructor functions, class
-  declarations, static and instance methods, getters, setters, prototype
+  declarations and expressions, static and instance methods, getters, setters, prototype
   lookup, `new`, `instanceof`, `in` and property deletion. Direct method calls
   bind `this`. Arrow functions capture the enclosing `this` and `arguments`.
   Property updates evaluate the receiver and computed key once.
@@ -313,10 +313,17 @@ its usual settings. To compare an existing release build, run
   inherited static members, and reading, calling, assigning and updating
   base properties through `super`. Bases include user constructors, `Object`,
   `Array`, collection constructors and the supported error constructors.
-- Public instance fields initialize per object before a base constructor
-  body or after a derived constructor calls `super()`. Static fields and
-  static initialization blocks run once in declaration order. Field names
+- Instance fields initialize per object before a base constructor body or
+  after a derived constructor calls `super()`. Static fields and static
+  initialization blocks run once in declaration order. Field names
   currently support identifiers only.
+- [Private class members](blood/private_members.blood) include instance and
+  static fields, methods, getters and setters. Each class evaluation creates
+  distinct private names. Direct `eval` can use enclosing private names.
+  The `#name in object` check tests the receiver itself, without following
+  its prototype. Freezing the receiver leaves private fields writable.
+- Object spread copies enumerable own properties, evaluates source getters
+  and skips private members. Spreading `null` or `undefined` adds no keys.
 - [Binary storage](blood/binary.blood) supports fixed-size `ArrayBuffer`,
   `DataView`, signed and unsigned 8/16/32-bit integer arrays, `Uint8ClampedArray`
   and 16/32/64-bit floating-point arrays. Typed arrays use little-endian
@@ -351,7 +358,7 @@ its usual settings. To compare an existing release build, run
 
 This is a subset of JavaScript. Missing features include package resolution,
 network imports, `import.meta.resolve`, custom iterator protocols,
-Promise subclassing, timers, private members, `extends null`,
+Promise subclassing, timers, `extends null`,
 BigInt and most standard library and QuickJS host APIs.
 Block and variable hoisting, automatic semicolon insertion, assignment targets, coercion,
 Unicode, number formatting and object display differ from ECMAScript.

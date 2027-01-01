@@ -21,14 +21,15 @@ fn is_generator(form: FunctionKind) -> bool {
 }
 
 enum Op {
+    Private { name: str, action: PrivateAction },
     Import { origin: str }, EvalCall { count: u64, packed: bool, origin: str }, SequenceEnd,
     Suspend, Yield, Delegate, AsyncDelegate, AsyncOpen, AsyncNext, AsyncRead, AsyncClose,
     ReservePattern { names: Vec<str>, lexical: bool }, DefaultValue, OpenPattern, IteratorValue, IteratorRest, RequireObject, ObjectRest { keys: Vec<str> },
-    Interpolate, Regex { pattern: Pattern },
+    Interpolate, ObjectSpread, Regex { pattern: Pattern },
     DeclareVar { name: str }, Enumerate { values: bool }, Advance, Current, CloseIterator,
     Try { handler: Handler }, Throw, Transfer { leaves: u64 },
     Append { spread: bool }, Hole, SuperCall { count: u64, packed: bool }, SuperGet { method: bool }, SuperSet, SuperUpdate { increment: bool, prefix: bool },
-    InitStatic, Class { members: Vec<Member>, ctor: u64, derived: bool, implicit: bool }, Accessor { getter: bool },
+    InitStatic, Class { name: str, members: Vec<Member>, ctor: u64, derived: bool, implicit: bool }, Accessor { getter: bool },
     Push { value: JSValue }, Load { name: str }, Define { name: str, fixed: bool, lexical: bool },
     Store { name: str }, Get, Method, ReadForSet, Update { increment: bool, prefix: bool }, Delete, Set, LiteralSet, New { array: bool }, Enter, Leave, NextIteration, Dup, Drop, Result,
     Binary { op: str }, Unary { op: str }, Jump, Unless,
@@ -45,6 +46,7 @@ struct Loop {
     exits: Vec<u64> = []
 }
 struct Parser {
+    private_uses: Vec<Set<str>> = []
     evaluating: bool = false
     declarations: EvalDeclarations = EvalDeclarations {}
     strict: bool = false
@@ -227,6 +229,12 @@ fn Parser.primary(mut p: Parser) fails { JsError } {
                 if !p.eat(",") { p.expect(end)?; break }
                 continue
             }
+            if p.eat("...") {
+                p.expr(1)?
+                p.emit(.ObjectSpread)
+                if !p.eat(",") { p.expect(end)?; break }
+                continue
+            }
             p.emit(.Dup)
             let key = ""
             let accessor = ""
@@ -258,6 +266,9 @@ fn Parser.primary(mut p: Parser) fails { JsError } {
         if std.f64.is_nan(n) { fail p.error_at("Bad number") }
         p.pos += 1
         p.emit(.Push { value: num(n) })
+    } else if p.eat("class") {
+        let name = if p.peek() == "{" || p.peek() == "extends" { "" } else { p.name_token()? }
+        p.class_body(name,true)?
     } else if p.eat("function") {
         let form = if p.eat("*") { FunctionKind.Generator } else { FunctionKind.Ordinary }
         p.function_expression(form)?
@@ -289,16 +300,21 @@ fn Parser.primary(mut p: Parser) fails { JsError } {
         if guarded {
             let receiver = (member || super_member) && p.peek() == "("
             if receiver {
-                if member { p.code[p.code.len()-1].op = .Method }
+                if member { p.mark_method() }
                 else { p.code[p.code.len()-1].op = .SuperGet { method: true } }
             }
             optional.push(p.code.len())
             p.emit(.Optional { receiver })
         }
         if (guarded && p.peek() != "[" && p.peek() != "(") || (!guarded && p.eat(".")) {
-            let key = p.name_token()?
-            p.emit(.Push { value: string(key) })
-            p.emit(.Get)
+            if private_name(p.peek()) {
+                let name = p.private_reference()?
+                p.emit(.Private { name, action: .Read })
+            } else {
+                let key = p.name_token()?
+                p.emit(.Push { value: string(key) })
+                p.emit(.Get)
+            }
             super_member = false
             member = true
         } else if p.eat("[") {
@@ -312,7 +328,7 @@ fn Parser.primary(mut p: Parser) fails { JsError } {
             // The VM must still check that it resolves to the intrinsic.
             let direct = !construct && p.code.len() == start+1 && p.code[start].op is .Load { name: "eval" }
             let method = member && !construct
-            if method && !guarded { p.code[p.code.len()-1].op = .Method }
+            if method && !guarded { p.mark_method() }
             // Keep fixed arguments on the stack. After the first spread,
             // materialize the tail in order before evaluating later operands.
             let count = 0u64
@@ -350,6 +366,10 @@ fn Parser.primary(mut p: Parser) fails { JsError } {
 
 fn Parser.update(mut p: Parser, start: u64, op: str, prefix: bool) fails { JsError } {
     let last = p.code.len()-1
+    if p.code[last].op.clone() is .Private { name, action: .Read } {
+        p.code[last].op = .Private { name, action: .Update { increment: op == "++", prefix } }
+        return
+    }
     if p.code[last].op is .Get {
         p.code[last].op = .Update { increment: op == "++", prefix }
         return
@@ -399,7 +419,12 @@ fn Parser.expr(mut p: Parser, min_prec: u64) fails { JsError } {
         p.depth -= 1
         return
     }
-    p.primary()?
+    if min_prec <= 9 && private_name(p.peek()) {
+        let name = p.private_reference()?
+        p.expect("in")?
+        p.expr(10)?
+        p.emit(.Private { name, action: .Has })
+    } else { p.primary()? }
     let logical = ""
     while true {
         let op = p.peek()
@@ -453,8 +478,9 @@ fn Parser.async_function(p: Parser) -> bool {
 }
 
 fn Parser.async_method(p: Parser) -> bool {
-    p.peek() == "async" && p.pos+2 < p.tokens.len() && !p.tokens[p.pos+1].newline &&
-        (p.tokens[p.pos+1].text == "*" || (ident(byte_at(p.tokens[p.pos+1].text,0)) && p.tokens[p.pos+2].text == "("))
+    if p.peek() != "async" || p.pos+2 >= p.tokens.len() || p.tokens[p.pos+1].newline { return false }
+    let key = p.tokens[p.pos+1].text
+    key == "*" || ((ident(byte_at(key,0)) || private_name(key)) && p.tokens[p.pos+2].text == "(")
 }
 
 fn Parser.async_arrow(p: Parser) -> bool {
@@ -749,7 +775,7 @@ fn Parser.accessor_kind(mut p: Parser) -> str {
     let word = p.peek()
     if word != "get" && word != "set" { return "" }
     let next = p.tokens[p.pos+1]
-    if next.literal || ident(byte_at(next.text,0)) || digit(byte_at(next.text,0)) {
+    if next.literal || private_name(next.text) || ident(byte_at(next.text,0)) || digit(byte_at(next.text,0)) {
         p.pos += 1
         return word
     }
@@ -764,7 +790,7 @@ fn Parser.class_declaration(mut p: Parser) fails { JsError } {
     p.class_body(name)?
 }
 
-fn Parser.class_body(mut p: Parser, move name: str) fails { JsError } {
+fn Parser.class_body(mut p: Parser, move name: str, expression: bool = false) fails { JsError } {
     let outer_strict = p.strict
     defer { p.strict = outer_strict }
     p.strict = true
@@ -773,12 +799,13 @@ fn Parser.class_body(mut p: Parser, move name: str) fails { JsError } {
     let derived = p.eat("extends")
     if derived { p.expr(1)? }
     p.expect("{")?
+    p.private_uses.push(Set.new<str>())
     let members: Vec<Member> = []
     let ctor = std.u64.MAX
     while !p.eat("}") {
         if p.eat(";") { continue }
         let shared = p.peek() == "static" && (p.tokens[p.pos+1].text == "{" || p.tokens[p.pos+1].text == "*" ||
-            ident(byte_at(p.tokens[p.pos+1].text,0)))
+            ident(byte_at(p.tokens[p.pos+1].text,0)) || private_name(p.tokens[p.pos+1].text))
         if shared { p.pos += 1 }
         if shared && p.peek() == "{" {
             p.initializer(true)?
@@ -789,7 +816,11 @@ fn Parser.class_body(mut p: Parser, move name: str) fails { JsError } {
         if asynchronous { p.pos += 1 }
         let generator = p.eat("*")
         let accessor = p.accessor_kind()
-        let key = p.name_token()?
+        let key = if private_name(p.peek()) {
+            let identifier = p.peek()
+            p.pos += 1
+            identifier
+        } else { p.name_token()? }
         if !shared && key == "constructor" {
             if generator || asynchronous || ctor != std.u64.MAX || !accessor.is_empty() { fail p.error_at("Invalid constructor") }
             ctor = members.len()
@@ -806,6 +837,7 @@ fn Parser.class_body(mut p: Parser, move name: str) fails { JsError } {
         p.function_body(form,accessor)?
         members.push(Member { key, shared, accessor })
     }
+    p.close_private_scope(members)?
     let implicit = ctor == std.u64.MAX
     if implicit {
         ctor = members.len()
@@ -816,12 +848,14 @@ fn Parser.class_body(mut p: Parser, move name: str) fails { JsError } {
         p.emit(.Return)
         p.patch(pc)
     }
-    p.emit(.Class { members, ctor, derived, implicit })
-    p.emit(.Dup)
-    p.emit(.Define { name: name.clone(), fixed: true, lexical: true })
+    p.emit(.Class { name: name.clone(), members, ctor, derived, implicit })
+    if !name.is_empty() {
+        p.emit(.Dup)
+        p.emit(.Define { name: name.clone(), fixed: true, lexical: true })
+    }
     p.emit(.InitStatic)
     p.emit(.Leave)
-    p.emit(.Define { name, fixed: false, lexical: true })
+    if !expression { p.emit(.Define { name, fixed: false, lexical: true }) }
 }
 
 // Emit a zero-argument method to delay execution until the receiver exists.

@@ -12,6 +12,12 @@ fn Parser.assignment(mut p: Parser, start: u64, op: str) fails { JsError } {
             if op == "=" { let _old = try p.code.pop() }
             store = .Store { name: name.clone() }
         }
+        .Private { name, action: .Read } => {
+            if op == "=" { let _old = try p.code.pop() }
+            else { p.code[last].op = .Private { name: name.clone(), action: .Keep } }
+            discard = 1
+            store = .Private { name, action: .Write }
+        }
         .SuperGet { .. } => {
             let _old = try p.code.pop()
             if op != "=" {

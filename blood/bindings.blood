@@ -222,6 +222,11 @@ fn JSContext.binding_op(mut ctx: JSContext, ins: Instruction, mut stack: Vec<JSV
                 fail JsError { message: "Cannot destructure null or undefined", offset: at }
             }
         }
+        .ObjectSpread => {
+            let source = pop_value(mut stack)?
+            let target = stack[stack.len()-1].clone()
+            if !nullish(source) { ctx.copy_properties(target,source,[],false,depth,at)? }
+        }
         .ObjectRest { keys } => {
             let source = stack[stack.len()-1].clone()
             stack.push(ctx.object_rest(source,keys,depth,at)?)

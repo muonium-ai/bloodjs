@@ -1,0 +1,166 @@
+namespace bloodjs
+
+@derive(Copy)
+enum PrivateAction {
+    Read, Keep, Write, Has, Update { increment: bool, prefix: bool }
+}
+
+fn private_name(name: str) -> bool {
+    name.len() > 1 && name.byte(0) == 35 && name != "#{"
+}
+
+fn lex_private(s: str, mut i: u64, at: u64) -> str fails { JsError } {
+    let name = "#"
+    while i < s.len() {
+        let escaped = s.byte(i) == 92
+        let code = 0u32
+        let next = i
+        if escaped {
+            if byte_at(s,i+1) != 117 { fail JsError { category: "SyntaxError", message: "Invalid private escape", offset: at } }
+            let (value,end) = scalar_escape(s,i+1,true,at)?
+            code = value
+            next = end
+        } else {
+            let d = std.text.decode_char(s,i)
+            let scalar: u32 = d.c
+            code = scalar
+            next += d.len
+        }
+        let required = if name.len() == 1 { 1024u64 } else { 2048u64 }
+        if (uc_properties(code) & required) == 0 {
+            if escaped { fail JsError { category: "SyntaxError", message: "Invalid private identifier", offset: at } }
+            break
+        }
+        if std.text.Char.check(code) is .Some(ch) { std.text.push_char(mut name,ch) }
+        i = next
+    }
+    if name.len() == 1 { fail JsError { category: "SyntaxError", message: "Expected private identifier", offset: at } }
+    name
+}
+
+fn Parser.mark_method(mut p: Parser) {
+    let last = p.code.len()-1
+    if p.code[last].op.clone() is .Private { name, action: .Read } {
+        p.code[last].op = .Private { name, action: .Keep }
+    } else { p.code[last].op = .Method }
+}
+
+fn Parser.use_private(mut p: Parser, name: str) fails { JsError } {
+    if !p.private_uses.is_empty() {
+        let last = p.private_uses.len()-1
+        let _used = p.private_uses[last].insert(name.clone())
+    } else if p.evaluating {
+        let _used = p.declarations.private_uses.insert(name.clone())
+    } else { fail p.error_at("Undeclared private name $name") }
+}
+
+fn Parser.private_reference(mut p: Parser) -> str fails { JsError } {
+    let name = p.peek()
+    p.use_private(name)?
+    p.pos += 1
+    name
+}
+
+// Wait until the class closes so a later declaration can shadow an outer
+// name. A getter and setter may share a name if both are static or both
+// are instance members.
+fn Parser.close_private_scope(mut p: Parser, members: Vec<Member>) fails { JsError } {
+    let declared = Map.new<str,u64>()
+    for i in 0..members.len() {
+        let name = members[i].key.clone()
+        if !private_name(name) { continue }
+        if name == "#constructor" { fail p.error_at("Invalid private constructor") }
+        if declared.lookup(name) is .Some(prev) {
+            if prev == NO_OBJECT || members[prev].shared != members[i].shared ||
+                members[prev].accessor.is_empty() || members[i].accessor.is_empty() ||
+                members[prev].accessor == members[i].accessor {
+                fail p.error_at("Duplicate private name $name")
+            }
+            declared.insert(name.clone(),NO_OBJECT)
+        } else { declared.insert(name.clone(),i) }
+    }
+    let .Some(uses) = (try p.private_uses.pop()).ok() else { fail p.error_at("Missing class scope") }
+    for name in uses.items_view() {
+        if !declared.contains(name) { p.use_private(name)? }
+    }
+}
+
+// Each class evaluation allocates a fresh token per private name. The token
+// is held by the lexical environment and never enters the public key space.
+// A method or accessor pair is stored once on that token, shared by instances.
+fn JSContext.link_private(mut ctx: JSContext, class_id: u64, scope: u64, member: Member, f: JSValue) -> u64 {
+    let key = "#private:${member.key}"
+    let brand = ctx.object_id(ctx.scopes[scope].vars.lookup(key) ?? JSValue.Undefined)
+    if brand == NO_OBJECT {
+        brand = ctx.store_object(Object { array: false })
+        ctx.scopes[scope].vars.insert(key,.Object { id: brand })
+        if !member.field {
+            if member.shared { ctx.heap[class_id].private_slots.insert(brand,.Undefined) }
+            else { ctx.heap[class_id].private_methods.push(brand) }
+        }
+    }
+    if !member.field {
+        let kind = if member.accessor.is_empty() { "method" } else { member.accessor.clone() }
+        let label = if member.accessor.is_empty() { member.key.clone() } else { "$kind ${member.key}" }
+        let id = ctx.object_id(f)
+        ctx.heap[id].fields.insert("name",string(label))
+        ctx.heap[brand].fields.insert(kind,f.clone())
+    }
+    brand
+}
+
+fn JSContext.private_brand(ctx: JSContext, scope: u64, name: str, at: u64) -> u64 fails { JsError } {
+    let key = "#private:$name"
+    let owner = ctx.resolve(scope,key)
+    if ctx.scopes[owner].vars.lookup(key) is .Some(.Object { id }) { return id }
+    fail JsError { category: "SyntaxError", message: "Undeclared private name $name", offset: at }
+}
+
+fn JSContext.add_private(mut ctx: JSContext, id: u64, brand: u64, value: JSValue, at: u64) fails { JsError } {
+    if id >= ctx.heap.len() || ctx.heap[id].private_slots.contains(brand) {
+        fail JsError { message: "Cannot initialize private member", offset: at }
+    }
+    ctx.heap[id].private_slots.insert(brand,value.clone())
+}
+
+fn JSContext.private_write(mut ctx: JSContext, obj: JSValue, id: u64, brand: u64, value: JSValue, depth: u64, at: u64) fails { JsError } {
+    if ctx.heap[brand].fields.is_empty() {
+        ctx.heap[id].private_slots.insert(brand,value.clone())
+    } else if ctx.heap[brand].fields.lookup("set") is .Some(setter) {
+        let _ignored = ctx.call_value(setter,obj,[value.clone()],depth+1,at)?
+    } else { fail JsError { message: "Private member is not writable", offset: at } }
+}
+
+fn JSContext.private_op(mut ctx: JSContext, mut stack: Vec<JSValue>, name: str, action: PrivateAction, scope: u64, depth: u64, at: u64) fails { JsError } {
+    let brand = ctx.private_brand(scope,name,at)?
+    let rhs = if action is .Write { pop_value(mut stack)? } else { JSValue.Undefined }
+    let obj = pop_value(mut stack)?
+    let id = ctx.object_id(obj)
+    let present = id < ctx.heap.len() && ctx.heap[id].private_slots.contains(brand)
+    if action is .Has {
+        if !reference_value(obj) { fail JsError { message: "Expected object in private check", offset: at } }
+        stack.push(boolean(present))
+        return
+    }
+    if !present { fail JsError { message: "Receiver lacks private member $name", offset: at } }
+    if action is .Write {
+        ctx.private_write(obj,id,brand,rhs,depth,at)?
+        stack.push(rhs)
+        return
+    }
+    let value = if ctx.heap[brand].fields.is_empty() {
+        ctx.heap[id].private_slots.lookup(brand) ?? JSValue.Undefined
+    } else if ctx.heap[brand].fields.lookup("method") is .Some(method) { method.clone() }
+    else if ctx.heap[brand].fields.lookup("get") is .Some(getter) {
+        ctx.call_value(getter,obj,[],depth+1,at)?
+    } else { fail JsError { message: "Private member has no getter", offset: at } }
+    if action is .Update { increment, prefix } {
+        let old = number(ctx.primitive(value,false,depth,at)?)
+        let next = if increment { old+1.0 } else { old-1.0 }
+        ctx.private_write(obj,id,brand,num(next),depth,at)?
+        stack.push(num(if prefix { next } else { old }))
+    } else {
+        if action is .Keep { stack.push(obj) }
+        stack.push(value)
+    }
+}

@@ -109,7 +109,7 @@ fn JSContext.dispatch(mut ctx: JSContext, start: u64, end: u64, depth: u64, fram
         pc += 1
         match ins.op {
             .Import { origin } => ctx.queue_import(mut stack,origin,depth,at)?
-            .ReservePattern { .. } | .RequireObject | .ObjectRest { .. } | .OpenPattern |
+            .ReservePattern { .. } | .RequireObject | .ObjectSpread | .ObjectRest { .. } | .OpenPattern |
             .IteratorValue | .IteratorRest | .Interpolate | .Enumerate { .. } | .Current |
             .CloseIterator | .Hole | .Append { .. } => {
                 ctx.binding_op(ins,mut stack,mut cursors,scope,frame_id,depth)?
@@ -163,10 +163,10 @@ fn JSContext.dispatch(mut ctx: JSContext, start: u64, end: u64, depth: u64, fram
             .Store { name } => {
                 ctx.store_binding(mut stack,name,scope,ins.strict,at)?
             }
-            .Class { members, ctor, derived, implicit } => {
+            .Class { name, members, ctor, derived, implicit } => {
                 let parent = if derived { stack[stack.len()-members.len()-1].clone() } else { JSValue.Undefined }
                 if derived && parent is .Undefined { fail JsError { message: "Undefined base class", offset: at } }
-                ctx.link_class(mut stack,members,ctor,parent,implicit,at)?
+                ctx.link_class(mut stack,name,members,ctor,parent,implicit,scope,at)?
             }
             .InitStatic => {
                 let ctor = stack[stack.len()-1].clone()
@@ -190,6 +190,7 @@ fn JSContext.dispatch(mut ctx: JSContext, start: u64, end: u64, depth: u64, fram
                 stack.push(f)
             }
             .New { array } => stack.push(ctx.allocate(array))
+            .Private { name, action } => ctx.private_op(mut stack,name,action,scope,depth,at)?
             .Get | .Method | .ReadForSet | .Update { .. } | .Delete => {
                 ctx.property_op(ins,mut stack,depth,at)?
             }

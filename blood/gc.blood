@@ -112,7 +112,15 @@ fn Marks.trace(mut m: Marks, ctx: JSContext) {
                     for arg in b.args { m.value(arg) }
                 }
                 m.visit(.Function { id: ctx.heap[id].function_id })
-                for init in ctx.heap[id].instance_fields { m.visit(.Function { id: init.function_id }) }
+                for init in ctx.heap[id].instance_fields {
+                    m.visit(.Function { id: init.function_id })
+                    m.visit(.Object { id: init.brand })
+                }
+                for brand in ctx.heap[id].private_methods { m.visit(.Object { id: brand }) }
+                for brand in ctx.heap[id].private_slots.keys_view() {
+                    m.visit(.Object { id: brand })
+                    if ctx.heap[id].private_slots.get_view(brand) is .Some(value) { m.value(value) }
+                }
                 m.bindings(ctx.heap[id].bindings)
                 m.properties(ctx.heap[id].fields)
                 m.properties(ctx.heap[id].getters)
