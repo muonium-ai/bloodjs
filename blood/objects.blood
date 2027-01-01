@@ -62,7 +62,7 @@ fn JSContext.object_id(ctx: JSContext, value: JSValue) -> u64 {
         .Native { name: "RegExp" } => ctx.regex_ctor
         .Native { name: "Object" } => ctx.object_ctor
         .Native { name: "Array" } => ctx.array_ctor
-        .Native { name } => ctx.binary_ctors.lookup(name) ?? ctx.collection_ctors.lookup(name) ?? ctx.error_ctors.lookup(name) ?? NO_OBJECT
+        .Native { name } => ctx.stack_ctors.lookup(name) ?? ctx.binary_ctors.lookup(name) ?? ctx.collection_ctors.lookup(name) ?? ctx.error_ctors.lookup(name) ?? NO_OBJECT
         _ => NO_OBJECT
     }
 }

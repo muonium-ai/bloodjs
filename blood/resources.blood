@@ -1,0 +1,110 @@
+namespace bloodjs
+
+// A resource owns the method read at acquisition, even if the property
+// is subsequently replaced. An async fallback ignores the sync return value.
+struct Disposal {
+    method: JSValue
+    receiver: JSValue
+    argument: Option<JSValue> = .None
+    ignore_result: bool = false
+}
+
+fn JSContext.resource(mut ctx: JSContext, value: JSValue, asynchronous: bool, depth: u64, at: u64) -> Disposal fails { JsError } {
+    if nullish(value) { return Disposal { method: .Undefined, receiver: .Undefined } }
+    if !reference_value(value) { fail JsError { message: "Expected disposable object", offset: at } }
+    let method = JSValue.Undefined
+    if asynchronous { method = ctx.read_member(value,ctx.well_known("asyncDispose"),depth,at)? }
+    let fallback = nullish(method)
+    if fallback { method = ctx.read_member(value,ctx.well_known("dispose"),depth,at)? }
+    if kind(method) != "function" { fail JsError { message: "Expected callable dispose method", offset: at } }
+    Disposal { method, receiver: value.clone(), ignore_result: asynchronous && fallback }
+}
+
+fn JSContext.dispose_one(mut ctx: JSContext, record: Disposal, depth: u64, at: u64) -> JSValue fails { JsError } {
+    if record.method is .Undefined { return .Undefined }
+    let args: Vec<JSValue> = []
+    if record.argument is .Some(v) { args.push(v.clone()) }
+    let result = ctx.call_value(record.method,record.receiver,args,depth+1,at)?
+    if record.ignore_result { .Undefined } else { result }
+}
+
+fn JSContext.failure_value(mut ctx: JSContext, err: JsError) -> JSValue {
+    if err.thrown is .Some(v) { return v.clone() }
+    ctx.make_error(err.category,err.message)
+}
+
+fn JSContext.suppress(mut ctx: JSContext, latest: JSValue, previous: JSValue) -> JSValue {
+    let obj = ctx.error_object("SuppressedError")
+    ctx.error_field(obj,"error",latest)
+    ctx.error_field(obj,"suppressed",previous)
+    obj
+}
+
+fn JSContext.cleanup_failure(mut ctx: JSContext, err: JsError, previous: JsError) -> JsError {
+    let value = ctx.suppress(ctx.failure_value(err),ctx.failure_value(previous))
+    JsError { message: "SuppressedError", offset: err.offset, thrown: .Some(value) }
+}
+
+fn Marks.disposal(mut marks: Marks, record: Disposal) {
+    marks.value(record.method)
+    marks.value(record.receiver)
+    if record.argument is .Some(v) { marks.value(v) }
+}
+
+// Only recognize a declaration when a binding identifier follows on this
+// line. Calls, assignments and property reads on a variable named using
+// remain ordinary expressions.
+fn Parser.using_head(p: Parser) -> bool {
+    let i = p.pos
+    if p.peek() == "await" && p.in_async && !p.tokens[i+1].newline { i += 1 }
+    if p.tokens[i].literal || p.tokens[i].text != "using" { return false }
+    let next = p.tokens[i+1]
+    !next.literal && !next.newline && identifier_start(byte_at(next.text,0))
+}
+
+@derive(Copy)
+struct ResourceGuard { pc: u64, asynchronous: bool }
+
+fn Parser.acquire(mut p: Parser, name: str, asynchronous: bool) -> ResourceGuard {
+    p.emit(.Acquire { name: name.clone(), asynchronous })
+    let pc = p.code.len()
+    p.emit(.Jump)
+    ResourceGuard { pc, asynchronous }
+}
+
+fn Parser.using_declaration(mut p: Parser, mut guards: Vec<ResourceGuard>) fails { JsError } {
+    let asynchronous = p.eat("await")
+    p.expect("using")?
+    while true {
+        let name = p.name_token()?
+        p.expect("=")?
+        p.expr(1)?
+        guards.push(p.acquire(name,asynchronous))
+        if !p.eat(",") { break }
+    }
+    p.finish()?
+}
+
+// A synthetic finally around the remaining statements handles normal
+// completion, return, throw and transfers out of the enclosing block.
+fn Parser.close_resource(mut p: Parser, guard: ResourceGuard) {
+    let pc = guard.pc
+    let cleanup = p.code.len()-pc
+    p.code[pc].op = .Try { handler: Handler { disposal: true, catches: false, binding: "", catch_at: cleanup, finally_at: cleanup } }
+    p.emit(.Dispose)
+    if guard.asynchronous { p.emit(.Suspend) }
+    p.emit(.Drop)
+    p.patch(pc)
+}
+
+fn Parser.close_resources(mut p: Parser, mut guards: Vec<ResourceGuard>) {
+    while (try guards.pop()).ok() is .Some(guard) { p.close_resource(guard) }
+}
+
+fn JSContext.dispose_local(mut ctx: JSContext, scope: u64, depth: u64, at: u64) -> JSValue fails { JsError } {
+    let parent = ctx.scopes[scope].parent
+    let .Some(record) = (try ctx.scopes[parent].resources.pop()).ok() else {
+        fail JsError { message: "Missing resource", offset: at, fatal: true }
+    }
+    ctx.dispose_one(record,depth,at)?
+}

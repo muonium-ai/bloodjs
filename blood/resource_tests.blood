@@ -1,0 +1,44 @@
+namespace bloodjs
+
+test "using snapshots the method and unwinds earlier acquisitions on failure" {
+    assert evaluate("let log='';try{using a={[Symbol.dispose](){log+='a'}};a[Symbol.dispose]=null;using b={};log+='bad'}catch(e){log+=e.name}log")? == "aTypeError"
+    assert evaluate("let s='';{using x={[Symbol.dispose](){s+='done'}};try{x=null}catch(e){s+=e.name}}s")? == "TypeErrordone"
+    assert evaluate("let n=0;function f(){using a={[Symbol.dispose](){n++}};return 42}f()+n")? == "43"
+    assert evaluate("let using=x=>x+1;using(3)")? == "4"
+    for src in ["using x=null","{using x;}","{using [x]=[]}", "for(using x in {}){}", "function f(){await using x=null}"] {
+        assert (try evaluate(src)).is_err()
+    }
+}
+
+test "cleanup errors suppress throws in last-in first-out order" {
+    assert evaluate("function r(x){return {[Symbol.dispose](){throw x}}}try{using a=r(1),b=r(2);throw 3}catch(e){[e.name,e.error,e.suppressed.error,e.suppressed.suppressed].join()}")? == "SuppressedError,1,2,3"
+}
+
+test "for using closes each resource before the next step or iterator return" {
+    assert evaluate("let log='';function* gen(){try{for(let n of [1,2,3])yield {[Symbol.dispose](){log+=n}}}finally{log+='!'}}for(using r of gen()){if(!log)continue;break}log")? == "12!"
+}
+
+test "disposable stacks transfer ownership and reject use after disposal" {
+    assert evaluate("let s=new DisposableStack(),log='';s.defer(()=>log+='a');s.adopt(2,x=>log+=x);let t=s.move();s.dispose();t.dispose();t.dispose();try{s.use(null)}catch(e){log+=e.name}log")? == "2aReferenceError"
+    assert evaluate("let s=new DisposableStack();s.defer(()=>s.dispose());s.dispose();s.disposed")? == "true"
+}
+
+test "await using chains a rejected cleanup with the body failure" {
+    assert run_jobs("async function f(){await using a={[Symbol.asyncDispose](){return Promise.reject(4)}};throw 5}f().catch(e=>print(e.error,e.suppressed))")? == "4 5\n"
+    assert run_jobs("async function f(){await using a={[Symbol.dispose](){print('sync')}};return 7}f().then(print);print('after')")? == "sync\nafter\n7\n"
+}
+
+test "suspended resources and async disposal reactions survive collection" {
+    let ctx = JS_NewContext()
+    let _setup = JS_Eval(mut ctx,"function* g(){using x={[Symbol.dispose](){print('closed')}};x[Symbol.dispose]=null;yield 1}let it=g();it.next();async function f(){let s=new AsyncDisposableStack();s.defer(()=>print('last'));s.defer(async()=>{await 0;print('first')});await s.disposeAsync()}f()")?
+    let _gc = JS_RunGC(mut ctx,[])
+    let _end = JS_Eval(mut ctx,"it.return()")?
+    while JS_ExecutePendingJob(mut ctx)? { let _step = JS_RunGC(mut ctx,[]) }
+    assert JS_TakeOutput(mut ctx) == "closed\nfirst\nlast\n"
+}
+
+test "global object properties share identifier access and preserve lexical shadowing" {
+    assert evaluate("this===globalThis")? == "true"
+    assert evaluate("var shared=1;globalThis.shared=2;let local=3;[shared,globalThis.local,delete globalThis.shared,globalThis.Math===Math].join()")? == "2,,false,true"
+    assert evaluate("globalThis.example=7;let x=example;delete globalThis.example;x+typeof example")? == "7undefined"
+}

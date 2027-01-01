@@ -92,6 +92,7 @@ fn Marks.trace(mut m: Marks, ctx: JSContext) {
                 if ctx.heap[id].revoker is .Some(target) { m.visit(.Object { id: target }) }
                 m.visit(.Object { id: ctx.heap[id].buffer })
                 m.visit(.Object { id: ctx.heap[id].resolver_target })
+                for record in ctx.heap[id].disposals { m.disposal(record) }
                 m.value(ctx.heap[id].iter_input)
                 m.visit(.Object { id: ctx.heap[id].iter_source })
                 let t = ctx.heap[id].table
@@ -149,6 +150,7 @@ fn Marks.trace(mut m: Marks, ctx: JSContext) {
             .Scope { id } => {
                 m.visit(.Scope { id: ctx.scopes[id].parent })
                 m.visit(.Function { id: ctx.scopes[id].function_id })
+                for record in ctx.scopes[id].resources { m.disposal(record) }
                 m.value(ctx.scopes[id].with_object)
                 m.value(ctx.scopes[id].new_target)
                 m.bindings(ctx.scopes[id].bindings)
@@ -211,6 +213,10 @@ pub fn JS_RunGC(mut ctx: JSContext, roots: Vec<JSValue>) -> GCStats {
         scopes: Vec.filled<bool>(ctx.scopes.len(),false)
     }
     marks.visit(.Scope { id: 0 })
+    marks.visit(.Object { id: ctx.global_id })
+    for name in ctx.stack_ctors.keys_view() {
+        if ctx.stack_ctors.lookup(name) is .Some(id) { marks.visit(.Object { id }) }
+    }
     marks.visit(.Object { id: OBJECT_PROTO })
     marks.visit(.Object { id: ARRAY_PROTO })
     marks.visit(.Object { id: ctx.proxy_ctor })
@@ -308,6 +314,10 @@ fn Marks.bindings(mut m: Marks, links: Map<str,Binding>) {
 fn Marks.reaction(mut m: Marks, reaction: Reaction) {
     m.visit(.Object { id: reaction.target })
     match reaction.action {
+        .DisposeNext { id, failure } => {
+            m.visit(.Object { id })
+            if failure is .Some(v) { m.value(v) }
+        }
         .Then { success, failure } => { m.value(success); m.value(failure) }
         .Finally { callback } => m.value(callback)
         .Restore { original } => m.visit(.Object { id: original })

@@ -17,10 +17,10 @@ fn JSContext.protected_block(mut ctx: JSContext, handler: Handler, pc: u64, end:
     let catch_at = pc+handler.catch_at
     let finally_at = pc+handler.finally_at
     let saved = (try state.handlers.pop()).ok() ?? SavedHandler { phase: .Body, root: NO_OBJECT }
-    if saved.root == NO_OBJECT { saved.root = ctx.enter(Scope { parent }) }
+    if saved.root == NO_OBJECT { saved.root = if handler.disposal { parent } else { ctx.enter(Scope { parent }) } }
     let pending = try saved.restore(state.base)
     if saved.phase is .Body {
-        pending = try ctx.run_region(pc+1,catch_at,depth+1,frame,saved.root,mut state)
+        pending = try ctx.run_region(pc+1,catch_at,depth+1,frame,saved.root,mut state,handler.disposal)
         if state.paused { state.handlers.push(saved); return .Normal { value: .Undefined } }
         if pending is .Err(err) {
             if err.fatal { fail err.clone() }
@@ -44,6 +44,9 @@ fn JSContext.protected_block(mut ctx: JSContext, handler: Handler, pc: u64, end:
         if !(saved.phase is .Finally) { saved = SavedHandler { phase: .Finally, root: ctx.enter(Scope { parent }) } }
         let cleaned = try ctx.run_region(finally_at,end,depth+1,frame,saved.root,mut state)
         if cleaned is .Err(err) {
+            if !err.fatal && handler.disposal && pending is .Err(previous) {
+                fail ctx.cleanup_failure(err,previous)
+            }
             // AsyncIteratorClose preserves a throw from the loop body.
             if !err.fatal && ctx.code[finally_at].op is .AsyncClose && pending is .Err(original) { fail original.clone() }
             fail err.clone()

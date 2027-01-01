@@ -1,0 +1,108 @@
+namespace bloodjs
+
+fn JSContext.init_disposal(mut ctx: JSContext) {
+    for name in ["DisposableStack","AsyncDisposableStack"] {
+        let asynchronous = name == "AsyncDisposableStack"
+        let ctor = ctx.store_object(Object { array: false, prototype: OBJECT_PROTO, native_name: name.clone() })
+        let proto = ctx.store_object(Object { array: false, prototype: OBJECT_PROTO })
+        ctx.stack_ctors.insert(name.clone(),ctor)
+        ctx.function_info(ctor,name,0.0)
+        ctx.scopes[0].vars.insert(name.clone(),.Native { name: name.clone() })
+        ctx.heap[ctor].fields.insert("prototype",.Object { id: proto })
+        ctx.heap[ctor].flags.insert("prototype",Attributes { writable: false, configurable: false })
+        ctx.heap[proto].fields.insert("constructor",.Native { name: name.clone() })
+        ctx.heap[proto].fields.insert(ctx.well_known("toStringTag"),string(name))
+        let dispose = if asynchronous { "disposeAsync" } else { "dispose" }
+        for method in ["use","adopt","defer","move",dispose.clone()] {
+            ctx.heap[proto].fields.insert(method.clone(),.Native { name: "$name.$method" })
+        }
+        let key = ctx.well_known(if asynchronous { "asyncDispose" } else { "dispose" })
+        ctx.heap[proto].fields.insert(key,.Native { name: "$name.$dispose" })
+        ctx.accessor(proto,"disposed",true,.Native { name: "$name.disposed" })
+    }
+}
+
+fn JSContext.new_disposal_stack(mut ctx: JSContext, name: str) -> JSValue {
+    let ctor = ctx.stack_ctors.lookup(name) ?? NO_OBJECT
+    let proto = ctx.object_id(ctx.heap[ctor].fields.lookup("prototype") ?? JSValue.Undefined)
+    let id = ctx.store_object(Object { array: false, prototype: proto, stack_kind: name.clone() })
+    .Object { id }
+}
+
+fn JSContext.stack_method(mut ctx: JSContext, name: str, receiver: JSValue, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
+    let asynchronous = name.starts_with("AsyncDisposableStack.")
+    let brand = if asynchronous { "AsyncDisposableStack" } else { "DisposableStack" }
+    let op = name[brand.len()+1..name.len()].clone()
+    let id = ctx.object_id(receiver)
+    if id >= ctx.heap.len() || ctx.heap[id].stack_kind != brand {
+        if op == "disposeAsync" {
+            let promise = ctx.pending_promise()
+            ctx.settle(promise,ctx.make_error("TypeError","Invalid disposable stack"),true)
+            return .Object { id: promise }
+        }
+        fail JsError { message: "Invalid disposable stack", offset: at }
+    }
+    let closed = ctx.heap[id].disposed
+    if op == "disposed" { return boolean(closed) }
+    if op == "dispose" || op == "disposeAsync" {
+        ctx.heap[id].disposed = true
+        if asynchronous {
+            let promise = ctx.pending_promise()
+            if closed { ctx.settle(promise,.Undefined,false) }
+            else { ctx.drain_disposals(id,promise,.None,depth,at)? }
+            return .Object { id: promise }
+        }
+        if !closed { ctx.drain_disposals(id,NO_OBJECT,.None,depth,at)? }
+        return .Undefined
+    }
+    if closed { fail JsError { category: "ReferenceError", message: "Stack already disposed", offset: at } }
+    if op == "move" {
+        let result = ctx.new_disposal_stack(brand)
+        let dest = ctx.object_id(result)
+        ctx.heap[dest].disposals = std.mem.replace(mut ctx.heap[id].disposals,[])
+        ctx.heap[id].disposed = true
+        return result
+    }
+    let value = args.get_cloned(0) ?? JSValue.Undefined
+    if op == "use" {
+        if !nullish(value) {
+            let record = ctx.resource(value,asynchronous,depth,at)?
+            ctx.heap[id].disposals.push(record)
+        }
+        return value
+    }
+    let method = if op == "adopt" { args.get_cloned(1) ?? JSValue.Undefined } else { value.clone() }
+    if kind(method) != "function" { fail JsError { message: "Expected disposal callback", offset: at } }
+    let argument: Option<JSValue> = if op == "adopt" { Option.Some(value.clone()) } else { .None }
+    ctx.heap[id].disposals.push(Disposal { method, receiver: .Undefined, argument })
+    if op == "adopt" { value } else { .Undefined }
+}
+
+// Pop before invoking user code. For async stacks the promise reaction owns
+// the remaining work and resumes it only after the current result settles.
+fn JSContext.drain_disposals(mut ctx: JSContext, id: u64, target: u64, prior: Option<JSValue>, depth: u64, at: u64) fails { JsError } {
+    let failure = prior.clone()
+    while (try ctx.heap[id].disposals.pop()).ok() is .Some(record) {
+        ctx.job_step(at)?
+        match try ctx.dispose_one(record,depth,at) {
+            .Ok(value) => {
+                if target != NO_OBJECT {
+                    let source = ctx.as_promise(value,depth,at)?
+                    ctx.subscribe(source,Reaction { target, action: .DisposeNext { id, failure } })
+                    return
+                }
+            }
+            .Err(err) => {
+                if err.fatal { fail err.clone() }
+                let reason = ctx.failure_value(err)
+                failure = .Some(if failure is .Some(old) { ctx.suppress(reason,old) } else { reason })
+            }
+        }
+    }
+    if target != NO_OBJECT {
+        if failure is .Some(reason) { ctx.settle(target,reason,true) }
+        else { ctx.settle(target,.Undefined,false) }
+    } else if failure is .Some(reason) {
+        fail JsError { message: ctx.describe(reason), offset: at, thrown: .Some(reason.clone()) }
+    }
+}

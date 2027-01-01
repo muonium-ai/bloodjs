@@ -6,6 +6,7 @@ struct Member { key: str, shared: bool, field: bool = false, accessor: str = "" 
 enum FunctionKind { Ordinary, Method, Arrow, AsyncFunction, AsyncArrow, AsyncMethod, Generator, GeneratorMethod, AsyncGenerator, AsyncGeneratorMethod, Constructor, Derived }
 
 struct Handler {
+    disposal: bool = false
     catch_at: u64
     finally_at: u64
     binding: str
@@ -21,6 +22,7 @@ fn is_generator(form: FunctionKind) -> bool {
 }
 
 enum Op {
+    Acquire { name: str, asynchronous: bool }, Dispose,
     ChainReceiver, DeleteName { name: str }, FunctionScope, With, NewTarget, MethodSet, LoadCall { name: str }, DeleteSuper,
     Private { name: str, action: PrivateAction },
     Import { origin: str }, EvalCall { count: u64, packed: bool, origin: str }, SequenceEnd,
@@ -540,7 +542,12 @@ fn Parser.finish(mut p: Parser) fails { JsError } {
 
 fn Parser.block(mut p: Parser) fails { JsError } {
     p.expect("{")?
-    while !p.eat("}") { p.statement()? }
+    let guards: Vec<ResourceGuard> = []
+    while !p.eat("}") {
+        if p.using_head() { p.using_declaration(mut guards)? }
+        else { p.statement()? }
+    }
+    p.close_resources(mut guards)
 }
 
 // A parenthesized expression and an arrow parameter list share a prefix.
@@ -642,8 +649,14 @@ fn Parser.declaration_body(mut p: Parser, end: str) fails { JsError } {
     }
     let first = p.code.len()
     let link = first
+    let guards: Vec<ResourceGuard> = []
     p.emit(.Jump)
     while p.peek() != end {
+        if p.using_head() {
+            if !p.in_function { fail p.error_at("Top-level using requires a module") }
+            p.using_declaration(mut guards)?
+            continue
+        }
         if p.peek() == "function" || p.async_function() {
             let skip = p.code.len()
             p.emit(.Jump)
@@ -654,6 +667,7 @@ fn Parser.declaration_body(mut p: Parser, end: str) fails { JsError } {
             p.patch(skip)
         } else { p.statement()? }
     }
+    p.close_resources(mut guards)
     p.code[link].target = first+1
 }
 

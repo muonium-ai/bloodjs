@@ -55,6 +55,8 @@ def upstream_case(directory, suite, name):
     dependencies = {
         "test_array": ("test_array_extension", "test_array_iterator"),
         "test_eval": ("test_eval2",),
+        "test_using": ("assert_array_eq",),
+        "test_await_using": ("assert_array_eq",),
         "test_json": ("get_string_pos", "check_error_pos", "assert_json_error"),
         "test_map": ("test_map1",),
         "test_line_column_numbers": ("get_string_pos", "check_error_pos", "eval_error"),
@@ -62,11 +64,15 @@ def upstream_case(directory, suite, name):
     if name == "test_line_column_numbers":
         helpers += source[source.index("var poisoned_number ="):source.index("function test_line_column_numbers(")]
     for function in (*dependencies.get(name, ()), name):
-        start = source.index(f"function {function}(")
+        prefix = "async " if function == "test_await_using" else ""
+        start = source.index(f"{prefix}function {function}(")
         end = source.index("\n}", start) + 2
         helpers += source[start:end] + "\n"
     path = directory / f"{name}.js"
-    path.write_text(helpers + f"{name}();")
+    call = f"{name}();"
+    if name == "test_await_using":
+        call = f'{name}().then(() => print("disposed"), e => {{ throw e; }}); void 0;'
+    path.write_text(helpers + call)
     return path
 
 
@@ -82,7 +88,8 @@ def cases():
             "test_template", "test_template_skip", "test_template_tostring_order",
             "test_function_length", "test_function_expr_name", "test_number_literals",
             "test_constructor", "test_class", "test_optional_chaining",
-            "test_parse_arrow_function", "test_delete",
+            "test_parse_arrow_function", "test_delete", "test_global_var_opt",
+            "test_using", "test_await_using",
         ):
             yield upstream_case(Path(tmp), "language", name)
     for name in ("bigint", "closure", "loop"):

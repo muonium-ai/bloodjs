@@ -4,6 +4,7 @@ namespace bloodjs
 enum GatherMode { All, AllSettled, Any }
 
 enum Action {
+    DisposeNext { id: u64, failure: Option<JSValue> }
     ImportReady
     ModuleResume { key: str, state: Continuation }
     WrapStep { done: bool }
@@ -185,6 +186,13 @@ fn JSContext.react(mut ctx: JSContext, source: u64, reaction: Reaction) fails { 
     let rejected = ctx.heap[source].rejected
     let value = ctx.heap[source].outcome.clone()
     match reaction.action {
+        .DisposeNext { id, failure } => {
+            let prior = failure.clone()
+            if rejected {
+                prior = .Some(if failure is .Some(old) { ctx.suppress(value,old) } else { value.clone() })
+            }
+            ctx.drain_disposals(id,target,prior,0,0)?
+        }
         .WrapStep { done } => {
             if rejected { ctx.settle(target,value,true) }
             else {

@@ -206,6 +206,13 @@ its usual settings. To compare an existing release build, run
   `cause`. `Error.isError` distinguishes errors from objects that merely
   inherit from `Error.prototype`.
   An explicit uncaught throw preserves its value in `JsError.thrown`.
+- [Explicit resource management](blood/resources.blood) supports `using` and
+  `await using` in blocks, function bodies, modules and `for…of` heads.
+  Each declaration captures the disposal method once. Scope exits release
+  resources in reverse order and retain earlier failures in `SuppressedError`.
+  [DisposableStack and AsyncDisposableStack](blood/disposable_stack.blood)
+  support `use`, `adopt`, `defer`, `move` and the corresponding disposal methods.
+  Async cleanup waits for each callback before starting the next.
 - [Source locations](blood/stack_trace.blood) provide `Error.prototype.stack`
   for active JavaScript calls. Script functions expose `fileName`, `lineNumber`
   and `columnNumber`. Syntax errors from `eval` and `JSON.parse` report positions
@@ -339,6 +346,9 @@ its usual settings. To compare an existing release build, run
   arrows, classes and methods. Callable proxies, including revoked ones,
   return a native function string without invoking proxy traps.
   Function name inference and native function metadata are partial.
+- [Global bindings](blood/global.blood) expose built-ins, script `var`
+  declarations and script functions through `globalThis`. Global identifier
+  access respects own property descriptors. Lexical bindings stay separate.
 - [Direct eval](blood/eval.blood) reads caller bindings, including local
   `this` and `arguments`. Aliases, optional calls and `(0, eval)(source)`
   evaluate in global scope. Lexical declarations stay local to the evaluated
@@ -441,7 +451,9 @@ writes invoke getters and setters through the VM. Property targets in
 destructuring assignments and computed binding and class keys are unsupported.
 Stack traces omit most native frames and async callers that have already
 returned. Error messages and some source positions differ from QuickJS.
-Property enumeration snapshots keys before iteration.
+Resource declarations share the VM's handler nesting budget. Resource
+declarations in three-clause `for` heads and unbraced switch cases are
+unsupported. Property enumeration snapshots keys before iteration.
 JSON parsing is limited to 128 nested containers. Serialization and
 reviver traversal share the VM depth budget. JavaScript strings containing
 lone UTF-16 surrogates use a separate code-unit representation.

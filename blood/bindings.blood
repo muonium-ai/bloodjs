@@ -220,7 +220,8 @@ fn JSContext.binding_op(mut ctx: JSContext, ins: Instruction, mut stack: Vec<JSV
         .ReservePattern { names, lexical } => {
             let owner = if lexical { scope } else { frame_id }
             for name in names {
-                if !ctx.scopes[owner].vars.contains(name) {
+                if owner == 0 && !lexical { ctx.global_var(name,false) }
+                else if !ctx.scopes[owner].vars.contains(name) {
                     ctx.scopes[owner].vars.insert(name.clone(),.Undefined)
                     if lexical { let _added = ctx.scopes[owner].uninitialized.insert(name.clone()) }
                 }

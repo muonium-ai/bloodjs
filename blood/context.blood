@@ -1,6 +1,7 @@
 namespace bloodjs
 
 struct Scope {
+    resources: Vec<Disposal> = []
     trace_function: u64 = NO_OBJECT
     function_name: bool = false
     deletable: Set<str> = Set.new<str>()
@@ -22,6 +23,9 @@ struct Scope {
 struct Initializer { name: str, function_id: u64, brand: u64 = NO_OBJECT }
 
 struct Object {
+    stack_kind: str = ""
+    disposed: bool = false
+    disposals: Vec<Disposal> = []
     symbol_data: Option<JSValue> = .None
     proxy: Option<ProxyData> = .None
     revoker: Option<u64> = .None
@@ -73,6 +77,8 @@ struct Object {
 }
 
 pub struct JSContext {
+    stack_ctors: Map<str,u64> = Map.new<str,u64>()
+    global_id: u64 = NO_OBJECT
     binary_ctors: Map<str,u64> = Map.new<str,u64>()
     tables: Vec<Collection> = []
     collection_ctors: Map<str,u64> = Map.new<str,u64>()
@@ -146,6 +152,7 @@ pub fn JS_NewContext() -> JSContext {
     ctx.init_promises()
     ctx.init_collections()
     ctx.init_binary()
+    ctx.init_disposal()
     ctx.init_functions()
     ctx.generator_proto = ctx.store_object(Object { array: false, prototype: OBJECT_PROTO })
     ctx.async_generator_proto = ctx.store_object(Object { array: false, prototype: OBJECT_PROTO })
@@ -172,6 +179,7 @@ pub fn JS_NewContext() -> JSContext {
         let _method = JS_SetProperty(mut ctx,math,name,.Native { name: name.clone() })
     }
     ctx.scopes[0].vars.insert("Math",math)
+    ctx.init_global()
     ctx
 }
 

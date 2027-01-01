@@ -118,12 +118,27 @@ fn Parser.module_export_list(mut p: Parser, mut m: ModuleSource) fails { JsError
 fn parse_module(source: str, path: str = "") -> ModuleSource fails { JsError } {
     let p = Parser { source: source.clone(), tokens: lex(source)?, origin: path.clone(), module: true, in_async: true }
     let m = ModuleSource {}
+    let guards: Vec<ResourceGuard> = []
     while p.peek() != "" {
         let at = p.tokens[p.pos].at
         if p.peek() == "import" && (p.tokens[p.pos+1].literal ||
             (p.tokens[p.pos+1].text != "(" && p.tokens[p.pos+1].text != ".")) {
             p.pos += 1
             p.module_import(mut m)?
+            continue
+        }
+        if p.using_head() {
+            let awaited = p.eat("await")
+            p.expect("using")?
+            while true {
+                let name = p.name_token()?
+                m.declare(name,at)?
+                p.expect("=")?
+                p.expr(1)?
+                guards.push(p.acquire(name,awaited))
+                if !p.eat(",") { break }
+            }
+            p.finish()?
             continue
         }
         let exported = p.eat("export")
@@ -192,6 +207,7 @@ fn parse_module(source: str, path: str = "") -> ModuleSource fails { JsError } {
         let local = m.exports.lookup(name) ?? ""
         if !m.locals.contains(local) { fail module_error(0,"Unknown export '$local'") }
     }
+    p.close_resources(mut guards)
     p.locate(path)
     m.code = p.code
     m

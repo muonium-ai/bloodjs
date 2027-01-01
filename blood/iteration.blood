@@ -4,7 +4,10 @@ namespace bloodjs
 // the initializer of an ordinary three-clause for statement.
 fn Parser.iteration_head(p: Parser) -> Option<u64> {
     let i = p.pos
-    if p.peek() == "let" || p.peek() == "const" || p.peek() == "var" { i += 1 }
+    if p.using_head() && p.tokens[i+1].text != "of" {
+        if p.peek() == "await" { i += 1 }
+        i += 1
+    } else if p.peek() == "let" || p.peek() == "const" || p.peek() == "var" { i += 1 }
     if i != p.pos && !p.tokens[i].literal && (p.tokens[i].text == "[" || p.tokens[i].text == "{") {
         let next = p.group_end(i)+1
         if next < p.tokens.len() && !p.tokens[next].literal && (p.tokens[next].text == "of" || p.tokens[next].text == "in") {
@@ -92,7 +95,15 @@ fn Parser.iteration(mut p: Parser, separator: u64, label: str, asynchronous: boo
     p.blocks += 1
     p.pos = lhs
     let t = p.peek()
-    if t == "let" || t == "const" || t == "var" {
+    let resource: Option<ResourceGuard> = .None
+    if p.using_head() && separator > lhs+1 {
+        if !values { fail p.error_at("Expected for...of with using") }
+        let awaited = p.eat("await")
+        p.expect("using")?
+        let name = p.name_token()?
+        p.emit(current.clone())
+        resource = .Some(p.acquire(name,awaited))
+    } else if t == "let" || t == "const" || t == "var" {
         p.pos += 1
         if p.peek() == "[" || p.peek() == "{" {
             let slot = if t == "var" { reserve } else { p.code.len() }
@@ -127,7 +138,13 @@ fn Parser.iteration(mut p: Parser, separator: u64, label: str, asynchronous: boo
     }
     if !initialized && p.pos != separator { fail p.error_at("Invalid loop target") }
     p.pos = body
-    p.loop_body(update,label)?
+    if resource is .Some(guard) {
+        p.loops.push(Loop { update, blocks: p.blocks, label: label.clone() })
+        p.statement()?
+        p.close_resource(guard)
+        p.jump_to(update)
+        p.close_loop()
+    } else { p.loop_body(update,label)? }
     p.blocks -= 1
     p.emit(.Leave)
     p.patch(done)

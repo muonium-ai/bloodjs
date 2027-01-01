@@ -57,7 +57,7 @@ fn JSContext.region(mut ctx: JSContext, start: u64, end: u64, depth: u64, frame_
     ctx.run_region(start,end,depth,frame_id,root,mut state)?
 }
 
-fn JSContext.run_region(mut ctx: JSContext, start: u64, end: u64, depth: u64, frame_id: u64, root: u64, mut state: Continuation) -> Completion fails { JsError } {
+fn JSContext.run_region(mut ctx: JSContext, start: u64, end: u64, depth: u64, frame_id: u64, root: u64, mut state: Continuation, borrowed: bool = false) -> Completion fails { JsError } {
     // An eval script can share its caller's var frame but has its own
     // source and stack label. Protected blocks inherit the current label.
     let function = ctx.scopes[frame_id].trace_function
@@ -71,7 +71,7 @@ fn JSContext.run_region(mut ctx: JSContext, start: u64, end: u64, depth: u64, fr
     ctx.trace.push(TraceFrame { pc: start, function })
     defer { let _frame = try ctx.trace.pop() }
     let cursors: Vec<Cursor> = []
-    let flow = try ctx.dispatch(start,end,depth,frame_id,root,mut state,mut cursors)
+    let flow = try ctx.dispatch(start,end,depth,frame_id,root,mut state,mut cursors,borrowed)
     if flow is .Err(err) {
         if err.fatal { fail err.clone() }
         if err.thrown.is_none() {
@@ -95,12 +95,13 @@ fn JSContext.run_region(mut ctx: JSContext, start: u64, end: u64, depth: u64, fr
     }
 }
 
-fn JSContext.dispatch(mut ctx: JSContext, start: u64, end: u64, depth: u64, frame_id: u64, root: u64, mut state: Continuation, mut cursors: Vec<Cursor>) -> Completion fails { JsError } {
+fn JSContext.dispatch(mut ctx: JSContext, start: u64, end: u64, depth: u64, frame_id: u64, root: u64, mut state: Continuation, mut cursors: Vec<Cursor>, borrowed: bool) -> Completion fails { JsError } {
     let scope = root
+    // A using guard shares the lexical scope of the enclosing statements.
     defer {
         if !state.paused {
             while scope != root { scope = ctx.leave(scope) }
-            if root != frame_id { let _parent = ctx.leave(root) }
+            if root != frame_id && !borrowed { let _parent = ctx.leave(root) }
         }
     }
     let stack: Vec<JSValue> = []
@@ -134,25 +135,18 @@ fn JSContext.dispatch(mut ctx: JSContext, start: u64, end: u64, depth: u64, fram
             .CloseIterator | .Hole | .Append { .. } => {
                 ctx.binding_op(ins,mut stack,mut cursors,scope,frame_id,depth)?
             }
+            .Regex { .. } | .Template { .. } | .CachedTemplate { .. } | .DeclareVar { .. } |
+            .Acquire { .. } | .Dispose | .Define { .. } => {
+                ctx.declaration_op(ins,mut stack,scope,frame_id,pc,depth)?
+            }
             .DefaultValue => {
                 if stack[stack.len()-1] is .Undefined { let _v = pop_value(mut stack)? }
                 else { pc = ins.target }
             }
-            .Regex { pattern } => {
-                rx_charge(mut ctx.remaining,pattern.code.len(),at)?
-                stack.push(ctx.regex_object(pattern.clone()))
-            }
-            .Template { cooked, raw } => stack.push(ctx.template_object(pc-1,cooked,raw,at)?)
-            .CachedTemplate { id } => stack.push(.Object { id })
             .Push { value } => stack.push(value.clone())
             .Dup => stack.push(stack[stack.len()-1].clone())
             .Drop => { let _unused = pop_value(mut stack)? }
             .Result => { result = pop_value(mut stack)? }
-            .DeclareVar { name } => {
-                if !ctx.scopes[frame_id].vars.contains(name) {
-                    ctx.scopes[frame_id].vars.insert(name.clone(),.Undefined)
-                }
-            }
             .AsyncOpen => ctx.open_async(scope,pop_value(mut stack)?,depth,at)?
             .AsyncNext | .AsyncClose => {
                 let owner = ctx.scopes[root].parent
@@ -188,9 +182,6 @@ fn JSContext.dispatch(mut ctx: JSContext, start: u64, end: u64, depth: u64, fram
             .NextIteration => { scope = ctx.iteration_scope(scope) }
             .Leave => { scope = ctx.leave(scope) }
             .Load { name } | .LoadCall { name } => ctx.load_binding(mut stack,scope,name,pc,depth,at)?
-            .Define { name, fixed, lexical } => {
-                ctx.define_binding(mut stack,name,if lexical { scope } else { frame_id },fixed,lexical,at)?
-            }
             .Store { name } => {
                 ctx.store_binding(mut stack,name,scope,ins.strict,depth,at)?
             }
@@ -450,6 +441,7 @@ fn JSContext.construct(mut ctx: JSContext, ctor: JSValue, args: Vec<JSValue>, de
         }
         return ctx.invoke_bound(id,args,depth,at,true)?
     }
+    if ctor is .Native { name } && ctx.stack_ctors.contains(name) { return ctx.new_disposal_stack(name) }
     if ctor is .Native { name: "Proxy" } { return ctx.new_proxy(args,false,at)? }
     if ctor is .Native { name: "Promise" } {
         if args.is_empty() || kind(args[0]) != "function" { fail JsError { message: "Expected executor", offset: at } }
@@ -558,6 +550,9 @@ fn JSContext.load_binding(mut ctx: JSContext, mut stack: Vec<JSValue>, scope: u6
         if ctx.scopes[b.scope].uninitialized.contains(b.name) { fail uninitialized_export(name,at) }
         stack.push(ctx.scopes[b.scope].vars.lookup(b.name) ?? JSValue.Undefined)
     } else if ctx.scopes[i].vars.lookup(name) is .Some(v) { stack.push(v.clone()) }
+    else if i == 0 && ctx.owns(ctx.global_id,name) {
+        stack.push(ctx.read_member(.Object { id: ctx.global_id },name,depth,at)?)
+    }
     else if pc < ctx.code.len() && ctx.code[pc].op is .Unary { op: "typeof" } { stack.push(.Undefined) }
     else { fail JsError { message: "$name is not defined", category: "ReferenceError", offset: at } }
 }
@@ -587,6 +582,10 @@ fn JSContext.super_member(mut ctx: JSContext, ins: Instruction, mut stack: Vec<J
 }
 
 fn JSContext.invoke_native(mut ctx: JSContext, name: str, receiver: JSValue, args: Vec<JSValue>, depth: u64, at: u64, constructing: bool) -> JSValue fails { JsError } {
+    if ctx.stack_ctors.contains(name) { fail JsError { message: "$name requires new", offset: at } }
+    if name.starts_with("DisposableStack.") || name.starts_with("AsyncDisposableStack.") {
+        return ctx.stack_method(name,receiver,args,depth,at)?
+    }
     if ctx.binary_ctors.contains(name) {
         if !constructing { fail JsError { message: "$name requires new", offset: at } }
         return ctx.new_binary(name,args,depth,at)?
@@ -774,6 +773,38 @@ fn JSContext.set_op(mut ctx: JSContext, ins: Instruction, mut stack: Vec<JSValue
     stack.push(v)
 }
 
+// Keep record creation and global property writes off the recursive VM stack.
+priv fn JSContext.declaration_op(mut ctx: JSContext, ins: Instruction, mut stack: Vec<JSValue>, scope: u64, frame_id: u64, pc: u64, depth: u64) fails { JsError } {
+    let at = ins.at
+    match ins.op {
+        .Regex { pattern } => {
+            rx_charge(mut ctx.remaining,pattern.code.len(),at)?
+            stack.push(ctx.regex_object(pattern.clone()))
+        }
+        .Template { cooked, raw } => stack.push(ctx.template_object(pc-1,cooked,raw,at)?)
+        .CachedTemplate { id } => stack.push(.Object { id })
+        .DeclareVar { name } => {
+            if frame_id == 0 { ctx.global_var(name,false) }
+            else if !ctx.scopes[frame_id].vars.contains(name) {
+                ctx.scopes[frame_id].vars.insert(name.clone(),.Undefined)
+            }
+        }
+        .Acquire { name, asynchronous } => {
+            let record = ctx.resource(stack[stack.len()-1],asynchronous,depth,at)?
+            ctx.define_binding(mut stack,name,scope,true,true,at)?
+            ctx.scopes[scope].resources.push(record)
+        }
+        .Dispose => stack.push(ctx.dispose_local(scope,depth,at)?)
+        .Define { name, fixed, lexical } => {
+            if frame_id == 0 && !lexical {
+                ctx.global_var(name,false)
+                ctx.assign_property(.Object { id: ctx.global_id },name,pop_value(mut stack)?,ins.strict,depth,at)?
+            } else { ctx.define_binding(mut stack,name,if lexical { scope } else { frame_id },fixed,lexical,at)? }
+        }
+        _ => { fail JsError { message: "Invalid declaration instruction", offset: at, fatal: true } }
+    }
+}
+
 priv fn JSContext.define_binding(mut ctx: JSContext, mut stack: Vec<JSValue>, name: str, i: u64, fixed: bool, lexical: bool, at: u64) fails { JsError } {
     let v = pop_value(mut stack)?
     let initial = ctx.scopes[i].uninitialized.remove(name)
@@ -789,6 +820,7 @@ fn JSContext.delete_binding(mut ctx: JSContext, scope: u64, name: str, depth: u6
     let i = ctx.binding_scope(scope,name,depth,at)?
     let obj = ctx.scopes[i].with_object.clone()
     if !(obj is .Undefined) { return ctx.delete_member(ctx.object_id(obj),name,depth,at)? }
+    if i == 0 && !ctx.scopes[i].vars.contains(name) { return ctx.delete_member(ctx.global_id,name,depth,at)? }
     if !ctx.scopes[i].vars.contains(name) { return true }
     if !ctx.scopes[i].deletable.remove(name) { return false }
     let _old = ctx.scopes[i].vars.remove(name)
@@ -806,10 +838,12 @@ fn JSContext.store_binding(mut ctx: JSContext, mut stack: Vec<JSValue>, name: st
     }
     if ctx.scopes[i].uninitialized.contains(name) { fail uninitialized_export(name,at) }
     if i == 0 && !ctx.scopes[0].vars.contains(name) {
-        if strict || ctx.in_module(scope) {
+        if !ctx.owns(ctx.global_id,name) && (strict || ctx.in_module(scope)) {
             fail JsError { category: "ReferenceError", message: "$name is not defined", offset: at }
         }
-        let _added = ctx.scopes[0].deletable.insert(name.clone())
+        ctx.assign_property(.Object { id: ctx.global_id },name,v,strict,depth,at)?
+        stack.push(v)
+        return
     }
     if ctx.scopes[i].fixed.contains(name) {
         // Sloppy writes to the private name of a function expression are ignored.

@@ -1,0 +1,26 @@
+namespace bloodjs
+
+// Global lexical bindings stay in scope zero. Object-backed bindings use
+// ordinary property operations so descriptors, deletion and accessors are
+// observable through both identifiers and globalThis.
+fn JSContext.init_global(mut ctx: JSContext) {
+    let global = ctx.allocate(false)
+    let id = ctx.object_id(global)
+    ctx.global_id = id
+    ctx.scopes[0].vars.insert("globalThis",global)
+    ctx.heap[id].fields = std.mem.replace(mut ctx.scopes[0].vars,Map.new<str,JSValue>())
+    ctx.scopes[0].vars.insert("this",.Object { id })
+    let names = ctx.heap[id].fields.keys_view().to_vec()
+    for key in names { let _hidden = ctx.heap[id].hidden.insert(key.clone()) }
+    for key in ["undefined","NaN","Infinity"] {
+        ctx.heap[id].flags.insert(key.clone(),Attributes { writable: false, configurable: false })
+    }
+}
+
+fn JSContext.global_var(mut ctx: JSContext, name: str, configurable: bool) {
+    let id = ctx.global_id
+    if !ctx.owns(id,name) {
+        ctx.heap[id].fields.insert(name.clone(),.Undefined)
+        if !configurable { ctx.heap[id].flags.insert(name.clone(),Attributes { configurable: false }) }
+    }
+}
