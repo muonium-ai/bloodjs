@@ -40,3 +40,39 @@ test "bound targets, receivers and arguments survive collection and code relocat
     let _gc = JS_RunGC(mut ctx,[])
     assert JS_ToString(JS_Eval(mut ctx,"g()")?) == "7"
 }
+
+test "hoisting initializes declarations once and preserves source order" {
+    assert evaluate("let a=f();function f(){return 1}function f(){return 2}a+f()")? == "4"
+    assert evaluate("let first=f;var f;function f(){}first===f")? == "true"
+    assert evaluate("function outer(x){return add(3);function add(y){return x+y}}outer(4)")? == "7"
+    assert evaluate("let f=3;function g(){return typeof f;function f(){}}g()")? == "function"
+    assert run_jobs("start().then(print);async function start(){await 0;return inner();function inner(){return 42}}")? == "42\n"
+}
+
+test "named expressions keep a private recursive binding across collection" {
+    let ctx = JS_NewContext()
+    let _setup = JS_Eval(mut ctx,"let f=function self(n){return next(n);function next(i){return i?self(i-1):self.name}};let g=f;f=0")?
+    let _gc = JS_RunGC(mut ctx,[])
+    assert JS_ToString(JS_Eval(mut ctx,"g(3)+':'+typeof self")?) == "self:undefined"
+    assert evaluate("let f=function inner(inner){return inner};f(7)")? == "7"
+    assert evaluate("let g=function* iter(){yield iter.name};g().next().value")? == "iter"
+    assert run_jobs("let f=async function rec(n){return n?rec(n-1):rec.name};f(2).then(print)")? == "rec\n"
+}
+
+test "rest arrays are independent of arguments and excluded from arity" {
+    assert evaluate("function f(a,...b){b[0]=9;return [a,b.length,arguments[1],Array.isArray(b)]}f(1,2,3).join()")? == "1,2,2,true"
+    assert evaluate("let f=(x,y,...tail)=>tail;[f.length,f().length,f(1,2,3).join(),f()===f()].join()")? == "2,0,3,false"
+    assert evaluate("let f=Function('x,...a','return a.join()');f(0,1,2)")? == "1,2"
+    for src in ["function f(...x,y){}", "let f=(...x,)=>x", "function f(a,...a){}", "let o={set x(...v){}}"] {
+        assert (try evaluate(src)).is_err()
+    }
+}
+
+test "spread evaluates iterables immediately and preserves holes only for elisions" {
+    assert evaluate("let a=[1,2];function f(...args){return args.join()}f(0,...a,a.pop(),...a)")? == "0,1,2,2,1"
+    assert evaluate("let a=[,...[,1],,];[a.length,Object.keys(a).join()].join(':')")? == "4:1,2"
+    assert evaluate("[...'a😀b'].length")? == "3"
+    assert evaluate("let x=0;try{[...{},x++]}catch(e){if(e instanceof TypeError)x+=2}x")? == "2"
+    assert evaluate("let x=0;null?.(...[x++]);x")? == "0"
+    assert run_jobs("async function f(...xs){return Math.max(1,...xs,await 5,...[3])}f(2,4).then(print)")? == "5\n"
+}

@@ -101,7 +101,9 @@ fn lex(s: str) -> Vec<Token> fails { JsError } {
             i += 1
             continue
         }
-        if ident(c) {
+        if c == 46 && next == 46 && byte_at(s,i+1) == 46 {
+            i += 2
+        } else if ident(c) {
             while ident(byte_at(s,i)) || digit(byte_at(s,i)) { i += 1 }
         } else if c == 48 && radix_prefix(s,start) != 0 {
             let base = radix_prefix(s,start)
@@ -154,7 +156,7 @@ fn regex_allowed(tokens: Vec<Token>) -> bool {
     let n = tokens.len()-1
     if tokens[n].literal { return false }
     match tokens[n].text {
-        "(" | "[" | "{" | "," | ":" | ";" | "?" | "=" | "=>" | "return" | "throw" |
+        "..." | "(" | "[" | "{" | "," | ":" | ";" | "?" | "=" | "=>" | "return" | "throw" |
         "case" | "yield" | "await" | "default" | "typeof" | "void" | "!" | "&&" | "||" | "+" | "-" | "*" | "/" | "%" |
         "==" | "===" | "!=" | "!==" | "<" | ">" | "<=" | ">=" | "+=" | "-=" | "*=" | "/=" | "%=" |
         "~" | "&" | "|" | "^" | "<<" | ">>" | ">>>" | "**" | "??" | "&&=" | "||=" | "??=" |

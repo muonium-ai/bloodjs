@@ -139,9 +139,10 @@ reads literal test cases from the Rust project's shell script. It needs
 no Rust build. It extracts eight functions from the sibling
 `tests/mquickjs/test_language.js` fixture to check arithmetic, bitwise
 operators, conversions, equality, updates, object operations, prototypes
-and arguments. It runs the full
-`tests/mquickjs/test_loop.js` fixture unchanged, including its eight
-exception tests, and the `test_function`, `test_enum`, `test_array`, `test_string`, `test_string2`,
+and arguments. It runs the full `tests/mquickjs/test_closure.js` and
+`tests/mquickjs/test_loop.js` fixtures unchanged, including recursive
+named expressions and eight exception tests. It also runs the
+`test_function`, `test_enum`, `test_array`, `test_string`, `test_string2`,
 `test_math`, `test_number`, `test_json` and `test_regexp` functions from
 `test_builtin.js`. These cover array mutation and stable sorting, UTF-16
 indexing, number formatting, a 100-level JSON round trip and a pattern
@@ -242,8 +243,12 @@ its usual settings. To compare an existing release build, run
   value for `toFixed`, `toExponential` and `toPrecision`.
   [Radix conversion](blood/radix.blood) supports bases 2 through 36.
 - [Function calls](blood/functions.blood) support `call`, `apply` and `bind`.
-  `apply` reads up to 65,535 arguments from an array-like object. Bound
-  constructors forward `new` and `instanceof` to the original target.
+  Direct function declarations in scripts and function bodies are hoisted.
+  Named function expressions have a private binding for recursion. A final
+  rest parameter collects extra arguments in a fresh array. Array literals,
+  calls, constructors and `super()` can spread arrays, strings and synchronous
+  generators. Calls with spread and `apply` accept up to 65,535 arguments.
+  Bound constructors forward `new` and `instanceof` to the original target.
   `Function(...)` and `new Function(...)` compile simple parameter lists
   and a body in global scope using the existing script compiler.
   Function name inference and native function metadata are partial.
@@ -272,7 +277,7 @@ This is a subset of JavaScript. Missing features include package resolution,
 network imports, `import.meta.resolve`, custom iterator protocols,
 `Promise.any`, Promise subclassing, timers, private members, `extends null`,
 BigInt and most standard library and QuickJS host APIs.
-Hoisting, automatic semicolon insertion, assignment targets, coercion,
+Block and variable hoisting, automatic semicolon insertion, assignment targets, coercion,
 Unicode, number formatting and object display differ from ECMAScript.
 Script operators and the `String` and `Number` functions can call `valueOf`
 and `toString`. The host helper `JS_ToString` uses a generic object

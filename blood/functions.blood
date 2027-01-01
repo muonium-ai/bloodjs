@@ -32,6 +32,21 @@ fn JSContext.function_info(mut ctx: JSContext, id: u64, name: str, length: f64) 
     let _length = ctx.heap[id].hidden.insert("length")
 }
 
+fn JSContext.call_arguments(ctx: JSContext, mut stack: Vec<JSValue>, count: u64, packed: bool, at: u64) -> Vec<JSValue> fails { JsError } {
+    let tail = if packed { pop_value(mut stack)? } else { JSValue.Undefined }
+    if count > stack.len() { fail JsError { message: "Missing arguments", offset: at } }
+    let args = stack.slice(stack.len()-count,stack.len())
+    for _i in 0..count { let _arg = pop_value(mut stack)? }
+    if tail is .Object { id } {
+        if count+ctx.heap[id].length > 65535 { fail JsError { category: "RangeError", message: "Too many arguments", offset: at } }
+        // The temporary tail is dense and never exposed to script code.
+        for i in 0..ctx.heap[id].length {
+            args.push(ctx.heap[id].fields.lookup("$i") ?? JSValue.Undefined)
+        }
+    }
+    args
+}
+
 fn JSContext.apply_args(mut ctx: JSContext, list: JSValue, depth: u64, at: u64) -> Vec<JSValue> fails { JsError } {
     if list is .Null || list is .Undefined { return [] }
     if !reference_value(list) { fail JsError { message: "Expected array-like object", offset: at } }
@@ -104,23 +119,9 @@ fn JSContext.invoke_bound(mut ctx: JSContext, id: u64, args: Vec<JSValue>, depth
 // Parse the two inputs separately so neither can close the other's delimiters.
 fn dynamic_code(parameters: str, body: str) -> Vec<Instruction> fails { JsError } {
     let names = Parser { tokens: lex(parameters)? }
-    let params: Vec<str> = []
-    while names.peek() != "" {
-        let param = names.name_token()?
-        match param {
-            "break" | "case" | "catch" | "class" | "const" | "continue" | "debugger" | "default" |
-            "delete" | "do" | "else" | "enum" | "export" | "extends" | "false" | "finally" | "for" |
-            "function" | "if" | "import" | "in" | "instanceof" | "new" | "null" | "return" | "super" |
-            "switch" | "this" | "throw" | "true" | "try" | "typeof" | "var" | "void" | "while" | "with" => {
-                fail names.error_at("Invalid parameter name")
-            }
-            _ => {}
-        }
-        params.push(param)
-        if names.peek() != "" { names.expect(",")? }
-    }
+    let (params,rest) = names.parameters("")?
     let p = Parser { tokens: lex("{\n$body\n}")? }
-    p.compile_function(params,.Ordinary)?
+    p.compile_function(params,.Ordinary,rest)?
     if p.peek() != "" { fail p.error_at("Unexpected token after function body") }
     p.code
 }

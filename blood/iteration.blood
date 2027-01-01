@@ -164,6 +164,14 @@ fn Cursor.advance(mut c: Cursor, mut ctx: JSContext, depth: u64, at: u64) -> boo
     true
 }
 
+fn JSContext.spread_into(mut ctx: JSContext, dest: JSValue, source: JSValue, depth: u64, at: u64) fails { JsError } {
+    let cursor = Cursor { scope: 0, source: source.clone(), values: true }
+    while cursor.advance(mut ctx,depth+1,at)? {
+        ctx.job_step(at)?
+        ctx.append_item(dest,cursor.current,at)?
+    }
+}
+
 fn JSContext.collect_properties(mut ctx: JSContext, name: str, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
     let source = args.get_cloned(0) ?? JSValue.Undefined
     if source is .Null || source is .Undefined { fail JsError { message: "Expected object", offset: at } }

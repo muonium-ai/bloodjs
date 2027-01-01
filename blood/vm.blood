@@ -173,9 +173,19 @@ fn JSContext.dispatch(mut ctx: JSContext, start: u64, end: u64, depth: u64, fram
                 let class_id = ctx.object_id(ctor)
                 ctx.initialize_fields(class_id,ctor,true,depth,at)?
             }
-            .SuperCall { count } => {
-                let args = stack.slice(stack.len()-count,stack.len())
-                for _i in 0..count { let _v = pop_value(mut stack)? }
+            .Hole => {
+                let id = ctx.object_id(stack[stack.len()-1])
+                if ctx.heap[id].length >= 4294967295 { fail array_length_error(at) }
+                ctx.heap[id].length += 1
+            }
+            .Append { spread } => {
+                let item = pop_value(mut stack)?
+                let dest = stack[stack.len()-1].clone()
+                if spread { ctx.spread_into(dest,item,depth,at)? }
+                else { ctx.append_item(dest,item,at)? }
+            }
+            .SuperCall { count, packed } => {
+                let args = ctx.call_arguments(mut stack,count,packed,at)?
                 let owner = ctx.resolve(scope,"this")
                 stack.push(ctx.call_super(owner,args,depth,at)?)
             }
@@ -275,10 +285,8 @@ fn JSContext.dispatch(mut ctx: JSContext, start: u64, end: u64, depth: u64, fram
                 stack.push(f)
                 pc = ins.target
             }
-            .Call { count, method, construct } => {
-                if count >= stack.len() { fail JsError { message: "Missing callee", offset: at } }
-                let args = stack.slice(stack.len()-count, stack.len())
-                for _i in 0..count { let _arg = pop_value(mut stack)? }
+            .Call { count, packed, method, construct } => {
+                let args = ctx.call_arguments(mut stack,count,packed,at)?
                 let callee = pop_value(mut stack)?
                 let receiver = if method { pop_value(mut stack)? } else { JSValue.Undefined }
                 if construct { stack.push(ctx.construct(callee,args,depth,at)?) }
@@ -296,7 +304,7 @@ pub fn JS_Eval(mut ctx: JSContext, source: str) -> JSValue fails { JsError } {
 
 pub fn JS_EvalScript(mut ctx: JSContext, source: str, path: str) -> JSValue fails { JsError } {
     let p = Parser { tokens: lex(source)?, origin: path.clone() }
-    while p.peek() != "" { p.statement()? }
+    p.declaration_body("")?
     let base = ctx.install_code(p.code)
     ctx.remaining = 1000000
     let before = ctx.functions.len()-ctx.free_functions.len()
@@ -620,7 +628,7 @@ fn JSContext.enter_call(mut ctx: JSContext, id: u64, receiver: JSValue, args: Ve
     let entry = closure.entry
     let kind = FunctionKind.Ordinary
     let frame = Scope { parent: ctx.functions[id].environment }
-    if ctx.code[entry].op.clone() is .Function { params, form, arguments } {
+    if ctx.code[entry].op.clone() is .Function { params, rest, form, arguments } {
         kind = form
         if !(form is .Arrow || form is .AsyncArrow) {
             frame.function_id = id
@@ -632,6 +640,14 @@ fn JSContext.enter_call(mut ctx: JSContext, id: u64, receiver: JSValue, args: Ve
             let _length = JS_SetProperty(mut ctx,values,"length",num(args.len().to_f64()))
             for i in 0..args.len() { let _ok = JS_SetProperty(mut ctx,values,"$i",args[i]) }
             frame.vars.insert("arguments",values)
+        }
+        if !rest.is_empty() {
+            let tail = ctx.allocate(true)
+            for i in params.len()..args.len() {
+                let index = i-params.len()
+                let _set = JS_SetProperty(mut ctx,tail,"$index",args[i])
+            }
+            frame.vars.insert(rest.clone(),tail)
         }
         for i in 0..params.len() {
             frame.vars.insert(params[i].clone(), args.get_cloned(i) ?? JSValue.Undefined)

@@ -45,6 +45,7 @@ def language_cases(tests, directory):
 
     # Run the full fixture with its own helpers and top-level assertions.
     yield tests / "mquickjs/test_loop.js"
+    yield tests / "mquickjs/test_closure.js"
 
 
 def cases():
