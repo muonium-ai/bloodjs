@@ -4,6 +4,8 @@ namespace bloodjs
 // short-circuit path must drop that reference without calling the setter.
 fn Parser.assignment(mut p: Parser, start: u64, op: str) fails { JsError } {
     let last = p.code.len()-1
+    let target_at = p.code[last].at
+    let operator_at = p.tokens[p.pos-1].at
     let store = Op.Set
     let discard = 0u64
     match p.code[last].op.clone() {
@@ -39,8 +41,12 @@ fn Parser.assignment(mut p: Parser, start: u64, op: str) fails { JsError } {
     let operation = op[0..op.len()-1].clone()
     if logical { p.emit(.ShortCircuit { op: operation.clone(), discard }) }
     p.expr(1)?
-    if !logical && op != "=" { p.emit(.Binary { op: operation }) }
+    if !logical && op != "=" {
+        p.emit(.Binary { op: operation })
+        p.code[p.code.len()-1].at = operator_at
+    }
     p.emit(store)
+    p.code[p.code.len()-1].at = target_at
     if logical { p.patch(branch) }
 }
 

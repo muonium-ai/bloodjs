@@ -1,6 +1,7 @@
 namespace bloodjs
 
 struct Scope {
+    trace_function: u64 = NO_OBJECT
     function_name: bool = false
     deletable: Set<str> = Set.new<str>()
     with_object: JSValue = .Undefined
@@ -25,6 +26,7 @@ struct Object {
     proxy: Option<ProxyData> = .None
     revoker: Option<u64> = .None
     error: bool = false
+    error_stack: str = ""
     bytes: Vec<u8> = []
     buffer: u64 = NO_OBJECT
     detached: bool = false
@@ -118,6 +120,7 @@ pub struct JSContext {
     regex_proto: u64 = 0
     heap: Vec<Object> = []
     code: Vec<Instruction> = []
+    trace: Vec<TraceFrame> = []
     output: str = ""
     remaining: u64 = 0
 }

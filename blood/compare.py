@@ -55,9 +55,14 @@ def upstream_case(directory, suite, name):
     dependencies = {
         "test_array": ("test_array_extension", "test_array_iterator"),
         "test_eval": ("test_eval2",),
+        "test_json": ("get_string_pos", "check_error_pos", "assert_json_error"),
+        "test_map": ("test_map1",),
+        "test_line_column_numbers": ("get_string_pos", "check_error_pos", "eval_error"),
     }
+    if name == "test_line_column_numbers":
+        helpers += source[source.index("var poisoned_number ="):source.index("function test_line_column_numbers(")]
     for function in (*dependencies.get(name, ()), name):
-        start = source.index(f"function {function}()")
+        start = source.index(f"function {function}(")
         end = source.index("\n}", start) + 2
         helpers += source[start:end] + "\n"
     path = directory / f"{name}.js"
@@ -70,7 +75,7 @@ def cases():
         for name in (
             "test_function", "test_enum", "test_array", "test_string", "test_math",
             "test_number", "test_eval", "test_typed_array", "test_date", "test_symbol",
-            "test_array_iterator", "test_regexp",
+            "test_array_iterator", "test_regexp", "test_json", "test_map", "test_line_column_numbers",
         ):
             yield upstream_case(Path(tmp), "builtin", name)
         for name in (

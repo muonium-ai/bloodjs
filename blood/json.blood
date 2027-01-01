@@ -73,12 +73,15 @@ fn JSContext.revive(mut ctx: JSContext, holder: JSValue, key: str, f: JSValue, d
 }
 
 fn JSContext.parse_json(mut ctx: JSContext, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
-    let source = ctx.describe(args.get_cloned(0) ?? JSValue.Undefined)
+    let source = ctx.implicit_string(args.get_cloned(0) ?? JSValue.Undefined,depth,at)?
     let parsed = try std.json.decode_value_bytes(source,128)
-    let .Ok(node) = parsed else {
-        fail JsError { category: "SyntaxError", message: "Invalid JSON", offset: at }
+    let value = match parsed {
+        .Ok(node) => ctx.import_json(node,at)?
+        .Err(err) => {
+            let (offset,message) = json_diagnostic(source,err)
+            fail ctx.syntax_error(source,offset,message,"parse")
+        }
     }
-    let value = ctx.import_json(node,at)?
     if args.len() < 2 || kind(args[1]) != "function" { return value }
     let holder = ctx.json_holder(value)
     ctx.revive(holder,"",args[1],depth,at)?
@@ -175,4 +178,61 @@ fn JSContext.stringify_json(mut ctx: JSContext, args: Vec<JSValue>, depth: u64, 
     let holder = ctx.json_holder(args.get_cloned(0) ?? JSValue.Undefined)
     if ctx.json_part(mut writer,holder,"","",depth,at)? is .Some(text) { return string(text) }
     .Undefined
+}
+
+// The decoder reports the start of malformed tokens. Inspect only that
+// token so a bad escape or incomplete exponent gets its own source column.
+fn json_diagnostic(source: str, bad: std.json.Bad) -> (u64,str) {
+    let start = bad.at
+    if bad.expected == "end of input" { return (start,"unexpected data at the end") }
+    if start >= source.len() { return (start,"Unexpected end of JSON input") }
+    let first = source.byte(start)
+    let i = start
+    if first == 34 {
+        i += 1
+        while i < source.len() {
+            let c = source.byte(i)
+            if c == 34 { return (start,"Invalid JSON") }
+            if c < 32 { return (i,"Bad control character in string literal") }
+            i += 1
+            if c != 92 || i == source.len() { continue }
+            let escape = source.byte(i)
+            i += 1
+            match escape {
+                34 | 47 | 92 | 98 | 102 | 110 | 114 | 116 => {}
+                117 => {
+                    for _digit in 0..4 {
+                        let ch = std.text.ascii_lower(byte_at(source,i))
+                        if !digit(ch) && !(ch >= 97 && ch <= 102) { return (i,"Bad Unicode escape") }
+                        i += 1
+                    }
+                }
+                _ => { return (i-1,"Bad escaped character") }
+            }
+        }
+        return (start,"Unexpected end of JSON input")
+    }
+    if first == 45 || digit(first) {
+        if first == 45 { i += 1 }
+        if !digit(byte_at(source,i)) { return (i,"Unexpected token") }
+        if source.byte(i) == 48 && digit(byte_at(source,i+1)) { return (i,"Unexpected number") }
+        while digit(byte_at(source,i)) { i += 1 }
+        if byte_at(source,i) == 46 {
+            i += 1
+            if !digit(byte_at(source,i)) { return (i,"Unterminated fractional number") }
+            while digit(byte_at(source,i)) { i += 1 }
+        }
+        if std.text.ascii_lower(byte_at(source,i)) == 101 {
+            i += 1
+            if byte_at(source,i) == 43 || byte_at(source,i) == 45 { i += 1 }
+            if !digit(byte_at(source,i)) { return (i,"Exponent part is missing a number") }
+        }
+    }
+    if std.text.is_ascii_alpha(first) || first == 93 {
+        i += 1
+        while ident(byte_at(source,i)) || digit(byte_at(source,i)) { i += 1 }
+        let token = source[start..i].clone()
+        return (start,"unexpected token: '$token'")
+    }
+    (start,"Invalid JSON")
 }

@@ -1,6 +1,6 @@
 # BloodJS compatibility with QuickJS
 
-BloodJS matched QuickJS on all 47 selected probes and 166 comparison
+BloodJS matched QuickJS on all 47 selected probes and 170 comparison
 scripts. **Full functional parity remains open.** Three of
 the six upstream test files still fail, and Test262 coverage is unmeasured.
 
@@ -12,8 +12,8 @@ and binary size at `36d7b06`. Its timing and size measurements apply to that rev
 | Check | Result |
 | --- | --- |
 | [Selected feature probes](feature_probes.py) | 47/47 matched |
-| [Comparison scripts](compare.py), including Muon JS fixtures | 166/166 matched |
-| BloodJS internal tests | 251/251 passed in each of development, release and AddressSanitizer builds |
+| [Comparison scripts](compare.py), including Muon JS fixtures | 170/170 matched |
+| BloodJS internal tests | 255/255 passed in each of development, release and AddressSanitizer builds |
 | Complete upstream QuickJS test files exercised | 3/6 passed |
 | ECMAScript Test262 | Unmeasured |
 
@@ -22,10 +22,13 @@ language file. Running them separately covers tagged templates, function
 parameters and names, class and constructor behavior, numeric literals,
 optional calls, arrow parsing and `delete` while the full file still fails.
 
-The comparison runner also checks 12 complete functions from the built-in
+The comparison runner also checks 15 complete functions from the built-in
 suite independently, including `test_function()`, `test_array()`, `test_math()`,
-`test_eval()` and `test_regexp()`. The
-Unicode generator also checks all 874 property aliases on sample text against
+`test_eval()`, `test_regexp()`, `test_json()`, `test_map()` and
+`test_line_column_numbers()`. The last of these runs separately because the
+full suite stops at a QuickJS host API call before reaching it.
+
+The Unicode generator checks all 874 property aliases on sample text against
 QuickJS. This covers character properties. Unicode properties of strings
 such as `RGI_Emoji` remain unsupported.
 
@@ -39,7 +42,7 @@ JavaScript behavior that matches QuickJS.
 | --- | --- |
 | [test_bigint.js](../tests/test_bigint.js) | Passed |
 | [test_language.js](../tests/test_language.js) | Expected `;` at byte 16194 in a `using` declaration |
-| [test_builtin.js](../tests/test_builtin.js) | Cannot read property at byte 18370 when JSON error checks call `e.stack.split()` |
+| [test_builtin.js](../tests/test_builtin.js) | `std` is undefined at byte 30963 when `test_weak_map()` calls `std.gc()` |
 | [test_closure.js](../tests/test_closure.js) | Passed |
 | [test_loop.js](../tests/test_loop.js) | Passed |
 | [test_intl.js](../tests/test_intl.js) | `Intl` is undefined at byte 2129 |
@@ -50,7 +53,8 @@ to uncover any remaining cases.
 ## Roadmap
 
 1. **Pass all six upstream files.** Next address resource management with `using` in the
-   language suite, error stack positions in the built-ins suite and `Intl`.
+   language suite, the `std.gc()` host call in the built-ins suite and `Intl`.
+   BloodJS currently supports host-initiated collection between evaluations.
 2. Establish a Test262 baseline. Record the suite revision, enabled features,
    passes, failures, skips and timeouts so future runs are comparable.
 3. Use failures to prioritize ECMAScript work. Known gaps include computed

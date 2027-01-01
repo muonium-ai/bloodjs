@@ -26,6 +26,7 @@ priv fn eval_code(source: str, strict: bool, origin: str, enclosing: FunctionKin
     let p = Parser { source: source.clone(), tokens: lex(source)?, strict, origin: origin.clone(), evaluating: true, enclosing, allow_target }
     p.declaration_body("")?
     // The entry jump carries effective strictness including source directives.
+    p.locate("<input>")
     let isolated = p.code[0].strict
     EvalProgram { code: p.code, declarations: p.declarations, strict: isolated }
 }
@@ -73,7 +74,10 @@ fn JSContext.eval_source(mut ctx: JSContext, args: Vec<JSValue>, scope: u64, fra
     if id < ctx.functions.len() && ctx.code[ctx.functions[id].entry].op is .Function { form, .. } { enclosing = form }
     let program = match try eval_code(source,strict,origin,enclosing,id < ctx.functions.len()) {
         .Ok(script) => script.clone()
-        .Err(err) => { fail JsError { category: "SyntaxError", message: err.message.clone(), offset: err.offset, fatal: err.fatal } }
+        .Err(err) => {
+            if err.fatal { fail err.clone() }
+            fail ctx.syntax_error(source,err.offset,err.message,"")
+        }
     }
     let isolated = program.strict
     let local = ctx.eval_scope(program.declarations,scope,frame,isolated,at)?

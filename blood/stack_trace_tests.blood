@@ -1,0 +1,28 @@
+namespace bloodjs
+
+test "JSON syntax failures identify invalid escapes and code point columns" {
+    assert evaluate("try{JSON.parse('\\n\\\"  \\\\x\\\"')}catch(e){[e.fileName,e.lineNumber,e.columnNumber,e.message].join()}")? == "<input>,2,5,Bad escaped character"
+    assert evaluate("try{JSON.parse('[\\\"😺\\\",]')}catch(e){e.stack.split('\\n')[0]}")? == "    at <input>:1:6"
+    assert evaluate("JSON.parse({toString(){return '42'}})")? == "42"
+}
+
+test "nested errors retain their creation stack across catches and rethrows" {
+    assert evaluate("function a(){throw Error('x')} function b(){try{a()}catch(e){throw e}}try{b()}catch(e){let s=e.stack.split('\\n');s.length===4&&s[0].includes('at a (')&&s[1].includes('at b (')}")? == "true"
+    assert evaluate("let e=new Error();e.stack='replacement';[e.stack,Object.hasOwn(e,'stack'),Object.keys(e)].join()")? == "replacement,true,stack"
+    assert evaluate("try{Error().stack=2}catch(e){e instanceof TypeError}")? == "true"
+}
+
+test "function and error locations survive bytecode relocation" {
+    let ctx = JS_NewContext()
+    let _dead = JS_Eval(mut ctx,"(function(){})")?
+    let _load = JS_EvalScript(mut ctx,"\r\n  function f(){\n    null.x\n  }","src/sample.js")?
+    let _gc = JS_RunGC(mut ctx,[])
+    assert JS_ToString(JS_Eval(mut ctx,"[f.fileName,f.lineNumber,f.columnNumber].join()")?) == "src/sample.js,2,3"
+    assert JS_ToString(JS_Eval(mut ctx,"try{f()}catch(e){e.stack.split('\\n')[0]}")?) == "    at f (src/sample.js:3:9)"
+}
+
+test "eval syntax errors and runtime frames use distinct source locations" {
+    assert evaluate("try{eval('\\n  /*')}catch(e){[e.name,e.fileName,e.lineNumber,e.columnNumber,Object.keys(e).length].join()}")? == "SyntaxError,<input>,2,3,0"
+    assert evaluate("function f(){return eval('Error()')}f().stack.split('\\n')[0]")? == "    at <eval> (<input>:1:6)"
+    assert evaluate("typeof Math.max.lineNumber")? == "undefined"
+}

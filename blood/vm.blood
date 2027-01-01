@@ -58,9 +58,28 @@ fn JSContext.region(mut ctx: JSContext, start: u64, end: u64, depth: u64, frame_
 }
 
 fn JSContext.run_region(mut ctx: JSContext, start: u64, end: u64, depth: u64, frame_id: u64, root: u64, mut state: Continuation) -> Completion fails { JsError } {
+    // An eval script can share its caller's var frame but has its own
+    // source and stack label. Protected blocks inherit the current label.
+    let function = ctx.scopes[frame_id].trace_function
+    if root != frame_id {
+        function = NO_OBJECT
+        if !ctx.trace.is_empty() {
+            let parent = ctx.trace[ctx.trace.len()-1]
+            if ctx.code[parent.pc].op is .Try { .. } { function = parent.function }
+        }
+    }
+    ctx.trace.push(TraceFrame { pc: start, function })
+    defer { let _frame = try ctx.trace.pop() }
     let cursors: Vec<Cursor> = []
     let flow = try ctx.dispatch(start,end,depth,frame_id,root,mut state,mut cursors)
-    if flow is .Err(err) && err.fatal { fail err.clone() }
+    if flow is .Err(err) {
+        if err.fatal { fail err.clone() }
+        if err.thrown.is_none() {
+            let failure = err.clone()
+            failure.thrown = .Some(ctx.make_error(err.category,err.message))
+            flow = .Err(failure)
+        }
+    }
     // A return or exception bypasses CloseIterator. Close inner loops first
     // and keep an original throw if cleanup also throws.
     while (try cursors.pop()).ok() is .Some(cursor) {
@@ -102,6 +121,7 @@ fn JSContext.dispatch(mut ctx: JSContext, start: u64, end: u64, depth: u64, fram
         }
     }
     while pc < end {
+        ctx.trace[ctx.trace.len()-1].pc = pc
         let ins = ctx.code[pc].clone()
         let at = ins.at
         if ctx.remaining == 0 { fail JsError { message: "Instruction limit", fatal: true, offset: at } }
@@ -304,6 +324,7 @@ pub fn JS_Eval(mut ctx: JSContext, source: str) -> JSValue fails { JsError } {
 pub fn JS_EvalScript(mut ctx: JSContext, source: str, path: str) -> JSValue fails { JsError } {
     let p = Parser { source: source.clone(), tokens: lex(source)?, origin: path.clone() }
     p.declaration_body("")?
+    p.locate(if path.is_empty() { "<cmdline>" } else { path.clone() })
     ctx.remaining = 1000000
     ctx.run_script(p.code,0,0,0)?
 }
@@ -611,6 +632,14 @@ fn JSContext.invoke_native(mut ctx: JSContext, name: str, receiver: JSValue, arg
     "hypot" => ctx.hypot(args,depth,at)?
     "sumPrecise" => ctx.sum_precise(args.get_cloned(0) ?? JSValue.Undefined,depth,at)?
     "FunctionPrototype" => .Undefined
+    "fileName" | "lineNumber" | "columnNumber" => ctx.function_position(receiver,name)
+    "errorStack" => if ctx.is_error(receiver) { string(ctx.heap[ctx.object_id(receiver)].error_stack) } else { .Undefined }
+    "setErrorStack" => {
+        let value = args.get_cloned(0) ?? JSValue.Undefined
+        if !ctx.is_error(receiver) || kind(value) != "string" { fail JsError { message: "Expected error and stack string", offset: at } }
+        if !JS_SetProperty(mut ctx,receiver,"stack",value) { fail JsError { message: "Cannot write stack", offset: at } }
+        .Undefined
+    }
     "functionString" => ctx.function_string(receiver,at)?
     "call" | "apply" | "bind" => ctx.function_method(name,receiver,args,depth,at)?
     "next" | "throw" | "return" => {
@@ -798,7 +827,7 @@ fn JSContext.enter_call(mut ctx: JSContext, id: u64, receiver: JSValue, args: Ve
     let closure = ctx.functions[id]
     let entry = closure.entry
     let kind = FunctionKind.Ordinary
-    let frame = Scope { parent: ctx.functions[id].environment }
+    let frame = Scope { parent: ctx.functions[id].environment, trace_function: id }
     if ctx.code[entry].op.clone() is .Function { params, form, arguments, .. } {
         kind = form
         if !(form is .Arrow || form is .AsyncArrow) {

@@ -39,7 +39,7 @@ enum Op {
     Function { params: Parameters, form: FunctionKind, arguments: bool, source: str }, Call { count: u64, packed: bool, method: bool, construct: bool }, Return
 }
 
-struct Instruction { strict: bool = false, op: Op, target: u64 = 0, at: u64 }
+struct Instruction { file: str = "", position: SourcePosition = SourcePosition {}, strict: bool = false, op: Op, target: u64 = 0, at: u64 }
 struct Loop {
     update: u64
     blocks: u64
@@ -228,12 +228,13 @@ fn Parser.primary(mut p: Parser) fails { JsError } {
                 p.code[last].op = .DeleteName { name }
             } else if p.code[last].op is .Private { .. } { fail p.error_at("Cannot delete a private member") }
             else { p.emit(.Drop); p.emit(.Push { value: boolean(true) }) }
-        } else { p.update(start,t,true)? }
+        } else { p.update(start,t,true,begin)? }
     } else if t == "+" || t == "-" || t == "!" || t == "~" || t == "void" || t == "typeof" {
         p.pos += 1
         p.expr(14)?
         if p.peek() == "**" { fail p.error_at("Parenthesize the unary exponentiation base") }
         p.emit(.Unary { op: t.clone() })
+        p.code[p.code.len()-1].at = begin
     } else if t == "[" || t == "{" {
         let array = t == "["
         let end = if array { "]" } else { "}" }
@@ -341,6 +342,7 @@ fn Parser.primary(mut p: Parser) fails { JsError } {
             construct = false
             member = false
         }
+        let access = p.tokens[p.pos].at
         let guarded = p.eat("?.")
         if guarded {
             let receiver = (member || super_member) && p.peek() == "("
@@ -356,6 +358,7 @@ fn Parser.primary(mut p: Parser) fails { JsError } {
                 let key = p.name_token()?
                 p.emit(.Push { value: string(key) })
                 p.emit(.Get)
+                p.code[p.code.len()-1].at = access
             }
             super_member = false
             member = true
@@ -363,6 +366,7 @@ fn Parser.primary(mut p: Parser) fails { JsError } {
             p.sequence()?
             p.expect("]")?
             p.emit(.Get)
+            p.code[p.code.len()-1].at = access
             super_member = false
             member = true
         } else if p.eat("(") {
@@ -393,6 +397,7 @@ fn Parser.primary(mut p: Parser) fails { JsError } {
                 p.emit(.EvalCall { count, packed, origin: p.origin.clone() })
             }
             else { p.emit(.Call { count, packed, method: method || super_member, construct }) }
+            p.code[p.code.len()-1].at = access
             super_call = false
             super_member = false
             construct = false
@@ -406,7 +411,7 @@ fn Parser.primary(mut p: Parser) fails { JsError } {
             if !optional.is_empty() { fail p.error_at("Invalid optional update") }
             let op = p.peek()
             p.pos += 1
-            p.update(start,op,false)?
+            p.update(start,op,false,access)?
             break
         } else { break }
     }
@@ -416,7 +421,7 @@ fn Parser.primary(mut p: Parser) fails { JsError } {
     }
 }
 
-fn Parser.update(mut p: Parser, start: u64, op: str, prefix: bool) fails { JsError } {
+fn Parser.update(mut p: Parser, start: u64, op: str, prefix: bool, at: u64) fails { JsError } {
     let last = p.code.len()-1
     if p.code[last].op.clone() is .Private { name, action: .Read } {
         p.code[last].op = .Private { name, action: .Update { increment: op == "++", prefix } }
@@ -433,6 +438,7 @@ fn Parser.update(mut p: Parser, start: u64, op: str, prefix: bool) fails { JsErr
     if last != start { fail p.error_at("Invalid update") }
     let .Load { name } = p.code[last].op.clone() else { fail p.error_at("Expected variable or property") }
     p.emit(.Unary { op: "numeric" })
+    p.code[p.code.len()-1].at = at
     if !prefix { p.emit(.Dup) }
     p.emit(.Unary { op: op.clone() })
     p.emit(.Store { name })
@@ -495,6 +501,7 @@ fn Parser.expr(mut p: Parser, min_prec: u64) fails { JsError } {
         if p.pos == p.stop_in { break }
         let prec = precedence(op)
         if prec < min_prec { break }
+        let operator_at = p.tokens[p.pos].at
         p.pos += 1
         if prec == 1 {
             if !logical.is_empty() { fail p.error_at("Invalid assignment target") }
@@ -521,6 +528,7 @@ fn Parser.expr(mut p: Parser, min_prec: u64) fails { JsError } {
         } else {
             p.expr(if op == "**" { prec } else { prec+1 })?
             p.emit(.Binary { op })
+            p.code[p.code.len()-1].at = operator_at
         }
     }
     p.depth -= 1
@@ -609,6 +617,7 @@ fn Parser.compile_function(mut p: Parser, begin: u64, move single: Vec<str>, for
     if arrow && p.peek() != "{" { p.expr(1)? }
     else { p.expect("{")?; p.declaration_body("}")?; p.expect("}")?; p.emit(.Push { value: .Undefined }) }
     let source = p.source[begin..p.tokens[p.pos-1].end].clone()
+    p.code[pc].at = begin
     p.code[pc].op = .Function { params, form, source, arguments: p.needs_arguments && !arrow }
     p.needs_arguments = previous || (arrow && p.needs_arguments)
     p.loop_base = base
@@ -934,10 +943,12 @@ fn Parser.class_body(mut p: Parser, begin: u64, move name: str, expression: bool
         members.push(Member { key: "constructor", shared: false })
         let pc = p.code.len()
         p.emit(.Function { params: Parameters {}, form: .Ordinary, arguments: false, source })
+        p.code[pc].at = begin
         p.emit(.Push { value: .Undefined })
         p.emit(.Return)
         p.patch(pc)
     } else if p.code[constructor_pc].op.clone() is .Function { params, form, arguments, .. } {
+        p.code[constructor_pc].at = begin
         // A constructor stringifies as its entire class declaration.
         p.code[constructor_pc].op = .Function { params, form, arguments, source }
     }

@@ -150,9 +150,9 @@ regenerate [the tables](blood/unicode_data.blood) after updating QuickJS's
 Both comparison targets build development BloodJS and C QuickJS and use
 Python 3 to compare output and final values. Module fixtures and
 `examples/hello_module.js` run with `-m` on both engines and compare output.
-Both also run 12 complete functions from this checkout’s `tests/test_builtin.js`
+Both also run 15 complete functions from this checkout’s `tests/test_builtin.js`
 with their assertion helpers and dependencies. These include the function,
-array, string, math, number, eval and RegExp tests. Override the sibling checkout
+array, string, math, number, eval, JSON, Map, RegExp and source position tests. Override the sibling checkout
 with `MUON_JS=/path/to/muon-js`. The [comparison runner](blood/compare.py)
 reads literal test cases from the Rust project's shell script. It needs
 no Rust build. It extracts eight functions from the sibling
@@ -206,6 +206,11 @@ its usual settings. To compare an existing release build, run
   `cause`. `Error.isError` distinguishes errors from objects that merely
   inherit from `Error.prototype`.
   An explicit uncaught throw preserves its value in `JsError.thrown`.
+- [Source locations](blood/stack_trace.blood) provide `Error.prototype.stack`
+  for active JavaScript calls. Script functions expose `fileName`, `lineNumber`
+  and `columnNumber`. Syntax errors from `eval` and `JSON.parse` report positions
+  relative to their input. Lines and columns start at one, and a Unicode scalar
+  counts as one column. The host API still reports UTF-8 byte offsets.
 - [Iteration](blood/iteration.blood) covers `for…in` across prototype
   chains and `for…of` over synchronous iterables. `Object.keys`, `Object.values`
   and `Object.entries` enumerate own properties in numeric-index then
@@ -433,8 +438,9 @@ primitive wrappers, built-in property metadata, strict mode and argument
 aliasing are incomplete.
 The host property helpers access data directly. Script property reads and
 writes invoke getters and setters through the VM. Property targets in
-destructuring assignments, computed binding and class keys,
-and error stack traces are unsupported.
+destructuring assignments and computed binding and class keys are unsupported.
+Stack traces omit most native frames and async callers that have already
+returned. Error messages and some source positions differ from QuickJS.
 Property enumeration snapshots keys before iteration.
 JSON parsing is limited to 128 nested containers. Serialization and
 reviver traversal share the VM depth budget. JavaScript strings containing

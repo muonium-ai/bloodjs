@@ -153,6 +153,7 @@ fn RxParser.atom(mut p: RxParser) -> RxOp fails { JsError } {
         if c == 98 || c == 66 { p.i += 2; return .Boundary { negative: c == 66 } }
         if c >= 49 && c <= 57 { p.i += 1; return .Reference { index: p.integer() } }
     }
+    if p.unicode && (p.peek() == 93 || p.peek() == 123 || p.peek() == 125) { fail rx_error(p.at) }
     if p.peek() == 42 || p.peek() == 43 || p.peek() == 63 { fail rx_error(p.at) }
     let part = p.part()?
     if part is .Range { low, .. } { return .Char { c: low } }

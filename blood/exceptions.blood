@@ -84,6 +84,8 @@ fn JSContext.init_errors(mut ctx: JSContext) {
         ctx.heap[proto].fields.insert("message",string(""))
         if name == "Error" {
             parent = proto
+            ctx.accessor(proto,"stack",true,.Native { name: "errorStack" })
+            ctx.accessor(proto,"stack",false,.Native { name: "setErrorStack" })
             ctx.heap[id].fields.insert("isError",.Native { name: "isError" })
             ctx.heap[proto].fields.insert("toString",.Native { name: "errorToString" })
         }
@@ -95,7 +97,7 @@ fn JSContext.init_errors(mut ctx: JSContext) {
 // properties, including a replaced toString method.
 fn JSContext.error_object(mut ctx: JSContext, name: str) -> JSValue {
     let proto = ctx.object_id(JS_GetProperty(ctx,.Native { name: name.clone() },"prototype"))
-    let id = ctx.store_object(Object { array: false, prototype: proto, error: true })
+    let id = ctx.store_object(Object { array: false, prototype: proto, error: true, error_stack: ctx.stack_trace() })
     .Object { id }
 }
 

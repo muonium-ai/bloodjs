@@ -192,6 +192,7 @@ fn parse_module(source: str, path: str = "") -> ModuleSource fails { JsError } {
         let local = m.exports.lookup(name) ?? ""
         if !m.locals.contains(local) { fail module_error(0,"Unknown export '$local'") }
     }
+    p.locate(path)
     m.code = p.code
     m
 }

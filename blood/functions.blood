@@ -13,6 +13,9 @@ fn JSContext.init_functions(mut ctx: JSContext) {
     ctx.scopes[0].vars.insert("Function",ctor.clone())
     ctx.heap[ctx.function_ctor].fields.insert("prototype",.Native { name: "FunctionPrototype" })
     ctx.heap[ctx.function_proto].fields.insert("constructor",ctor)
+    for key in ["fileName","lineNumber","columnNumber"] {
+        ctx.accessor(ctx.function_proto,key,true,.Native { name: key.clone() })
+    }
     ctx.heap[ctx.function_proto].fields.insert("toString",.Native { name: "functionString" })
     let _hidden = ctx.heap[ctx.function_proto].hidden.insert("toString")
     for name in ["call","apply","bind"] {
@@ -138,6 +141,9 @@ fn dynamic_code(parameters: str, body: str) -> Vec<Instruction> fails { JsError 
     let p = Parser { tokens, source }
     p.compile_function(0,[],.Ordinary,"#end")?
     if p.peek() != "" { fail p.error_at("Unexpected token after function body") }
+    p.locate("<input>")
+    // QuickJS wraps the synthesized function expression in parentheses.
+    p.code[0].position.column = 2
     p.code
 }
 
