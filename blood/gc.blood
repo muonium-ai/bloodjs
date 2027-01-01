@@ -87,6 +87,7 @@ fn Marks.trace(mut m: Marks, ctx: JSContext) {
         match edge {
             .Object { id } => {
                 m.visit(.Object { id: ctx.heap[id].prototype })
+                m.visit(.Object { id: ctx.heap[id].buffer })
                 m.visit(.Object { id: ctx.heap[id].resolver_target })
                 m.visit(.Object { id: ctx.heap[id].iter_source })
                 let t = ctx.heap[id].table
@@ -194,6 +195,9 @@ pub fn JS_RunGC(mut ctx: JSContext, roots: Vec<JSValue>) -> GCStats {
     marks.visit(.Object { id: ctx.string_ctor })
     marks.visit(.Object { id: ctx.generator_proto })
     marks.visit(.Object { id: ctx.iterator_proto })
+    for name in ctx.binary_ctors.keys_view() {
+        if ctx.binary_ctors.lookup(name) is .Some(id) { marks.visit(.Object { id }) }
+    }
     for name in ctx.collection_ctors.keys_view() {
         if ctx.collection_ctors.lookup(name) is .Some(id) { marks.visit(.Object { id }) }
     }

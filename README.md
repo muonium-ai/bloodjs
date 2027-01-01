@@ -133,7 +133,8 @@ hosts should choose a collection interval appropriate for their workload.
 Both comparison targets build development BloodJS and C QuickJS and use
 Python 3 to compare output and final values. Module fixtures and
 `examples/hello_module.js` run with `-m` on both engines and compare output.
-Override the sibling checkout
+Both also run the full `test_typed_array` function from this checkout’s
+`tests/test_builtin.js` with its assertion helpers. Override the sibling checkout
 with `MUON_JS=/path/to/muon-js`. The [comparison runner](blood/compare.py)
 reads literal test cases from the Rust project's shell script. It needs
 no Rust build. It extracts eight functions from the sibling
@@ -272,6 +273,15 @@ its usual settings. To compare an existing release build, run
   body or after a derived constructor calls `super()`. Static fields and
   static initialization blocks run once in declaration order. Field names
   currently support identifiers only.
+- [Binary storage](blood/binary.blood) supports fixed-size `ArrayBuffer`,
+  `DataView`, signed and unsigned 8/16/32-bit integer arrays, `Uint8ClampedArray`
+  and 16/32/64-bit floating-point arrays. Typed arrays use little-endian
+  storage. DataView defaults to big-endian and accepts a byte-order argument.
+  [View methods](blood/binary_methods.blood) include overlapping `set`,
+  shared `subarray`, copying `slice`, numeric sorting and iteration.
+  Transferring a buffer detaches all its views. The per-buffer limit is
+  16 MiB and each 64 bytes allocated costs one VM instruction. Resizable
+  buffers, shared memory and BigInt views are unsupported.
 - [Collections](blood/collections.blood) include `Map` and `Set` with
   insertion order, SameValueZero keys, live iterators and `forEach`.
   Loops, destructuring, spread and `Array.from` consume them directly.

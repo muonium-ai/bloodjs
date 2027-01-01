@@ -1,0 +1,61 @@
+namespace bloodjs
+
+test "typed arrays wrap and clamp numeric elements" {
+    assert evaluate("new Int8Array([255,128,256,-129]).join()")? == "-1,-128,0,127"
+    assert evaluate("new Uint8ClampedArray([-1,0.5,1.5,2.5,300,NaN]).join()")? == "0,0,2,2,255,0"
+    assert evaluate("let a=Int32Array.of(4294967295,2147483648);[a.join(),a.byteLength,a.BYTES_PER_ELEMENT].join()")? == "-1,-2147483648,8,4"
+    assert evaluate("let a=new Uint16Array(1);a[0]={valueOf(){return -1}};a[0]")? == "65535"
+    assert evaluate("let a=new Uint8Array(1);a['01']=2;a[-1]=3;a[2]=4;[Object.keys(a).join(),typeof a[-1],typeof a[2]].join()")? == "0,01,undefined,undefined"
+}
+
+test "DataView supports unaligned offsets, endian selection and floating point bits" {
+    assert evaluate("let b=new ArrayBuffer(10),d=new DataView(b,1,8);d.setUint32(1,0x12345678);[d.getUint32(1,true),new Uint8Array(b).join()].join()")? == "2018915346,0,0,18,52,86,120,0,0,0,0"
+    assert evaluate("let d=new DataView(new ArrayBuffer(8));d.setFloat64(0,-0);1/d.getFloat64(0)")? == "-Infinity"
+    assert evaluate("let d=new DataView(new ArrayBuffer(8));d.setFloat32(0,-2.5,true);d.setFloat16(4,1.5);[d.getFloat32(0,true),d.getUint16(4)].join()")? == "-2.5,15872"
+    assert evaluate("let b=new ArrayBuffer(4);new Int16Array(b)[0]=-2;new DataView(b).getInt16(0,true)")? == "-2"
+}
+
+test "half precision rounds ties to even and preserves all non-NaN encodings" {
+    for i in 0u64..65536u64 {
+        let n = half_number(i)
+        if n == n { assert half_bits(n) == i }
+    }
+    assert half_bits(1.00048828125) == 15360
+    assert half_bits(1.00146484375) == 15362
+    assert half_bits(65520.0) == 31744
+}
+
+test "typed copies respect shared storage, overlap and internal lengths" {
+    assert evaluate("let a=Uint8Array.of(1,2,3,4);a.set(a.subarray(0,3),1);a.join()")? == "1,1,2,3"
+    assert evaluate("let a=Uint16Array.of(1,2,3);let b=a.slice(1),c=a.subarray(-2);a[1]=8;[b[0],c[0],b.buffer===a.buffer,c.byteOffset].join()")? == "2,8,false,2"
+    assert evaluate("let a=Uint8Array.of(1,2);Object.defineProperty(a,'length',{value:100});new Uint8Array(a).join()")? == "1,2"
+    assert evaluate("let a=new Uint8Array([1,2,3]);a.set(new Uint16Array(a.buffer,0,1),1);a.join()")? == "1,1,3"
+    assert evaluate("let a=new Uint8Array(1);[Reflect.defineProperty(a,'0',{value:258}),a[0],delete a[0],Reflect.defineProperty(a,'1',{value:1})].join()")? == "true,2,false,false"
+}
+
+test "binary constructors and accesses reject invalid bounds" {
+    for src in ["new ArrayBuffer(-1)","new Float64Array(Infinity)","new Uint16Array(new ArrayBuffer(3))","new Int32Array(new ArrayBuffer(12),1)","new DataView(new ArrayBuffer(2),1,2)","new DataView(new ArrayBuffer(8)).getFloat64(1)","new Uint8Array(2).set([1,2],1)"] {
+        assert evaluate("try{$src}catch(e){e instanceof RangeError}")? == "true"
+    }
+    assert evaluate("try{Uint8Array(1)}catch(e){e instanceof TypeError}")? == "true"
+    assert evaluate("try{new DataView({})}catch(e){e instanceof TypeError}")? == "true"
+}
+
+test "views retain buffers across collection and transfer invalidates aliases" {
+    let ctx = JS_NewContext()
+    let _init = JS_Eval(mut ctx,"let a=new Uint8Array([1,2,3]).subarray(1)")?
+    let _gc = JS_RunGC(mut ctx,[])
+    let view = JS_Eval(mut ctx,"a")?
+    assert JS_ToString(JS_GetProperty(ctx,view,"byteLength")) == "2"
+    assert JS_ToString(JS_Eval(mut ctx,"let b=a.buffer,d=new DataView(b),c=b.transfer(4);[a.length,b.byteLength,b.detached,new Uint8Array(c).join()].join()")?) == "0,0,true,1,2,3,0"
+    assert JS_ToString(JS_Eval(mut ctx,"try{d.getUint8(0)}catch(e){e instanceof TypeError}")?) == "true"
+    assert evaluate("let b=new ArrayBuffer(4),v=new DataView(b);try{v.setInt32(0,{valueOf(){b.transfer();return 1}})}catch(e){e instanceof TypeError}")? == "true"
+}
+
+test "typed arrays participate in iteration, callbacks and numeric sorting" {
+    assert evaluate("let n=0,a=new Uint8Array(3);a.fill({valueOf(){return ++n}});[n,a.join()].join()")? == "1,1,1,1"
+    assert evaluate("let a=Uint8Array.of(1,2),i=a.entries();i.next();a[1]=4;[...i][0].join()")? == "1,4"
+    assert evaluate("let a=Uint8Array.from(new Set([3,1,2]));let [x,...xs]=a;[x,xs.join(),a.reduce((s,v)=>s+v,0)].join()")? == "3,1,2,6"
+    assert evaluate("let a=Uint8Array.of(255,1,2).map(x=>x+1).filter(x=>x);a instanceof Uint8Array&&a.join()==='2,3'")? == "true"
+    assert evaluate("let a=Float64Array.of(10,0,NaN,2,-0).sort();[1/a[0],1/a[1],a.join()].join()")? == "-Infinity,Infinity,0,0,2,10,NaN"
+}

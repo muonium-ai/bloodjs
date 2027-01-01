@@ -128,6 +128,11 @@ fn JSContext.property_names(ctx: JSContext, obj: JSValue, mode: KeyMode) -> Vec<
         for i in 0..length { keys.push("$i") }
     }
     while id < ctx.heap.len() {
+        if ctx.heap[id].width > 0 {
+            for i in 0..ctx.heap[id].length {
+                if seen.insert("$i") { keys.push("$i") }
+            }
+        }
         let numbers: Vec<u64> = []
         let names: Vec<str> = []
         for key in ctx.heap[id].fields.keys_view() {
@@ -184,6 +189,13 @@ fn Cursor.advance(mut c: Cursor, mut ctx: JSContext, depth: u64, at: u64) -> boo
         let step = ctx.generator_step(id,"next",.Undefined,depth,at)?
         c.current = step.value.clone()
         return !step.done
+    }
+    if id < ctx.heap.len() && ctx.heap[id].width > 0 {
+        if ctx.heap[ctx.heap[id].buffer].detached { fail JsError { message: "Detached buffer", offset: at } }
+        if c.index >= ctx.heap[id].length { return false }
+        c.current = ctx.read_element(id,c.index)
+        c.index += 1
+        return true
     }
     if id >= ctx.heap.len() || !ctx.heap[id].array { fail JsError { message: "Value is not iterable", offset: at } }
     // An exhausted array iterator stays done even if a later default

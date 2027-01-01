@@ -38,6 +38,7 @@ fn Object.enumerable(obj: Object, key: str) -> bool {
 
 fn JSContext.delete_property(mut ctx: JSContext, id: u64, key: str) -> bool {
     if !ctx.owns(id,key) { return true }
+    if ctx.heap[id].width > 0 && typed_index(key).is_some() { return false }
     if !ctx.heap[id].attributes(key).configurable { return false }
     let _old = ctx.heap[id].fields.shift_remove(key)
     let _hidden = ctx.heap[id].hidden.remove(key)
@@ -100,6 +101,17 @@ fn JSContext.define_property(mut ctx: JSContext, obj: JSValue, key: str, desc: M
     let id = ctx.object_id(obj)
     let length = ctx.heap[id].array && key == "length"
     let value = desc.lookup("value") ?? JSValue.Undefined
+    if ctx.heap[id].width > 0 && typed_index(key) is .Some(i) {
+        if i >= ctx.heap[id].length || desc.contains("get") || desc.contains("set") { return false }
+        for flag in ["enumerable","configurable","writable"] {
+            if desc.lookup(flag) is .Some(v) && !truth(v) { return false }
+        }
+        if desc.contains("value") {
+            let n = number(ctx.primitive(value,false,depth+1,at)?)
+            ctx.write_element(id,i,n)
+        }
+        return true
+    }
     if length && desc.contains("value") {
         let n = number(ctx.primitive(value,false,depth+1,at)?)
         if !(n >= 0.0 && n <= 4294967295.0 && n == std.f64.trunc(n)) { fail array_length_error(at) }
@@ -211,6 +223,10 @@ fn JSContext.reflect_call(mut ctx: JSContext, name: str, args: Vec<JSValue>, dep
     if reflect && id >= ctx.heap.len() { fail JsError { message: "Expected object target", offset: at } }
     match op {
         "preventExtensions" | "isExtensible" | "freeze" | "seal" | "isFrozen" | "isSealed" => {
+            if (op == "freeze" || op == "seal") && id < ctx.heap.len() && ctx.heap[id].width > 0 && ctx.heap[id].length > 0 {
+                ctx.heap[id].extensible = false
+                fail JsError { message: "Cannot lock typed array elements", offset: at }
+            }
             return ctx.integrity(op,obj,id,reflect)
         }
         _ => {}

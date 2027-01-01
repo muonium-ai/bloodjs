@@ -16,6 +16,12 @@ struct Scope {
 struct Initializer { name: str, function_id: u64 }
 
 struct Object {
+    bytes: Vec<u8> = []
+    buffer: u64 = NO_OBJECT
+    detached: bool = false
+    offset: u64 = 0
+    width: u64 = 0
+    format: str = ""
     flags: Map<str,Attributes> = Map.new<str,Attributes>()
     extensible: bool = true
     table: u64 = NO_OBJECT
@@ -52,6 +58,7 @@ struct Object {
 }
 
 pub struct JSContext {
+    binary_ctors: Map<str,u64> = Map.new<str,u64>()
     tables: Vec<Collection> = []
     collection_ctors: Map<str,u64> = Map.new<str,u64>()
     iterator_proto: u64 = 0
@@ -101,6 +108,7 @@ pub fn JS_NewContext() -> JSContext {
     ctx.init_regex()
     ctx.init_promises()
     ctx.init_collections()
+    ctx.init_binary()
     ctx.init_functions()
     ctx.generator_proto = ctx.store_object(Object { array: false, prototype: OBJECT_PROTO })
     for name in ["next","throw","return"] {
@@ -135,8 +143,13 @@ fn JSContext.allocate(mut ctx: JSContext, array: bool) -> JSValue {
 pub fn JS_GetProperty(ctx: JSContext, obj: JSValue, key: str) -> JSValue {
     let id = ctx.object_id(obj)
     if id < ctx.heap.len() {
+        if ctx.heap[id].width > 0 && typed_index(key) is .Some(i) { return ctx.read_element(id,i) }
         let owner = ctx.owner(id,key)
         if owner >= ctx.heap.len() { return .Undefined }
+        if !ctx.heap[id].format.is_empty() && ctx.heap[owner].getters.lookup(key) is .Some(.Native { name }) &&
+            (name.starts_with("typed.") || name.starts_with("DataView.") || name.starts_with("ArrayBuffer.")) {
+            return ctx.binary_metadata(id,key)
+        }
         if owner == ctx.regex_proto && ctx.heap[id].regex is .Some(re) {
             let value = re.property(key)
             if !(value is .Undefined) { return value }
@@ -190,6 +203,10 @@ pub fn JS_GetProperty(ctx: JSContext, obj: JSValue, key: str) -> JSValue {
 pub fn JS_SetProperty(mut ctx: JSContext, obj: JSValue, key: str, value: JSValue) -> bool {
     let id = ctx.object_id(obj)
     if id >= ctx.heap.len() || ctx.heap[id].module_namespace { return false }
+    if ctx.heap[id].width > 0 && typed_index(key) is .Some(i) {
+        ctx.write_element(id,i,number(value))
+        return true
+    }
     if !ctx.heap[id].attributes(key).writable || (!ctx.heap[id].extensible && !ctx.owns(id,key)) { return false }
     ctx.put_data(id,key,value)
 }

@@ -1,7 +1,14 @@
 namespace bloodjs
 
-fn JSContext.array_after(mut ctx: JSContext, a: JSValue, b: JSValue, compare: JSValue, depth: u64, at: u64) -> bool fails { JsError } {
+fn JSContext.array_after(mut ctx: JSContext, a: JSValue, b: JSValue, compare: JSValue, numeric: bool, depth: u64, at: u64) -> bool fails { JsError } {
     ctx.job_step(at)?
+    if numeric && compare is .Undefined {
+        let x = number(a)
+        let y = number(b)
+        if x != x { return y == y }
+        if x == 0.0 && y == 0.0 { return std.f64.to_bits(x) < std.f64.to_bits(y) }
+        return x > y
+    }
     if compare is .Undefined {
         if a is .Units { .. } || b is .Units { .. } { return unit_compare(a,b) > 0 }
         return utf16_after(JS_ToString(a),JS_ToString(b))
@@ -14,6 +21,7 @@ fn JSContext.array_after(mut ctx: JSContext, a: JSValue, b: JSValue, compare: JS
 // tie preserves input order. Undefined entries precede holes at the end.
 fn JSContext.array_sort(mut ctx: JSContext, id: u64, compare: JSValue, depth: u64, at: u64) -> JSValue fails { JsError } {
     if !(compare is .Undefined) && kind(compare) != "function" { fail JsError { message: "Expected comparator", offset: at } }
+    let numeric = ctx.heap[id].width > 0
     let length = ctx.heap[id].length
     let items: Vec<JSValue> = []
     let missing = 0u64
@@ -33,7 +41,7 @@ fn JSContext.array_sort(mut ctx: JSContext, id: u64, compare: JSValue, depth: u6
             let left = start
             let right = mid
             while left < mid || right < end {
-                if left == mid || (right < end && ctx.array_after(items[left],items[right],compare,depth,at)?) {
+                if left == mid || (right < end && ctx.array_after(items[left],items[right],compare,numeric,depth,at)?) {
                     merged.push(items[right].clone())
                     right += 1
                 } else {

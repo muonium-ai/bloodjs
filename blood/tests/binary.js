@@ -1,0 +1,20 @@
+const buf = new ArrayBuffer(16);
+const bytes = new Uint8Array(buf);
+const view = new DataView(buf, 1, 12);
+view.setUint16(0, 0xabcd);
+view.setInt32(2, -2, true);
+view.setFloat32(6, 1.5);
+print(bytes.join(), view.getUint16(0, true), view.getInt32(2, true), view.getFloat32(6));
+print(ArrayBuffer.isView(bytes), ArrayBuffer.isView(view), ArrayBuffer.isView(buf));
+const a = Uint16Array.from([1, 2, 3, 4], x => x * 10);
+const copy = a.slice(1);
+const shared = a.subarray(1);
+a.set(a.subarray(0, 3), 1);
+print(a.join(), copy.join(), shared.join(), shared.byteOffset, shared.buffer === a.buffer);
+print([...a].join(), a.map(x => x + 1).filter(x => x > 11).join());
+print(new Float64Array([NaN, 10, 2, -2]).sort().join());
+print(new Float16Array([0.5, 1.5, 65504, 65520]).join());
+print(Reflect.ownKeys(a).join(), Reflect.deleteProperty(a, 0), Reflect.set(a, 20, 10));
+const moved = buf.transfer(20);
+print(buf.detached, bytes.length, typeof bytes[0], moved.byteLength, new Uint8Array(moved)[1]);
+try { view.getInt8(0); } catch (e) { print(e instanceof TypeError); }

@@ -195,7 +195,7 @@ fn JSContext.collection_method(mut ctx: JSContext, name: str, receiver: JSValue,
 
 fn JSContext.sync_iterable(ctx: JSContext, source: JSValue) -> bool {
     let id = ctx.object_id(source)
-    kind(source) == "string" || (id < ctx.heap.len() && (ctx.heap[id].array || ctx.heap[id].generator ||
+    kind(source) == "string" || (id < ctx.heap.len() && (ctx.heap[id].array || ctx.heap[id].width > 0 || ctx.heap[id].generator ||
         !ctx.heap[id].iter_kind.is_empty() || (ctx.heap[id].table != NO_OBJECT && !ctx.tables[ctx.heap[id].table].weak)))
 }
 
@@ -206,6 +206,24 @@ fn JSContext.collection_step(mut ctx: JSContext, id: u64, start: u64, at: u64) -
     let source = if explicit { ctx.heap[id].iter_source } else { id }
     let done = Step { done: true, value: .Undefined }
     if source == NO_OBJECT { return (done,NO_OBJECT) }
+    if ctx.heap[source].width > 0 {
+        if ctx.heap[ctx.heap[source].buffer].detached { fail JsError { message: "Detached buffer", offset: at } }
+        let index = ctx.heap[id].length
+        if index >= ctx.heap[source].length {
+            ctx.heap[id].iter_source = NO_OBJECT
+            return (done,NO_OBJECT)
+        }
+        ctx.heap[id].length += 1
+        let value = ctx.read_element(source,index)
+        if ctx.heap[id].iter_kind == "keys" { value = num(index.to_f64()) }
+        if ctx.heap[id].iter_kind == "entries" {
+            let pair = ctx.allocate(true)
+            ctx.append_item(pair,num(index.to_f64()),at)?
+            ctx.append_item(pair,value,at)?
+            value = pair
+        }
+        return (Step { value, done: false },index+1)
+    }
     let t = ctx.heap[source].table
     if t == NO_OBJECT || ctx.tables[t].weak { fail JsError { message: "Not iterable", offset: at } }
     let mode = if explicit { ctx.heap[id].iter_kind.clone() } else if ctx.tables[t].keyed { "entries" } else { "values" }

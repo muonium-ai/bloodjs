@@ -1,0 +1,219 @@
+namespace bloodjs
+
+// Fixed-size storage. Views keep a heap handle, never a pointer into a Vec.
+const MAX_BUFFER: u64 = 16777216
+
+fn binary_range(at: u64) -> JsError {
+    JsError { category: "RangeError", message: "Invalid buffer length or offset", offset: at }
+}
+
+fn element_width(format: str) -> u64 {
+    match format {
+        "Uint8" | "Int8" | "Uint8Clamped" => 1
+        "Uint16" | "Int16" | "Float16" => 2
+        "Uint32" | "Int32" | "Float32" => 4
+        "Float64" => 8
+        _ => 0
+    }
+}
+
+fn round_even(x: f64) -> u64 {
+    let n = std.f64.floor(x).to_u64()
+    let fraction = x-n.to_f64()
+    if fraction > 0.5 || (fraction == 0.5 && n%2 == 1) { n+1 } else { n }
+}
+
+// Round binary64 directly to binary16 to avoid double rounding via f32.
+fn half_bits(n: f64) -> u64 {
+    if n != n { return 32256 }
+    let sign = (std.f64.to_bits(n) >> 63)*32768
+    let x = std.f64.abs(n)
+    if x >= 65520.0 { return sign+31744 }
+    if x < 0.00006103515625 { return sign+round_even(x*16777216.0) }
+    let exponent = std.f64.to_bits(x) >> 52
+    let scale = std.f64.from_bits(exponent << 52)
+    sign+(exponent-1009)*1024+round_even(x/scale*1024.0)
+}
+
+fn half_number(bits: u64) -> f64 {
+    let sign = if bits >= 32768 { -1.0 } else { 1.0 }
+    let exp = bits/1024%32
+    let mantissa = bits%1024
+    if exp == 31 { return if mantissa == 0 { sign*std.f64.INFINITY } else { std.f64.NAN } }
+    if exp == 0 { return sign*mantissa.to_f64()/16777216.0 }
+    sign*std.f64.from_bits((exp+1008) << 52)*(1.0+mantissa.to_f64()/1024.0)
+}
+
+fn element_bits(format: str, value: f64) -> u64 {
+    match format {
+        "Float64" => std.f64.to_bits(value)
+        "Float32" => std.f32.to_bits(value.to_f32()).to_u64()
+        "Float16" => half_bits(value)
+        "Uint8Clamped" => if !(value > 0.0) { 0 } else if value >= 255.0 { 255 } else { round_even(value) }
+        _ => uint32(value)
+    }
+}
+
+fn read_bytes(bytes: Vec<u8>, offset: u64, format: str, little: bool) -> f64 {
+    let width = element_width(format)
+    let bits = 0u64
+    for i in 0..width {
+        let j = if little { width-1-i } else { i }
+        bits = (bits << 8)+bytes[offset+j].to_u64()
+    }
+    match format {
+        "Float64" => std.f64.from_bits(bits)
+        "Float32" => std.f32.from_bits(bits.to_u32()).to_f64()
+        "Float16" => half_number(bits)
+        "Int32" => int32(bits)
+        "Int16" => if bits >= 32768 { bits.to_f64()-65536.0 } else { bits.to_f64() }
+        "Int8" => if bits >= 128 { bits.to_f64()-256.0 } else { bits.to_f64() }
+        _ => bits.to_f64()
+    }
+}
+
+fn write_bytes(mut bytes: Vec<u8>, offset: u64, format: str, value: f64, little: bool) {
+    let width = element_width(format)
+    let bits = element_bits(format,value)
+    for i in 0..width {
+        let j = if little { i } else { width-1-i }
+        bytes[offset+j] = (bits%256).to_u8()
+        bits = bits >> 8
+    }
+}
+
+fn JSContext.init_binary(mut ctx: JSContext) {
+    let formats = ["Uint8","Int8","Uint8Clamped","Uint16","Int16","Uint32","Int32","Float16","Float32","Float64","ArrayBuffer","DataView"]
+    for format in formats {
+        let width = element_width(format)
+        let name = if width == 0 { format.clone() } else { "${format}Array" }
+        let ctor = ctx.store_object(Object { array: false, native_name: name.clone(), prototype: OBJECT_PROTO })
+        let proto = ctx.store_object(Object { array: false, prototype: OBJECT_PROTO })
+        ctx.binary_ctors.insert(name.clone(),ctor)
+        ctx.function_info(ctor,name,if format == "ArrayBuffer" { 1.0 } else { 3.0 })
+        ctx.scopes[0].vars.insert(name.clone(),.Native { name: name.clone() })
+        ctx.heap[ctor].fields.insert("prototype",.Object { id: proto })
+        ctx.heap[proto].fields.insert("constructor",.Native { name: name.clone() })
+        let family = if width > 0 { "typed" } else { format.clone() }
+        for key in ["length","byteLength","buffer","byteOffset","detached"] {
+            if key == "length" && width == 0 { continue }
+            if key == "detached" && format != "ArrayBuffer" { continue }
+            if format == "ArrayBuffer" && key != "byteLength" && key != "detached" { continue }
+            ctx.accessor(proto,key,true,.Native { name: "$family.$key" })
+        }
+        if format == "ArrayBuffer" {
+            ctx.heap[ctor].fields.insert("isView",.Native { name: "ArrayBuffer.isView" })
+            for key in ["slice","transfer","transferToFixedLength"] {
+                ctx.heap[proto].fields.insert(key.clone(),.Native { name: "ArrayBuffer.$key" })
+            }
+        } else if format == "DataView" {
+            for f in formats {
+                if element_width(f) == 0 || f == "Uint8Clamped" { continue }
+                for op in ["get","set"] {
+                    let key = "$op$f"
+                    ctx.heap[proto].fields.insert(key.clone(),.Native { name: "DataView.$key" })
+                }
+            }
+        } else {
+            for id in [ctor,proto] {
+                ctx.heap[id].fields.insert("BYTES_PER_ELEMENT",num(width.to_f64()))
+                ctx.heap[id].flags.insert("BYTES_PER_ELEMENT",Attributes { writable: false, configurable: false })
+            }
+            for key in ["of","from"] { ctx.heap[ctor].fields.insert(key.clone(),.Native { name: "typed.$key" }) }
+            for key in ["set","keys","values","entries","slice","subarray","sort","at","fill","copyWithin","reverse","join","toString",
+                        "includes","indexOf","lastIndexOf","map","filter","reduce","reduceRight","every","some",
+                        "find","findIndex","findLast","findLastIndex","forEach"] {
+                ctx.heap[proto].fields.insert(key.clone(),.Native { name: "typed.$key" })
+            }
+        }
+    }
+}
+
+fn JSContext.binary_index(mut ctx: JSContext, value: JSValue, depth: u64, at: u64) -> u64 fails { JsError } {
+    let n = integer(ctx.primitive(value,false,depth+1,at)?)
+    if n < 0.0 || n > MAX_BUFFER.to_f64() { fail binary_range(at) }
+    n.to_u64()
+}
+
+fn JSContext.binary_proto(ctx: JSContext, name: str) -> u64 {
+    ctx.object_id(JS_GetProperty(ctx,.Native { name: name.clone() },"prototype"))
+}
+
+fn JSContext.allocate_buffer(mut ctx: JSContext, size: u64, at: u64) -> u64 fails { JsError } {
+    if size > MAX_BUFFER { fail binary_range(at) }
+    // Bound repeated native allocations within the script budget. A single
+    // maximum-size allocation fits comfortably within an evaluation.
+    let cost = size/64
+    if cost > ctx.remaining { fail JsError { message: "Instruction limit", fatal: true, offset: at } }
+    ctx.remaining -= cost
+    let proto = ctx.binary_proto("ArrayBuffer")
+    ctx.store_object(Object { array: false, prototype: proto, format: "ArrayBuffer", bytes: Vec.filled<u8>(size,0) })
+}
+
+fn JSContext.new_binary(mut ctx: JSContext, name: str, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
+    let first = args.get_cloned(0) ?? JSValue.Undefined
+    if name == "ArrayBuffer" {
+        let size = ctx.binary_index(first,depth,at)?
+        return .Object { id: ctx.allocate_buffer(size,at)? }
+    }
+    let data = name == "DataView"
+    let format = if data { "DataView" } else { name[0..name.len()-5].clone() }
+    let width = if data { 1u64 } else { element_width(format) }
+    let buffer = ctx.object_id(first)
+    let offset = 0u64
+    let count = 0u64
+    let source = JSValue.Undefined
+    if buffer < ctx.heap.len() && ctx.heap[buffer].format == "ArrayBuffer" {
+        offset = ctx.binary_index(args.get_cloned(1) ?? JSValue.Undefined,depth,at)?
+        let explicit = args.len() > 2 && !(args[2] is .Undefined)
+        if explicit { count = ctx.binary_index(args[2],depth,at)? }
+        if ctx.heap[buffer].detached { fail JsError { message: "Detached buffer", offset: at } }
+        let size = ctx.heap[buffer].bytes.len()
+        if offset > size || offset%width != 0 { fail binary_range(at) }
+        if !explicit {
+            if (size-offset)%width != 0 { fail binary_range(at) }
+            count = (size-offset)/width
+        }
+        if count > (size-offset)/width { fail binary_range(at) }
+    } else {
+        if data { fail JsError { message: "Expected ArrayBuffer", offset: at } }
+        if reference_value(first) {
+            source = first.clone()
+            if ctx.sync_iterable(first) && !(buffer < ctx.heap.len() && (ctx.heap[buffer].array || ctx.heap[buffer].width > 0)) {
+                source = ctx.array_factory("from",[first.clone()],depth+1,at)?
+            }
+            count = ctx.source_count(source,depth,at)?
+        } else { count = ctx.binary_index(first,depth,at)? }
+        buffer = ctx.allocate_buffer(count*width,at)?
+    }
+    let prototype = ctx.binary_proto(name)
+    let id = ctx.store_object(Object { array: false, prototype, buffer, offset, format, width: if data { 0 } else { width }, length: count })
+    if !(source is .Undefined) { ctx.copy_elements(id,source,0,count,depth,at)? }
+    .Object { id }
+}
+
+fn JSContext.read_element(ctx: JSContext, id: u64, index: u64) -> JSValue {
+    if index >= ctx.heap[id].length { return .Undefined }
+    let base = ctx.heap[id].offset+index*ctx.heap[id].width
+    num(read_bytes(ctx.heap[ctx.heap[id].buffer].bytes,base,ctx.heap[id].format,true))
+}
+
+fn JSContext.write_element(mut ctx: JSContext, id: u64, index: u64, n: f64) {
+    if index >= ctx.heap[id].length { return }
+    let buffer = ctx.heap[id].buffer
+    let offset = ctx.heap[id].offset+index*ctx.heap[id].width
+    let format = ctx.heap[id].format.clone()
+    write_bytes(mut ctx.heap[buffer].bytes,offset,format,n,true)
+}
+
+// A canonical numeric property name never creates an ordinary property.
+// Non-indices such as "-0" or "1.5" use the out-of-range sentinel.
+fn typed_index(key: str) -> Option<u64> {
+    if (try std.num.parse_u64(key)).ok() is .Some(i) && "$i" == key { return .Some(i) }
+    if key == "-0" || key == "NaN" || key == "Infinity" || key == "-Infinity" { return .Some(NO_OBJECT) }
+    if digit(byte_at(key,0)) || byte_at(key,0) == 45 {
+        let n = numeric_text(key)
+        if JS_ToString(num(n)) == key { return .Some(NO_OBJECT) }
+    }
+    .None
+}

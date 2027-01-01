@@ -54,6 +54,10 @@ fn reference_value(v: JSValue) -> bool { v is .Object { .. } || kind(v) == "func
 
 fn JSContext.object_tag(ctx: JSContext, v: JSValue) -> JSValue {
     if v is .Object { id } {
+        if !ctx.heap[id].format.is_empty() {
+            let suffix = if ctx.heap[id].width > 0 { "Array" } else { "" }
+            return string("[object ${ctx.heap[id].format}$suffix]")
+        }
         if ctx.heap[id].table != NO_OBJECT { return string("[object ${ctx.tables[ctx.heap[id].table].name}]") }
         if ctx.heap[id].array { return string("[object Array]") }
         if ctx.heap[id].promise { return string("[object Promise]") }

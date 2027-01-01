@@ -48,7 +48,20 @@ def language_cases(tests, directory):
     yield tests / "mquickjs/test_closure.js"
 
 
+def typed_array_case(directory):
+    # Exercise the complete typed-array test from this QuickJS checkout.
+    source = (ROOT / "tests/test_builtin.js").read_text()
+    helpers = source[:source.index("function assert_throws(")]
+    start = source.index("function test_typed_array()")
+    end = source.index("\n}", start) + 2
+    path = directory / "test_typed_array.js"
+    path.write_text(helpers + source[start:end] + "\ntest_typed_array();")
+    return path
+
+
 def cases():
+    with tempfile.TemporaryDirectory() as tmp:
+        yield typed_array_case(Path(tmp))
     yield ROOT / "examples/hello.js"
     yield ROOT / "examples/hello_module.js"
     yield from sorted((ROOT / "blood/tests/modules").glob("*.mjs"))

@@ -54,20 +54,24 @@ fn JSContext.object_id(ctx: JSContext, value: JSValue) -> u64 {
         .Native { name: "RegExp" } => ctx.regex_ctor
         .Native { name: "Object" } => ctx.object_ctor
         .Native { name: "Array" } => ctx.array_ctor
-        .Native { name } => ctx.collection_ctors.lookup(name) ?? ctx.error_ctors.lookup(name) ?? NO_OBJECT
+        .Native { name } => ctx.binary_ctors.lookup(name) ?? ctx.collection_ctors.lookup(name) ?? ctx.error_ctors.lookup(name) ?? NO_OBJECT
         _ => NO_OBJECT
     }
 }
 
 fn JSContext.owns(ctx: JSContext, id: u64, key: str) -> bool {
     if id >= ctx.heap.len() { return false }
+    if ctx.heap[id].width > 0 && typed_index(key) is .Some(i) { return i < ctx.heap[id].length }
     if ctx.heap[id].getters.contains(key) || ctx.heap[id].setters.contains(key) { return true }
     ctx.heap[id].fields.contains(key) || (ctx.heap[id].array && key == "length")
 }
 
 fn JSContext.owner(ctx: JSContext, id: u64, key: str) -> u64 {
     let i = id
-    while i < ctx.heap.len() && !ctx.owns(i,key) { i = ctx.heap[i].prototype }
+    while i < ctx.heap.len() && !ctx.owns(i,key) {
+        if ctx.heap[i].width > 0 && typed_index(key).is_some() { return NO_OBJECT }
+        i = ctx.heap[i].prototype
+    }
     i
 }
 
@@ -184,6 +188,11 @@ fn JSContext.try_write(mut ctx: JSContext, base: u64, obj: JSValue, key: str, v:
     }
     let dest = ctx.object_id(obj)
     if dest >= ctx.heap.len() || ctx.heap[dest].accessor_key(key) { return false }
+    if ctx.heap[dest].width > 0 && typed_index(key) is .Some(i) {
+        let n = number(ctx.primitive(v,false,depth+1,at)?)
+        ctx.write_element(dest,i,n)
+        return true
+    }
     if ctx.heap[dest].array && key == "length" {
         if !ctx.heap[dest].attributes(key).writable { return false }
         let n = number(ctx.primitive(v,false,depth+1,at)?)
