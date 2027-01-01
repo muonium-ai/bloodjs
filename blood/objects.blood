@@ -51,6 +51,7 @@ fn JSContext.object_id(ctx: JSContext, value: JSValue) -> u64 {
         .Native { name: "Number" } => ctx.number_ctor
         .Native { name: "String" } => ctx.string_ctor
         .Native { name: "Promise" } => ctx.promise_ctor
+        .Native { name: "Date" } => ctx.date_ctor
         .Native { name: "RegExp" } => ctx.regex_ctor
         .Native { name: "Object" } => ctx.object_ctor
         .Native { name: "Array" } => ctx.array_ctor

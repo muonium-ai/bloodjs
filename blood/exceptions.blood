@@ -159,6 +159,9 @@ fn JSContext.error_string(mut ctx: JSContext, receiver: JSValue, depth: u64, at:
 }
 
 fn JSContext.describe(ctx: JSContext, v: JSValue) -> str {
+    if v is .Object { id } && id < ctx.heap.len() && ctx.heap[id].date is .Some(ms) {
+        return date_format(ms,ctx.zone_ms,"toString")
+    }
     if v is .Object { id } && id < ctx.heap.len() && ctx.heap[id].regex is .Some(re) {
         return "/${re.display_source()}/${re.flags}"
     }

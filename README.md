@@ -48,6 +48,13 @@ bytecode instructions, not bytes.
 Within the `bloodjs` namespace, a context preserves global bindings and
 closures across calls. The caller handles `JsError` and drains output.
 
+The CLI samples the wall clock and local UTC offset once at startup.
+Embedded contexts default to the Unix epoch and UTC. Call
+`JS_SetDateClock(mut ctx, unix_ms, east_minutes)` to set or refresh the
+snapshot before evaluating a script. Within a snapshot, `Date.now()` stays
+fixed and the same offset applies to every date, including across daylight
+saving transitions.
+
 ```blood
 fn example() -> str fails { JsError } {
     let ctx = JS_NewContext()
@@ -252,6 +259,11 @@ its usual settings. To compare an existing release build, run
   [UTF-16 conversion](blood/utf16.blood) supports `String.fromCharCode`,
   `String.fromCodePoint`, `isWellFormed` and `toWellFormed`. String
   iteration visits code points while `split("")` visits code units.
+- [Dates](blood/date_api.blood) support `Date`, `new Date`, `Date.now`,
+  `Date.UTC`, `Date.parse`, local and UTC getters and setters, ISO and UTC
+  formatting, and JSON serialization. The [parser](blood/date_parse.blood)
+  accepts ISO dates and timestamps with numeric offsets and a subset of
+  English month formats. Locale-specific formatting is unsupported.
 - [Numeric parsing](blood/numbers.blood) supports binary, octal and
   hexadecimal literals, `parseInt`, `parseFloat`, and the Number predicates
   for finite values, NaN, integers and safe integers. Math helpers include

@@ -1,0 +1,78 @@
+namespace bloodjs
+
+// Keep the evaluator independent of host services. A host can refresh the
+// clock and local offset before each evaluation or install a fixed test time.
+pub fn JS_SetDateClock(mut ctx: JSContext, unix_ms: i64, east_minutes: i64) {
+    ctx.now_ms = date_clip(unix_ms.to_f64())
+    ctx.zone_ms = if east_minutes > -1440 && east_minutes < 1440 { east_minutes.to_f64()*60000.0 } else { 0.0 }
+}
+
+fn date_clip(ms: f64) -> f64 {
+    if !(ms >= -8640000000000000.0 && ms <= 8640000000000000.0) { return std.f64.NAN }
+    std.f64.trunc(ms)+0.0
+}
+
+// Components are year, zero-based month, day, hours, minutes, seconds,
+// milliseconds and weekday. Normalize month overflow before computing days.
+fn date_ms(v: Vec<f64>, offset: f64) -> f64 {
+    let year = v[0]+std.f64.floor(v[1]/12.0)
+    if !(year >= -2147483648.0 && year <= 2147483647.0) { return std.f64.NAN }
+    let m = std.f64.rem_euclid(v[1],12.0).to_u8()+1
+    let .Some(month) = std.time.Month.check(m) else { return std.f64.NAN }
+    let first = std.time.Date { year: year.to_i32(), month, day: 1 }
+    let days = std.time.days_from_civil(first).to_f64()+v[2]-1.0
+    let time = v[3]*3600000.0+v[4]*60000.0+v[5]*1000.0+v[6]
+    date_clip(days*86400000.0+time-offset)
+}
+
+fn date_parts(ms: f64) -> Vec<f64> {
+    let day = std.f64.floor(ms/86400000.0).to_i64()
+    let time = std.f64.rem_euclid(ms,86400000.0).to_u64()
+    let d = if day >= std.time.CIVIL_MIN_DAY && day <= std.time.CIVIL_MAX_DAY {
+        std.time.civil_from_days(day)
+    } else { std.time.civil_from_days(0) }
+    [d.year.to_f64(),d.month.to_f64()-1.0,d.day.to_f64(),(time/3600000).to_f64(),
+        (time/60000%60).to_f64(),(time/1000%60).to_f64(),(time%1000).to_f64(),
+        std.f64.rem_euclid(day.to_f64()+4.0,7.0)]
+}
+
+fn date_pad(n: f64, width: u64) -> str {
+    let value = std.f64.abs(n).to_u64()
+    let s = "$value"
+    let padding = ""
+    while padding.len()+s.len() < width { padding.push("0") }
+    "$padding$s"
+}
+
+fn date_month(index: u64) -> str {
+    let months = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"]
+    months[index].clone()
+}
+
+fn date_format(ms: f64, zone: f64, method: str) -> str {
+    if !std.f64.is_finite(ms) { return "Invalid Date" }
+    let iso = method == "toISOString"
+    let utc = method == "toUTCString" || method == "toGMTString"
+    let v = date_parts(if iso || utc { ms } else { ms+zone })
+    let year = date_pad(v[0],4)
+    let day = date_pad(v[2],2)
+    let time = "${date_pad(v[3],2)}:${date_pad(v[4],2)}:${date_pad(v[5],2)}"
+    if iso {
+        if v[0] < 0.0 || v[0] > 9999.0 {
+            let sign = if v[0] < 0.0 { "-" } else { "+" }
+            year = "$sign${date_pad(v[0],6)}"
+        }
+        return "$year-${date_pad(v[1]+1.0,2)}-${day}T$time.${date_pad(v[6],3)}Z"
+    }
+    let weekdays = ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"]
+    let weekday = weekdays[v[7].to_u64()].clone()
+    let month = date_month(v[1].to_u64())
+    if v[0] < 0.0 { year = "-$year" }
+    if utc { return "$weekday, $day $month $year $time GMT" }
+    let date = "$weekday $month $day $year"
+    if method == "toDateString" { return date }
+    let sign = if zone < 0.0 { "-" } else { "+" }
+    let minutes = std.f64.abs(zone)/60000.0
+    let local = "$time GMT$sign${date_pad(minutes/60.0,2)}${date_pad(std.f64.rem_euclid(minutes,60.0),2)}"
+    if method == "toTimeString" { local } else { "$date $local" }
+}

@@ -390,6 +390,7 @@ fn JSContext.construct(mut ctx: JSContext, ctor: JSValue, args: Vec<JSValue>, de
     }
     if ctor is .Native { name } && ctx.binary_ctors.contains(name) { return ctx.new_binary(name,args,depth,at)? }
     if ctor is .Native { name } && ctx.collection_ctors.contains(name) { return ctx.new_collection(name,.Undefined,args,depth,at)? }
+    if ctor is .Native { name: "Date" } { return ctx.new_date(args,depth,at)? }
     if ctor is .Native { name: "RegExp" } { return ctx.new_regex(args,true,at)? }
     if ctor is .Native { name } && (name == "Function" || name == "Object" || name == "Array" || ctx.error_ctors.contains(name)) {
         return ctx.call_value(ctor,.Undefined,args,depth,at)?
@@ -491,6 +492,8 @@ fn JSContext.invoke_native(mut ctx: JSContext, name: str, receiver: JSValue, arg
         if !constructing { fail JsError { message: "$name requires new", offset: at } }
         return ctx.new_binary(name,args,depth,at)?
     }
+    if name == "Date" { return string(date_format(ctx.now_ms,ctx.zone_ms,"toString")) }
+    if name.starts_with("Date.") { return ctx.date_method(name[5..name.len()],receiver,args,depth,at)? }
     if name.starts_with("typed.") || name.starts_with("ArrayBuffer.") || name.starts_with("DataView.") {
         return ctx.binary_method(name,receiver,args,depth,at)?
     }

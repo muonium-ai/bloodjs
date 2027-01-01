@@ -1,0 +1,45 @@
+namespace bloodjs
+
+test "civil date conversion" {
+    assert date_format(-1.0,0.0,"toISOString") == "1969-12-31T23:59:59.999Z"
+    assert date_ms(date_parts(-1.0),0.0) == -1.0
+}
+
+test "date clock and fixed local time survive collection" {
+    let ctx = JS_NewContext()
+    JS_SetDateClock(mut ctx,1234,-210)
+    let _init = JS_Eval(mut ctx,"let d=new Date();let local=new Date(1970,0,1)")?
+    let _stats = JS_RunGC(mut ctx,[])
+    JS_SetDateClock(mut ctx,4567,-210)
+    assert JS_ToString(JS_Eval(mut ctx,"[d.getTime(),Date.now(),d.getTimezoneOffset(),local.getTime()].join()")?) == "1234,4567,210,12600000"
+    assert JS_ToString(JS_Eval(mut ctx,"d.toString()")?) == "Wed Dec 31 1969 20:30:01 GMT-0330"
+    assert JS_ToString(JS_Eval(mut ctx,"Date()===new Date().toString() && Date.parse('1970-01-01')===0 && Date.parse('1970-01-01T00:00')===+local")?) == "true"
+}
+
+test "date UTC calendar arithmetic normalizes leap days and rollover" {
+    assert evaluate("let d=new Date(Date.UTC(2000,1,29)); d.setUTCFullYear(1900); d.toISOString()")? == "1900-03-01T00:00:00.000Z"
+    assert evaluate("let d=new Date(0);d.setUTCMonth(-1,32);d.setUTCMilliseconds(-1);d.toISOString()")? == "1969-12-31T23:59:59.999Z"
+    assert evaluate("let d=new Date(99,11,31); d.setHours(24,0,0,0); d.getFullYear()")? == "2000"
+    assert evaluate("new Date('2020-02-29T24:00:00Z').toISOString()")? == "2020-03-01T00:00:00.000Z"
+}
+
+test "date parsing offsets and expanded years round trip" {
+    assert evaluate("new Date('1970-01-01T02:30+02:30').getTime()")? == "0"
+    assert evaluate("new Date('1969-12-31T22:00-0200').getTime()")? == "0"
+    assert evaluate("[-8640000000000000,-1,0,8640000000000000].every(t=>Date.parse(new Date(t).toISOString())===t)")? == "true"
+    assert evaluate("let d=new Date(0);Date.parse(d.toString())===0 && Date.parse(d.toUTCString())===0")? == "true"
+}
+
+test "invalid dates are clipped and can be repaired by year setters" {
+    assert evaluate("['','-000000-01-01','2000-13-01','2000-01-01T24:01Z','2000-01-01T00:00+10:60'].every(s=>Number.isNaN(Date.parse(s)))")? == "true"
+    assert evaluate("let d=new Date(8640000000000001);d.toJSON()===null && d.toString()==='Invalid Date' && isNaN(d.setDate(1)) && d.setUTCFullYear(1970)===0")? == "true"
+    assert evaluate("try{new Date(NaN).toISOString()}catch(e){e instanceof RangeError}")? == "true"
+    assert evaluate("try{Date.prototype.getTime.call({})}catch(e){e instanceof TypeError}")? == "true"
+}
+
+test "dates preserve identity conversion hints and JSON hooks" {
+    assert evaluate("let d=new Date(-1.9);let c=new Date(d);d!==c && c instanceof Date && +c===-1 && c+''===c.toString()")? == "true"
+    assert evaluate("let d=new Date(0);d.toISOString=()=>42;JSON.stringify([d,new Date(NaN)])")? == "[42,null]"
+    assert evaluate("let d=new Date(7);d.valueOf=()=>99;new Date(d).getTime()")? == "7"
+    assert evaluate("Object.prototype.toString.call(new Date())")? == "[object Date]"
+}

@@ -61,6 +61,7 @@ fn JSContext.object_tag(ctx: JSContext, v: JSValue) -> JSValue {
         if ctx.heap[id].table != NO_OBJECT { return string("[object ${ctx.tables[ctx.heap[id].table].name}]") }
         if ctx.heap[id].array { return string("[object Array]") }
         if ctx.heap[id].promise { return string("[object Promise]") }
+        if ctx.heap[id].date.is_some() { return string("[object Date]") }
         if ctx.heap[id].regex.is_some() { return string("[object RegExp]") }
         if ctx.is_error(v) { return string("[object Error]") }
         return string("[object Object]")
@@ -103,8 +104,15 @@ fn JSContext.binary_op(mut ctx: JSContext, op: str, mut stack: Vec<JSValue>, dep
     let loose = op == "==" || op == "!="
     let convert = !loose || (!nullish(a) && !nullish(b) && reference_value(a) != reference_value(b))
     if convert && op != "===" && op != "!==" {
-        if reference_value(a) { a = ctx.primitive(a,false,depth,at)? }
-        if reference_value(b) { b = ctx.primitive(b,false,depth,at)? }
+        let default_hint = loose || op == "+"
+        if reference_value(a) {
+            let text = default_hint && a is .Object { id } && ctx.heap[id].date.is_some()
+            a = ctx.primitive(a,text,depth,at)?
+        }
+        if reference_value(b) {
+            let text = default_hint && b is .Object { id } && ctx.heap[id].date.is_some()
+            b = ctx.primitive(b,text,depth,at)?
+        }
     }
     stack.push(binary(op,a,b))
 }

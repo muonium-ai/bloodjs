@@ -1,0 +1,125 @@
+namespace bloodjs
+
+fn JSContext.init_date(mut ctx: JSContext) {
+    let ctor = ctx.store_object(Object { array: false, native_name: "Date", prototype: OBJECT_PROTO })
+    let proto = ctx.store_object(Object { array: false, prototype: OBJECT_PROTO })
+    ctx.date_ctor = ctor
+    ctx.date_proto = proto
+    ctx.scopes[0].vars.insert("Date",.Native { name: "Date" })
+    ctx.function_info(ctor,"Date",7.0)
+    ctx.heap[ctor].fields.insert("prototype",.Object { id: proto })
+    ctx.heap[proto].fields.insert("constructor",.Native { name: "Date" })
+    for method in ["now","UTC","parse"] {
+        ctx.heap[ctor].fields.insert(method.clone(),.Native { name: "Date.$method" })
+    }
+    for method in ["valueOf","getTime","setTime","getTimezoneOffset","toString","toDateString",
+        "toTimeString","toISOString","toUTCString","toGMTString","toJSON","getYear","setYear"] {
+        ctx.heap[proto].fields.insert(method.clone(),.Native { name: "Date.$method" })
+    }
+    for prefix in ["get","set","getUTC","setUTC"] {
+        for field in ["FullYear","Month","Date","Hours","Minutes","Seconds","Milliseconds","Day"] {
+            if field == "Day" && prefix.starts_with("set") { continue }
+            let key = "$prefix$field"
+            ctx.heap[proto].fields.insert(key.clone(),.Native { name: "Date.$key" })
+        }
+    }
+}
+
+fn JSContext.date_number(mut ctx: JSContext, value: JSValue, depth: u64, at: u64) -> f64 fails { JsError } {
+    number(ctx.primitive(value,false,depth+1,at)?)
+}
+
+fn JSContext.date_update(mut ctx: JSContext, mut v: Vec<f64>, args: Vec<JSValue>, start: u64, end: u64, short_year: bool, depth: u64, at: u64) fails { JsError } {
+    if args.is_empty() { v[start] = std.f64.NAN }
+    for i in 0..std.num.min(end-start,args.len()) {
+        v[start+i] = std.f64.trunc(ctx.date_number(args[i],depth,at)?)
+    }
+    if short_year && v[0] >= 0.0 && v[0] <= 99.0 { v[0] += 1900.0 }
+}
+
+fn JSContext.date_components(mut ctx: JSContext, args: Vec<JSValue>, zone: f64, depth: u64, at: u64) -> f64 fails { JsError } {
+    let v = date_parts(0.0)
+    ctx.date_update(mut v,args,0,7,true,depth,at)?
+    date_ms(v,zone)
+}
+
+fn JSContext.parse_date_text(mut ctx: JSContext, text: str, at: u64) -> f64 fails { JsError } {
+    if text.len() > ctx.remaining { fail JsError { message: "Date parsing work limit", offset: at, fatal: true } }
+    ctx.remaining -= text.len()
+    date_parse(text,ctx.zone_ms)
+}
+
+fn JSContext.new_date(mut ctx: JSContext, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
+    let ms = ctx.now_ms
+    if args.len() > 1 { ms = ctx.date_components(args,ctx.zone_ms,depth,at)? }
+    else if args.len() == 1 {
+        let id = ctx.object_id(args[0])
+        if id < ctx.heap.len() && ctx.heap[id].date is .Some(t) { ms = t }
+        else {
+            let value = ctx.primitive(args[0],false,depth+1,at)?
+            ms = if kind(value) == "string" { ctx.parse_date_text(JS_ToString(value),at)? }
+                else { date_clip(number(value)) }
+        }
+    }
+    let id = ctx.store_object(Object { array: false, prototype: ctx.date_proto, date: .Some(ms) })
+    .Object { id }
+}
+
+fn JSContext.date_method(mut ctx: JSContext, name: str, receiver: JSValue, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
+    let first = args.get_cloned(0) ?? JSValue.Undefined
+    if name == "now" { return num(ctx.now_ms) }
+    if name == "UTC" { return num(ctx.date_components(args,0.0,depth,at)?) }
+    if name == "parse" {
+        let text = JS_ToString(ctx.primitive(first,true,depth+1,at)?)
+        return num(ctx.parse_date_text(text,at)?)
+    }
+    if name == "toJSON" {
+        let primitive = ctx.primitive(receiver,false,depth+1,at)?
+        if primitive is .Number { n } && !std.f64.is_finite(n) { return .Null }
+        let method = ctx.read_member(receiver,"toISOString",depth+1,at)?
+        return ctx.call_value(method,receiver,[],depth+1,at)?
+    }
+    let id = ctx.object_id(receiver)
+    if id >= ctx.heap.len() || ctx.heap[id].date.is_none() {
+        fail JsError { message: "Expected Date receiver", offset: at }
+    }
+    let ms = ctx.heap[id].date ?? std.f64.NAN
+    if name == "valueOf" || name == "getTime" { return num(ms) }
+    if name.starts_with("to") {
+        if name == "toISOString" && !std.f64.is_finite(ms) {
+            fail JsError { category: "RangeError", message: "Invalid time value", offset: at }
+        }
+        return string(date_format(ms,ctx.zone_ms,name))
+    }
+    if name == "setTime" {
+        let time = date_clip(ctx.date_number(first,depth,at)?)
+        ctx.heap[id].date = .Some(time)
+        return num(time)
+    }
+    let valid = std.f64.is_finite(ms)
+    if name == "getTimezoneOffset" { return num(if valid { 0.0-ctx.zone_ms/60000.0 } else { std.f64.NAN }) }
+    let utc = name.contains("UTC")
+    let zone = if utc { 0.0 } else { ctx.zone_ms }
+    let start = if utc { 6u64 } else { 3u64 }
+    let field = name[start..name.len()]
+    let index = match field {
+        "FullYear" | "Year" => 0u64
+        "Month" => 1
+        "Date" => 2
+        "Hours" => 3
+        "Minutes" => 4
+        "Seconds" => 5
+        "Milliseconds" => 6
+        _ => 7
+    }
+    let v = date_parts(if valid { ms+zone } else { 0.0 })
+    if name.starts_with("get") {
+        if !valid { return num(std.f64.NAN) }
+        return num(if field == "Year" { v[0]-1900.0 } else { v[index] })
+    }
+    let end = if field == "Year" { 1u64 } else if index < 3 { 3u64 } else { 7u64 }
+    ctx.date_update(mut v,args,index,end,field == "Year",depth,at)?
+    let time = if valid || index == 0 { date_ms(v,zone) } else { std.f64.NAN }
+    ctx.heap[id].date = .Some(time)
+    num(time)
+}

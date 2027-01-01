@@ -1,0 +1,119 @@
+namespace bloodjs
+
+struct DateReader { s: str, i: u64 = 0 }
+
+fn DateReader.eat(mut p: DateReader, c: u8) -> bool {
+    if byte_at(p.s,p.i) != c { return false }
+    p.i += 1
+    true
+}
+
+fn DateReader.digits(mut p: DateReader, n: u64) -> f64 {
+    let value = 0.0
+    for i in 0..n {
+        let c = byte_at(p.s,p.i)
+        if !digit(c) { return std.f64.NAN }
+        value = value*10.0+(c-48).to_f64()
+        p.i += 1
+    }
+    value
+}
+
+// Read the English month forms emitted by toString and toUTCString,
+// allowing an optional weekday and a one- or two-digit day.
+fn DateReader.english(mut p: DateReader, mut v: Vec<f64>) -> bool {
+    for weekday in ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"] {
+        if p.s.starts_with(weekday) {
+            p.i = 3
+            let _comma = p.eat(44)
+            if !p.eat(32) { return false }
+            break
+        }
+    }
+    let day_first = digit(byte_at(p.s,p.i))
+    if day_first {
+        v[2] = p.digits(if digit(byte_at(p.s,p.i+1)) { 2 } else { 1 })
+        if !p.eat(32) { return false }
+    }
+    if p.i+3 > p.s.len() { return false }
+    let month = for i in 0..12 {
+        if p.s[p.i..p.i+3] == date_month(i) { break i }
+    } else { return false }
+    v[1] = month.to_f64()
+    p.i += 3
+    if !p.eat(32) { return false }
+    if !day_first {
+        v[2] = p.digits(if digit(byte_at(p.s,p.i+1)) { 2 } else { 1 })
+        if !p.eat(32) { return false }
+    }
+    let negative = p.eat(45)
+    let start = p.i
+    while digit(byte_at(p.s,p.i)) { p.i += 1 }
+    let length = p.i-start
+    if length < 4 || length > 6 { return false }
+    p.i = start
+    v[0] = p.digits(length)
+    if negative { v[0] = -v[0] }
+    true
+}
+
+fn date_parse(source: str, zone: f64) -> f64 {
+    let p = DateReader { s: std.text.trim(source) }
+    let v: Vec<f64> = [0.0,0.0,1.0,0.0,0.0,0.0,0.0]
+    let legacy = std.text.is_ascii_alpha(byte_at(p.s,0))
+    let offset = 0.0
+    if legacy {
+        if !p.english(mut v) { return std.f64.NAN }
+        offset = zone
+    } else {
+        let negative = p.eat(45)
+        let expanded = negative || p.eat(43)
+        v[0] = p.digits(if expanded { 6 } else { 4 })
+        if negative {
+            if v[0] == 0.0 { return std.f64.NAN }
+            v[0] = -v[0]
+        }
+        if p.eat(45) {
+            v[1] = p.digits(2)-1.0
+            if p.eat(45) { v[2] = p.digits(2) }
+        }
+    }
+    if v[1] < 0.0 || v[1] > 11.0 || v[2] < 1.0 || v[2] > 31.0 { return std.f64.NAN }
+    let timed = p.eat(84) || p.eat(116) || p.eat(32)
+    if timed {
+        offset = zone
+        v[3] = p.digits(2)
+        if !p.eat(58) { return std.f64.NAN }
+        v[4] = p.digits(2)
+        if p.eat(58) {
+            v[5] = p.digits(2)
+            if p.eat(46) {
+                if !digit(byte_at(p.s,p.i)) { return std.f64.NAN }
+                let scale: f64 = 100.0
+                while digit(byte_at(p.s,p.i)) {
+                    if scale >= 1.0 { v[6] += p.digits(1)*scale; scale /= 10.0 }
+                    else { p.i += 1 }
+                }
+            }
+        }
+        if v[3] > 24.0 || v[4] > 59.0 || v[5] > 59.0 { return std.f64.NAN }
+        if v[3] == 24.0 && v[4]+v[5]+v[6] != 0.0 { return std.f64.NAN }
+    }
+    if legacy && p.eat(32) {
+        if p.i+3 > p.s.len() || p.s[p.i..p.i+3] != "GMT" { return std.f64.NAN }
+        p.i += 3
+        offset = 0.0
+    }
+    if p.eat(90) || p.eat(122) { offset = 0.0 }
+    else if timed && p.i < p.s.len() {
+        let minus = p.eat(45)
+        if !minus && !p.eat(43) { return std.f64.NAN }
+        let hour = p.digits(2)
+        let _colon = p.eat(58)
+        let minute = p.digits(2)
+        if hour > 23.0 || minute > 59.0 { return std.f64.NAN }
+        offset = (hour*60.0+minute)*(if minus { -60000.0 } else { 60000.0 })
+    }
+    if p.i != p.s.len() { return std.f64.NAN }
+    date_ms(v,offset)
+}

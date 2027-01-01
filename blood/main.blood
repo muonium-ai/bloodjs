@@ -14,6 +14,9 @@ pub fn main() fails { std.sys.IoError, std.Malformed, JsError } {
             else if args.is_empty() { std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()? }
             else { fail JsError { message: "Usage: bloodjs [--gc-stats] [-e script | -p file | -m module | file]", offset: 0 } }
         let ctx = JS_NewContext()
+        let now = std.sys.Clock.wall()
+        let offset = (try std.sys.Clock.zone_offset(now)).ok() ?? 0
+        JS_SetDateClock(mut ctx,now.ns/1000000,offset/60)
         let path = if module || show || args.len() == 1 { args[args.len()-1].clone() } else { "<eval>" }
         ctx.module_directory = std.sys.Env.var("PWD") ?? ""
         let origin = std.path.normalize(path)

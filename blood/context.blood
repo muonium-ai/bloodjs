@@ -43,6 +43,7 @@ struct Object {
     resolver_target: u64 = NO_OBJECT
     module_namespace: bool = false
     bindings: Map<str,Binding> = Map.new<str,Binding>()
+    date: Option<f64> = .None
     regex: Option<Pattern> = .None
     instance_fields: Vec<Initializer> = []
     static_fields: Vec<Initializer> = []
@@ -85,6 +86,10 @@ pub struct JSContext {
     number_ctor: u64 = 0
     string_ctor: u64 = 0
     array_ctor: u64 = 0
+    now_ms: f64 = 0.0
+    zone_ms: f64 = 0.0
+    date_ctor: u64 = 0
+    date_proto: u64 = 0
     regex_ctor: u64 = 0
     regex_proto: u64 = 0
     heap: Vec<Object> = []
@@ -106,6 +111,7 @@ pub fn JS_NewContext() -> JSContext {
     ctx.init_descriptors()
     ctx.init_primitives()
     ctx.init_errors()
+    ctx.init_date()
     ctx.init_regex()
     ctx.init_promises()
     ctx.init_collections()
@@ -298,6 +304,10 @@ fn JSContext.inspect_value(ctx: JSContext, value: JSValue, mut parents: Vec<u64>
     if value is .Units { data } && !parents.is_empty() { return quote_units(data) }
     if value is .Text { s } && !parents.is_empty() { return std.json.encode(s) }
     let .Object { id } = value else { return JS_ToString(value) }
+    if ctx.heap[id].date is .Some(ms) {
+        if !std.f64.is_finite(ms) { return "Date {  }" }
+        return date_format(ms,0.0,"toISOString")
+    }
     if ctx.heap[id].regex.is_some() || ctx.is_error(value) { return ctx.describe(value) }
     for i in 0..parents.len() {
         if parents[i] == id { return "[circular $i]" }
