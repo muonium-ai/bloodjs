@@ -29,8 +29,7 @@ pub fn main() fails { std.sys.IoError, std.Malformed, JsError } {
         std.sys.Stdio.write_out(JS_TakeOutput(mut ctx))?
         if show && result is .Ok(v) { std.sys.Stdio.write_out("${JS_ToString(v)}\n")? }
         if result.is_ok() {
-            if ctx.gc_requested { let _collected = JS_RunGC(mut ctx,[]) }
-            let drained = try JS_RunModuleJobs(mut ctx)
+            let drained = try ctx.run_host_jobs()
             std.sys.Stdio.write_out(JS_TakeOutput(mut ctx))?
             if drained is .Err(err) { result = .Err(err.clone()) }
             else {

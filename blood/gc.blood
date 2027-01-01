@@ -221,6 +221,10 @@ fn JSContext.mark_roots(ctx: JSContext, roots: Vec<JSValue>) -> Marks {
         marks.visit(.Scope { id: frame.scope })
         marks.visit(.Function { id: frame.function })
     }
+    for timer in ctx.timers { marks.value(timer.callback) }
+    for name in ctx.timer_methods.keys_view() {
+        if ctx.timer_methods.lookup(name) is .Some(id) { marks.visit(.Object { id }) }
+    }
     for value in ctx.call_roots { marks.value(value) }
     for name in ctx.weak_ctors.keys_view() {
         if ctx.weak_ctors.lookup(name) is .Some(id) { marks.visit(.Object { id }) }

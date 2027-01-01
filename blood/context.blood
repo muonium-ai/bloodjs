@@ -82,6 +82,10 @@ struct Object {
 }
 
 pub struct JSContext {
+    timer_methods: Map<str,u64> = Map.new<str,u64>()
+    timers: Vec<HostTimer> = []
+    next_timer: u64 = 1
+    timer_ms: Option<u64> = .None
     std_enabled: bool = false
     gc_requested: bool = false
     call_roots: Vec<JSValue> = []

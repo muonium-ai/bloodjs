@@ -605,6 +605,7 @@ fn JSContext.invoke_native(mut ctx: JSContext, name: str, receiver: JSValue, arg
     if name.starts_with("BoxNumber.") || name.starts_with("BoxBoolean.") {
         return ctx.wrapper_method(receiver,name,args,at)?
     }
+    if name.starts_with("os.") { return ctx.timer_call(name,args,depth,at)? }
     if name == "std.gc" { ctx.refresh_weak(receiver,at)?; return .Undefined }
     if ctx.weak_ctors.contains(name) {
         if constructing { return ctx.new_weak(name,args,at)? }

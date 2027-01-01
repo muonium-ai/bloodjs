@@ -111,6 +111,7 @@ fn JSContext.refresh_weak(mut ctx: JSContext, receiver: JSValue, at: u64) fails 
 
 fn JSContext.enable_std(mut ctx: JSContext) {
     ctx.std_enabled = true
+    ctx.init_timers()
     let host = ctx.allocate(false)
     let _gc = JS_SetProperty(mut ctx,host,"gc",.Native { name: "std.gc" })
     let _std = JS_SetProperty(mut ctx,.Object { id: ctx.global_id },"std",host)

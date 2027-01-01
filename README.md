@@ -30,6 +30,7 @@ make blood-release
 ./blood/bloodjs -e 'print("item:42".replace(/(\w+):(\d+)/, "$1=$2"))'
 ./blood/bloodjs --gc-stats blood/tests/fields.js
 ./blood/bloodjs --std blood/tests/weak.js
+./blood/bloodjs --std blood/tests/timers.js
 echo 'print(6 * 7)' | ./blood/bloodjs
 ```
 
@@ -48,15 +49,21 @@ The CLI accepts `--std` after any `--gc-stats` flag. This exposes
 `std.gc()` and enables reachability checks on `WeakRef.deref()`.
 The CLI traces active scopes, call operands and iterators to update weak
 references and queue cleanup work. It defers slot reuse and bytecode
-compaction until evaluation returns. Other QuickJS `std` and `os` APIs
-are unavailable.
+compaction until evaluation returns.
+
+With `--std`, [timers](blood/timers.blood) include `os.setTimeout(fn, ms)`,
+`os.clearTimeout(id)` and `os.sleepAsync(ms)`. The CLI drains Promise and
+module jobs before each ready timer. A callback receives no arguments.
+A thrown callback error goes to standard error and later timers still run.
+Other QuickJS `std` and `os` APIs are unavailable.
 
 ## Use from Blood
 
 Within the `bloodjs` namespace, a context preserves global bindings and
 closures across calls. The caller handles `JsError` and drains output.
 
-The CLI samples the wall clock and local UTC offset once at startup.
+The CLI samples the wall clock and local UTC offset at startup. It refreshes
+the wall clock before each timer callback.
 Embedded contexts default to the Unix epoch and UTC. Call
 `JS_SetDateClock(mut ctx, unix_ms, east_minutes)` to set or refresh the
 snapshot before evaluating a script. Within a snapshot, `Date.now()` stays
@@ -456,7 +463,7 @@ its usual settings. To compare an existing release build, run
 
 This is a subset of JavaScript. Missing features include package resolution,
 network imports, `import.meta.resolve`, iterator helper methods,
-Promise subclassing, timers, `extends null`
+Promise subclassing, browser timer globals, `extends null`
 and most standard library and QuickJS host APIs.
 Block and variable hoisting, automatic semicolon insertion, assignment targets, coercion,
 Unicode, number formatting and object display differ from ECMAScript.

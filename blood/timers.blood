@@ -1,0 +1,98 @@
+namespace bloodjs
+
+struct HostTimer {
+    id: u64
+    due: u64
+    callback: JSValue
+}
+
+fn JSContext.init_timers(mut ctx: JSContext) {
+    let os = ctx.allocate(false)
+    for method in ["setTimeout","clearTimeout","sleepAsync"] {
+        let name = "os.$method"
+        let id = ctx.store_object(Object { array: false, prototype: ctx.function_proto, native_name: name.clone() })
+        ctx.function_info(id,method,if method == "setTimeout" { 2.0 } else { 1.0 })
+        ctx.timer_methods.insert(name.clone(),id)
+        let _method = JS_SetProperty(mut ctx,os,method,.Native { name })
+    }
+    let _os = JS_SetProperty(mut ctx,.Object { id: ctx.global_id },"os",os)
+}
+
+// QuickJS uses signed 64-bit milliseconds. Negative delays are ready now.
+fn timer_delay(n: f64) -> u64 {
+    if !std.f64.is_finite(n) { return 0 }
+    let ms = std.f64.trunc(n)%18446744073709551616.0
+    if ms < -9223372036854775808.0 { return (ms+18446744073709551616.0).to_u64() }
+    if ms <= 0.0 || ms >= 9223372036854775808.0 { return 0 }
+    ms.to_u64()
+}
+
+fn JSContext.timer_call(mut ctx: JSContext, name: str, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
+    let first = args.get_cloned(0) ?? JSValue.Undefined
+    if name == "os.setTimeout" && kind(first) != "function" {
+        fail JsError { message: "Expected timer callback", offset: at }
+    }
+    let input = if name == "os.setTimeout" { args.get_cloned(1) ?? JSValue.Undefined } else { first.clone() }
+    let n = number(ctx.numeric_argument(input,depth,at)?)
+    if name == "os.clearTimeout" {
+        let id = uint32(n)
+        if id > 0 && id <= 2147483647 {
+            for i in 0..ctx.timers.len() {
+                if ctx.timers[i].id == id {
+                    let _cancelled = ctx.timers.try_remove(i)
+                    break
+                }
+            }
+        }
+        return .Undefined
+    }
+    // Only the CLI installs these methods. A driven clock supplies its
+    // own tick, while live deadlines start at the actual registration.
+    let tick = ctx.timer_ms ?? (std.perf.now_ns()/1000000)
+    let due = tick+timer_delay(n)
+    if name == "os.sleepAsync" {
+        let target = ctx.pending_promise()
+        let gate = ctx.store_object(Object { array: false, resolver_target: target })
+        ctx.timers.push(HostTimer { id: 0, due, callback: .Resolver { gate, reject: false } })
+        return .Object { id: target }
+    }
+    let id = ctx.next_timer
+    ctx.next_timer += 1
+    ctx.timers.push(HostTimer { id, due, callback: first })
+    num(id.to_f64())
+}
+
+// Drain jobs between callbacks. Among ready timers, the first registered
+// wins. Remove it before entering JS so callbacks can mutate the queue.
+fn JSContext.run_host_jobs(mut ctx: JSContext) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { JsError } {
+    while true {
+        if ctx.gc_requested { let _collected = JS_RunGC(mut ctx,[]) }
+        JS_RunModuleJobs(mut ctx)?
+        if ctx.gc_requested { continue }
+        if ctx.timers.is_empty() { return }
+        let now = if ctx.timer_ms.is_some() { std.sys.Clock.now()/1000000 } else { std.perf.now_ns()/1000000 }
+        let index = 0u64
+        for i in 0..ctx.timers.len() {
+            if ctx.timers[i].due <= now { index = i; break }
+            if ctx.timers[i].due < ctx.timers[index].due { index = i }
+        }
+        let due = ctx.timers[index].due
+        if due > now {
+            if !ctx.output.is_empty() && (try std.sys.Stdio.write_out(JS_TakeOutput(mut ctx))).is_err() {
+                fail JsError { message: "Timer output failed", offset: 0, fatal: true }
+            }
+            let wait = std.num.min(due-now,60000u64)
+            std.sys.Clock.sleep(std.time.Duration { ns: wait.to_i64()*1000000 })
+            continue
+        }
+        ctx.job_step(0)?
+        if ctx.timer_ms.is_some() { ctx.timer_ms = .Some(now) }
+        ctx.now_ms = date_clip((std.sys.Clock.wall().ns/1000000).to_f64())
+        if ctx.timers.try_remove(index) is .Some(timer) {
+            if (try ctx.call_value(timer.callback,.Undefined,[],0,0)) is .Err(err) {
+                if err.fatal { fail err.clone() }
+                std.sys.Stdio.eprintln(err.message)
+            }
+        }
+    }
+}

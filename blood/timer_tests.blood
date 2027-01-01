@@ -1,0 +1,51 @@
+namespace bloodjs
+
+test "timers run by deadline with jobs between callbacks and nested delays" {
+    provide { std.sys.Clock.Test, std.sys.MemFs, std.sys.Stdio.Capture } {
+        let ctx = JS_NewContext()
+        ctx.enable_std()
+        ctx.timer_ms = .Some(0)
+        let _start = JS_Eval(mut ctx,"let log=[];os.setTimeout(()=>log.push(Date.now()),20);os.setTimeout(()=>{log.push(Date.now());os.setTimeout(()=>log.push(Date.now()),3);Promise.resolve().then(()=>log.push('job'))},5.9);os.sleepAsync(5).then(()=>log.push('sleep'));std.gc()")?
+        ctx.run_host_jobs()?
+        assert JS_ToString(JS_Eval(mut ctx,"log.join()")?) == "5,job,sleep,8,20"
+        assert std.sys.Clock.now() == 20000000
+    }
+}
+
+test "cancellation releases callbacks and pending timers keep closures alive" {
+    provide { std.sys.Clock.Test, std.sys.MemFs, std.sys.Stdio.Capture } {
+        let ctx = JS_NewContext()
+        ctx.enable_std()
+        ctx.timer_ms = .Some(0)
+        let _start = JS_Eval(mut ctx,"let v=0;let id=os.setTimeout(()=>v=99,123);os.clearTimeout(id);os.clearTimeout(id);function later(x){os.setTimeout(()=>v=x.n,1)}later({n:42})")?
+        let _gc = JS_RunGC(mut ctx,[])
+        ctx.run_host_jobs()?
+        assert std.sys.Clock.now() == 1000000
+        assert JS_ToString(JS_Eval(mut ctx,"v")?) == "42"
+    }
+}
+
+test "timer callback errors are reported and later timers still run" {
+    provide { std.sys.Clock.Test, std.sys.MemFs, std.sys.Stdio.Capture } {
+        let ctx = JS_NewContext()
+        ctx.enable_std()
+        ctx.timer_ms = .Some(0)
+        let _start = JS_Eval(mut ctx,"os.setTimeout(()=>{throw Error('oops')},0);os.setTimeout(()=>print('later'),0)")?
+        ctx.run_host_jobs()?
+        assert std.sys.Stdio.CaptureControl.stderr_text()? == "Error: oops\n"
+        assert JS_TakeOutput(mut ctx) == "later\n"
+    }
+}
+
+test "module jobs resume after sleepAsync and can schedule further timers" {
+    provide { std.sys.Clock.Test, std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.write_text("delay.js","await os.sleepAsync(10); export const answer=42")?
+        let ctx = JS_NewContext()
+        ctx.enable_std()
+        ctx.timer_ms = .Some(0)
+        let _start = JS_Eval(mut ctx,"import('./delay.js').then(m=>os.setTimeout(()=>print(m.answer),5))")?
+        ctx.run_host_jobs()?
+        assert JS_TakeOutput(mut ctx) == "42\n"
+        assert std.sys.Clock.now() == 15000000
+    }
+}
