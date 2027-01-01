@@ -1,23 +1,11 @@
 namespace bloodjs
 
-// Compare UTF-16 code units. In UTF-8, non-BMP scalars sort after all
-// BMP scalars, whereas the UTF-16 surrogate range precedes U+E000.
-fn array_string_after(a: str, b: str) -> bool {
-    let limit = std.num.min(a.len(),b.len())
-    for i in 0..limit {
-        let x = a.byte(i)
-        let y = b.byte(i)
-        if x == y { continue }
-        if x >= 240 && (y == 238 || y == 239) { return false }
-        if y >= 240 && (x == 238 || x == 239) { return true }
-        return x > y
-    }
-    a.len() > b.len()
-}
-
 fn JSContext.array_after(mut ctx: JSContext, a: JSValue, b: JSValue, compare: JSValue, depth: u64, at: u64) -> bool fails { JsError } {
     ctx.job_step(at)?
-    if compare is .Undefined { return array_string_after(JS_ToString(a),JS_ToString(b)) }
+    if compare is .Undefined {
+        if a is .Units { .. } || b is .Units { .. } { return unit_compare(a,b) > 0 }
+        return utf16_after(JS_ToString(a),JS_ToString(b))
+    }
     let result = ctx.call_value(compare,.Undefined,[a.clone(),b.clone()],depth+1,at)?
     number(result) > 0.0
 }

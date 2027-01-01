@@ -328,6 +328,8 @@ fn JSContext.invoke(mut ctx: JSContext, callee: JSValue, receiver: JSValue, args
             }
             .Undefined
         }
+        .UnitMethod { data, name } => ctx.unit_method(data,name,args,at)?
+        .NumberMethod { n, name } => number_method(n,name,args,at)?
         .StringMethod { s, name } => {
             let split_re = name == "split" && !args.is_empty() && args[0] is .Object { id } && ctx.heap[id].regex.is_some()
             if split_re || name == "match" || name == "search" || name == "replace" || name == "replaceAll" {
@@ -489,6 +491,7 @@ fn JSContext.invoke_native(mut ctx: JSContext, name: str, callee: JSValue, recei
         let step = ctx.generator_step(id,name,input,depth,at)?
         ctx.step_object(step)
     }
+    "fromCodePoint" | "fromCharCode" => string_factory(name,args,at)?
     "from" | "of" => ctx.array_factory(name,args,depth,at)?
     "Promise" => { fail JsError { message: "Promise requires new", offset: at } }
     "then" | "catch" | "finally" | "resolve" | "reject" | "race" | "all" | "allSettled" | "withResolvers" =>

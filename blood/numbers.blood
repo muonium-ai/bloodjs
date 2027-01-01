@@ -1,0 +1,130 @@
+namespace bloodjs
+
+fn numeric_digit(c: u8) -> u64 {
+    if digit(c) { return (c-48).to_u64() }
+    if c >= 65 && c <= 90 { return (c-55).to_u64() }
+    if c >= 97 && c <= 122 { return (c-87).to_u64() }
+    36
+}
+
+fn radix_prefix(s: str, start: u64) -> u64 {
+    if byte_at(s,start) != 48 { return 0 }
+    match byte_at(s,start+1) {
+        120 | 88 => 16
+        111 | 79 => 8
+        98 | 66 => 2
+        _ => 0
+    }
+}
+
+fn radix_value(s: str, start: u64, base: u64, strict: bool) -> f64 {
+    let result = 0.0
+    let i = start
+    while i < s.len() {
+        let d = numeric_digit(s.byte(i))
+        if d >= base { break }
+        result = result*base.to_f64()+d.to_f64()
+        i += 1
+    }
+    if i == start || (strict && i < s.len()) { return std.f64.NAN }
+    result
+}
+
+fn uint32(n: f64) -> u64 {
+    if !std.f64.is_finite(n) { return 0 }
+    std.f64.rem_euclid(std.f64.trunc(n),4294967296.0).to_u64()
+}
+
+fn int32(n: u64) -> f64 {
+    let low = n%4294967296
+    if low >= 2147483648 { low.to_f64()-4294967296.0 } else { low.to_f64() }
+}
+
+fn parse_integer(text: str, radix: JSValue) -> f64 {
+    let s = numeric_trim(text)
+    let negative = s.starts_with("-")
+    let i = if negative || s.starts_with("+") { 1u64 } else { 0u64 }
+    let base = uint32(number(radix))
+    if (base == 0 || base == 16) && radix_prefix(s,i) == 16 { base = 16; i += 2 }
+    if base == 0 { base = 10 }
+    if base < 2 || base > 36 { return std.f64.NAN }
+    let n = radix_value(s,i,base,false)
+    if negative { -n } else { n }
+}
+
+// Only commit an exponent after reading a digit. parseFloat("2e+") is 2.
+fn decimal_value(s: str, strict: bool) -> f64 {
+    let negative = s.starts_with("-")
+    let i = if negative || s.starts_with("+") { 1u64 } else { 0u64 }
+    if s[i..s.len()].starts_with("Infinity") && (!strict || s.len() == i+8) {
+        return if negative { std.f64.NEG_INFINITY } else { std.f64.INFINITY }
+    }
+    let start = i
+    while digit(byte_at(s,i)) { i += 1 }
+    let digits = i-start
+    if byte_at(s,i) == 46 {
+        i += 1
+        let fraction = i
+        while digit(byte_at(s,i)) { i += 1 }
+        digits += i-fraction
+    }
+    if digits == 0 { return std.f64.NAN }
+    if byte_at(s,i) == 69 || byte_at(s,i) == 101 {
+        let end = i+1
+        if byte_at(s,end) == 43 || byte_at(s,end) == 45 { end += 1 }
+        if digit(byte_at(s,end)) {
+            while digit(byte_at(s,end)) { end += 1 }
+            i = end
+        }
+    }
+    if strict && i != s.len() { return std.f64.NAN }
+    let magnitude = (try std.num.parse_f64(s[start..i])).ok() ?? std.f64.NAN
+    if negative { -magnitude } else { magnitude }
+}
+
+fn numeric_text(text: str) -> f64 {
+    let s = numeric_trim(text)
+    if s.is_empty() { return 0.0 }
+    let base = radix_prefix(s,0)
+    if base != 0 { return radix_value(s,2,base,true) }
+    decimal_value(s,true)
+}
+
+fn JSContext.init_primitives(mut ctx: JSContext) {
+    ctx.number_ctor = ctx.store_object(Object { native_name: "Number", array: false, prototype: OBJECT_PROTO })
+    ctx.string_ctor = ctx.store_object(Object { native_name: "String", array: false, prototype: OBJECT_PROTO })
+    for name in ["fromCodePoint","fromCharCode"] {
+        ctx.heap[ctx.string_ctor].fields.insert(name.clone(),.Native { name: name.clone() })
+    }
+    for name in ["parseInt","parseFloat"] {
+        ctx.heap[ctx.number_ctor].fields.insert(name.clone(),.Native { name: name.clone() })
+    }
+    for name in ["isFinite","isNaN","isInteger","isSafeInteger"] {
+        ctx.heap[ctx.number_ctor].fields.insert(name.clone(),.Native { name: "Number.$name" })
+    }
+    ctx.heap[ctx.number_ctor].fields.insert("MAX_SAFE_INTEGER",num(9007199254740991.0))
+    ctx.heap[ctx.number_ctor].fields.insert("MIN_SAFE_INTEGER",num(-9007199254740991.0))
+    ctx.heap[ctx.number_ctor].fields.insert("EPSILON",num(std.f64.EPSILON))
+    ctx.heap[ctx.number_ctor].fields.insert("MAX_VALUE",num(std.f64.MAX))
+    ctx.heap[ctx.number_ctor].fields.insert("MIN_VALUE",num(std.f64.from_bits(1)))
+    ctx.heap[ctx.number_ctor].fields.insert("NaN",num(std.f64.NAN))
+    ctx.heap[ctx.number_ctor].fields.insert("POSITIVE_INFINITY",num(std.f64.INFINITY))
+    ctx.heap[ctx.number_ctor].fields.insert("NEGATIVE_INFINITY",num(std.f64.NEG_INFINITY))
+}
+
+// ECMAScript also treats the byte order mark as whitespace.
+fn numeric_trim(text: str) -> str {
+    let left = 0u64
+    let right = text.len()
+    while left < right {
+        let c = std.text.decode_char(text,left)
+        if !js_space(c.c) { break }
+        left += c.len
+    }
+    while right > left {
+        let i = text.floor_char_boundary(right-1)
+        if !js_space(std.text.decode_char(text,i).c) { break }
+        right = i
+    }
+    text[left..right].clone()
+}

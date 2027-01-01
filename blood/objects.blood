@@ -44,6 +44,8 @@ fn JSContext.object_id(ctx: JSContext, value: JSValue) -> u64 {
     match value {
         .Object { id } => id
         .Function { id } => if id < ctx.functions.len() { ctx.functions[id].object } else { NO_OBJECT }
+        .Native { name: "Number" } => ctx.number_ctor
+        .Native { name: "String" } => ctx.string_ctor
         .Native { name: "Promise" } => ctx.promise_ctor
         .Native { name: "RegExp" } => ctx.regex_ctor
         .Native { name: "Object" } => ctx.object_ctor

@@ -1,0 +1,129 @@
+namespace bloodjs
+
+// Keep ordinary strings as native UTF-8. Only a JS string with an isolated
+// surrogate needs the fallback representation. Rejoin pairs after concatenation.
+fn high_unit(u: u32) -> bool { u >= 55296 && u <= 56319 }
+fn low_unit(u: u32) -> bool { u >= 56320 && u <= 57343 }
+
+fn append_point(mut units: Vec<u32>, code: u32) {
+    if code < 65536 { units.push(code) }
+    else {
+        units.push(55296+(code-65536)/1024)
+        units.push(56320+(code-65536)%1024)
+    }
+}
+
+fn append_text(mut units: Vec<u32>, s: str) {
+    for ch in s.chars() {
+        let code: u32 = ch
+        append_point(mut units,code)
+    }
+}
+
+fn text_units(v: JSValue) -> Vec<u32> {
+    if v is .Units { data } { return data.clone() }
+    let units: Vec<u32> = []
+    append_text(mut units,JS_ToString(v))
+    units
+}
+
+fn point_at(data: Vec<u32>, i: u64) -> u32 {
+    let u = data[i]
+    if high_unit(u) && i+1 < data.len() && low_unit(data[i+1]) {
+        return 65536+(u-55296)*1024+(data[i+1]-56320)
+    }
+    u
+}
+
+fn decode_units(data: Vec<u32>, replace: bool) -> Option<str> {
+    let text = ""
+    let i = 0u64
+    while i < data.len() {
+        let code = point_at(data,i)
+        if std.text.Char.check(code) is .Some(ch) { std.text.push_char(mut text,ch) }
+        else if replace { text.push("�") }
+        else { return .None }
+        i += if code >= 65536 { 2 } else { 1 }
+    }
+    .Some(text)
+}
+
+fn unit_string(move data: Vec<u32>) -> JSValue {
+    if decode_units(data,false) is .Some(s) { return string(s) }
+    .Units { data }
+}
+
+fn unit_compare(a: JSValue, b: JSValue) -> i64 {
+    if a is .Text { s: left } && b is .Text { s: right } {
+        if left == right { return 0 }
+        return if utf16_after(left,right) { 1 } else { -1 }
+    }
+    let x = text_units(a)
+    let y = text_units(b)
+    for i in 0..std.num.min(x.len(),y.len()) {
+        if x[i] != y[i] { return x[i].to_i64()-y[i].to_i64() }
+    }
+    x.len().to_i64()-y.len().to_i64()
+}
+
+fn text_concat(a: JSValue, b: JSValue) -> JSValue {
+    if !(a is .Units { .. } || b is .Units { .. }) { return string("${JS_ToString(a)}${JS_ToString(b)}") }
+    let data = text_units(a)
+    for u in text_units(b) { data.push(u) }
+    unit_string(data)
+}
+
+fn string_factory(name: str, args: Vec<JSValue>, at: u64) -> JSValue fails { JsError } {
+    let data: Vec<u32> = []
+    for arg in args {
+        let n = number(arg)
+        if name == "fromCharCode" { data.push((uint32(n)%65536).to_u32()) }
+        else {
+            if !(n >= 0.0 && n <= 1114111.0 && n == std.f64.trunc(n)) {
+                fail JsError { category: "RangeError", message: "Invalid code point", offset: at }
+            }
+            append_point(mut data,n.to_u32())
+        }
+    }
+    unit_string(data)
+}
+
+// JSON permits escaped lone units even though they are not Unicode scalars.
+fn quote_units(data: Vec<u32>) -> str {
+    let hex = "0123456789abcdef"
+    let out = "\""
+    let i = 0u64
+    while i < data.len() {
+        let code = point_at(data,i)
+        if std.text.Char.check(code) is .Some(ch) {
+            let s = ""
+            std.text.push_char(mut s,ch)
+            let escaped = std.json.encode(s)
+            out.push(escaped[1..escaped.len()-1])
+        } else {
+            out.push("\\u")
+            for scale in [4096u64,256u64,16u64,1u64] {
+                let d = code.to_u64()/scale%16
+                out.push(hex[d..d+1])
+            }
+        }
+        i += if code >= 65536 { 2 } else { 1 }
+    }
+    out.push("\"")
+    out
+}
+
+// Compare UTF-16 code units. In UTF-8, non-BMP scalars sort after all
+// BMP scalars, whereas the UTF-16 surrogate range precedes U+E000.
+fn utf16_after(a: str, b: str) -> bool {
+    let limit = std.num.min(a.len(),b.len())
+    for i in 0..limit {
+        let x = a.byte(i)
+        let y = b.byte(i)
+        if x == y { continue }
+        if x >= 240 && (y == 238 || y == 239) { return false }
+        if y >= 240 && (x == 238 || x == 239) { return true }
+        return x > y
+    }
+    a.len() > b.len()
+}

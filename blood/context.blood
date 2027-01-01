@@ -63,6 +63,8 @@ pub struct JSContext {
     free_objects: Vec<u64> = []
     error_ctors: Map<str,u64> = Map.new<str,u64>()
     object_ctor: u64 = 0
+    number_ctor: u64 = 0
+    string_ctor: u64 = 0
     array_ctor: u64 = 0
     regex_ctor: u64 = 0
     regex_proto: u64 = 0
@@ -78,10 +80,11 @@ pub fn JS_NewContext() -> JSContext {
     ctx.scopes[0].vars.insert("undefined", .Undefined)
     ctx.scopes[0].vars.insert("NaN", num(std.f64.NAN))
     ctx.scopes[0].vars.insert("Infinity", num(std.f64.INFINITY))
-    for name in ["print","Number","String","Boolean","isNaN"] {
+    for name in ["print","Number","String","Boolean","isNaN","isFinite","parseInt","parseFloat"] {
         ctx.scopes[0].vars.insert(name.clone(), .Native { name: name.clone() })
     }
     ctx.init_objects()
+    ctx.init_primitives()
     ctx.init_errors()
     ctx.init_regex()
     ctx.init_promises()
@@ -103,7 +106,7 @@ pub fn JS_NewContext() -> JSContext {
     ctx.scopes[0].vars.insert("console",console)
     let math = ctx.allocate(false)
     let _pi = JS_SetProperty(mut ctx,math,"PI",num(std.f64.PI))
-    for name in ["abs","floor","ceil","round","sqrt","pow","min","max"] {
+    for name in ["abs","floor","ceil","round","sqrt","pow","min","max","imul","fround","trunc","sign","cbrt","log","log2","log10","exp","sin","cos","tan"] {
         let _method = JS_SetProperty(mut ctx,math,name,.Native { name: name.clone() })
     }
     ctx.scopes[0].vars.insert("Math",math)
@@ -134,23 +137,34 @@ pub fn JS_GetProperty(ctx: JSContext, obj: JSValue, key: str) -> JSValue {
         }
         return .Undefined
     }
-    if obj is .Text { s } {
+    if obj is .Number { n } {
         match key {
-            "match" | "search" | "replace" | "replaceAll" | "repeat" | "charAt" | "substring" | "split" | "indexOf" | "startsWith" | "endsWith" | "includes" | "toUpperCase" | "toLowerCase" | "trim" =>
-                { return .StringMethod { s: s.clone(), name: key.clone() } }
+            "toFixed" | "toPrecision" | "toExponential" | "toString" | "valueOf" => { return .NumberMethod { n, name: key.clone() } }
             _ => {}
         }
+    }
+    if obj is .Text { s } {
+        if string_member(key) { return .StringMethod { s: s.clone(), name: key.clone() } }
         let index = (try std.num.parse_u64(key)).ok() ?? std.u64.MAX
+        if key != "length" && (index == std.u64.MAX || "$index" != key) { return .Undefined }
         let n = 0u64
-        let i = 0u64
-        while i < s.len() {
-            let start = i
-            i += 1
-            while !s.is_char_boundary(i) { i += 1 }
-            if index == n { return string(s[start..i].clone()) }
-            n += if i-start == 4 { 2 } else { 1 }
+        for ch in s.chars() {
+            let code: u32 = ch
+            let width = if code >= 65536 { 2u64 } else { 1u64 }
+            if index < n+width {
+                let u = if width == 1 { code } else if index == n { 55296+(code-65536)/1024 } else { 56320+(code-65536)%1024 }
+                return unit_string([u])
+            }
+            n += width
         }
         if key == "length" { return num(n.to_f64()) }
+    }
+    if obj is .Units { data } {
+        if string_member(key) { return .UnitMethod { data: data.clone(), name: key.clone() } }
+        if key == "length" { return num(data.len().to_f64()) }
+        if (try std.num.parse_u64(key)).ok() is .Some(i) && i < data.len() && "$i" == key {
+            return unit_string([data[i]])
+        }
     }
     .Undefined
 }
@@ -186,13 +200,38 @@ fn JSContext.native_call(mut ctx: JSContext, name: str, args: Vec<JSValue>) -> J
     let first = args.get_cloned(0) ?? JSValue.Undefined
     let x = number(first)
     match name {
-        "String" => string(if args.is_empty() { "" } else { ctx.describe(first) })
+        "String" => if first is .Units { .. } { first.clone() } else { string(if args.is_empty() { "" } else { ctx.describe(first) }) }
         "Boolean" => boolean(truth(first))
         "Number" => num(if args.is_empty() { 0.0 } else { x })
+        "parseInt" => num(parse_integer(JS_ToString(first),args.get_cloned(1) ?? JSValue.Undefined))
+        "parseFloat" => num(decimal_value(numeric_trim(JS_ToString(first)),false))
         "isNaN" => boolean(x != x)
+        "isFinite" => boolean(std.f64.is_finite(x))
+        "Number.isNaN" => boolean(first is .Number { .. } && x != x)
+        "Number.isFinite" => boolean(first is .Number { .. } && std.f64.is_finite(x))
+        "Number.isInteger" | "Number.isSafeInteger" => boolean(first is .Number { .. } && std.f64.is_finite(x) &&
+            std.f64.trunc(x) == x && (name == "Number.isInteger" || std.f64.abs(x) <= 9007199254740991.0))
+        "imul" => num(int32(uint32(x)*uint32(number(args.get_cloned(1) ?? JSValue.Undefined))))
+        "fround" => num(x.to_f32().to_f64())
+        "trunc" => num(std.f64.trunc(x))
+        "sign" => num(if x < 0.0 { -1.0 } else if x > 0.0 { 1.0 } else { x })
+        "cbrt" => num(std.f64.cbrt(x))
+        "log" => num(std.f64.ln(x))
+        "log2" => num(std.f64.log2(x))
+        "log10" => num(std.f64.log10(x))
+        "exp" => num(std.f64.exp(x))
+        "sin" => num(std.f64.sin(x))
+        "cos" => num(std.f64.cos(x))
+        "tan" => num(std.f64.tan(x))
         "sqrt" => num(std.f64.sqrt(x))
         "abs" => num(std.f64.abs(x))
-        "round" => num(std.f64.floor(x+0.5))
+        "round" => {
+            let whole = std.f64.trunc(x)
+            let fraction = x-whole
+            if fraction >= 0.5 { num(whole+1.0) }
+            else if fraction < -0.5 { num(whole-1.0) }
+            else { num(whole) }
+        }
         "floor" => num(std.f64.floor(x))
         "ceil" => num(std.f64.ceil(x))
         "pow" => num(std.f64.pow(x,number(args.get_cloned(1) ?? JSValue.Undefined)))
@@ -216,6 +255,7 @@ fn JSContext.console_text(ctx: JSContext, value: JSValue) -> str {
 }
 
 fn JSContext.inspect_value(ctx: JSContext, value: JSValue, mut parents: Vec<u64>, mut budget: u64) -> str {
+    if value is .Units { data } && !parents.is_empty() { return quote_units(data) }
     if value is .Text { s } && !parents.is_empty() { return std.json.encode(s) }
     let .Object { id } = value else { return JS_ToString(value) }
     if ctx.heap[id].regex.is_some() || ctx.is_error(value) { return ctx.describe(value) }

@@ -1,0 +1,121 @@
+namespace bloodjs
+
+struct DecimalDigits { digits: str, exponent: i64 }
+
+fn zeroes(n: u64) -> str {
+    let out = ""
+    for _i in 0..n { out.push("0") }
+    out
+}
+
+// Convert a finite, positive binary64 magnitude to exact decimal digits.
+// Each negative binary exponent contributes a factor of five and a shift
+// of the decimal point. Base 10^9 limbs keep all intermediate products exact.
+fn exact_decimal(x: f64) -> DecimalDigits {
+    if x == 0.0 { return DecimalDigits { digits: "0", exponent: 0 } }
+    let bits = std.f64.to_bits(x)
+    let hidden = 4503599627370496u64
+    let exp = bits/hidden
+    let mantissa = bits%hidden
+    if exp != 0 { mantissa += hidden }
+    let power = std.num.max(1u64,exp).to_i64()-1075
+    while power < 0 && mantissa%2 == 0 { mantissa /= 2; power += 1 }
+    let places = if power < 0 { (-power).to_u64() } else { 0u64 }
+    let left = if power < 0 { places } else { power.to_u64() }
+    let coefficient = magnitude(mantissa)
+    while left > 0 {
+        let factor = 1u64
+        while left > 0 && factor <= 100000000 {
+            factor *= if power < 0 { 5 } else { 2 }
+            left -= 1
+        }
+        coefficient.scale(factor)
+    }
+    let digits = ""
+    let i = coefficient.limbs.len()
+    while i > 0 {
+        i -= 1
+        let part = "${coefficient.limbs[i]}"
+        if !digits.is_empty() { digits.push(zeroes(9-part.len())) }
+        digits.push(part)
+    }
+    let exponent = digits.len().to_i64()-1-places.to_i64()
+    DecimalDigits { digits, exponent }
+}
+
+fn rounded_decimal(d: DecimalDigits, count: u64) -> DecimalDigits {
+    if count >= d.digits.len() {
+        return DecimalDigits { digits: "${d.digits}${zeroes(count-d.digits.len())}", exponent: d.exponent }
+    }
+    if d.digits.byte(count) < 53 { return DecimalDigits { digits: d.digits[0..count].clone(), exponent: d.exponent } }
+    let i = count
+    while i > 0 && d.digits.byte(i-1) == 57 { i -= 1 }
+    if i == 0 { return DecimalDigits { digits: "1${zeroes(count-1)}", exponent: d.exponent+1 } }
+    let next = d.digits.byte(i-1)-47
+    DecimalDigits { digits: "${d.digits[0..i-1]}$next${zeroes(count-i)}", exponent: d.exponent }
+}
+
+fn decimal_point(digits: str, point: i64) -> str {
+    if point <= 0 { return "0.${zeroes((-point).to_u64())}$digits" }
+    let i = point.to_u64()
+    if i >= digits.len() { return "$digits${zeroes(i-digits.len())}" }
+    "${digits[0..i]}.${digits[i..digits.len()]}"
+}
+
+fn shortest_decimal(x: f64) -> DecimalDigits {
+    let raw = JS_ToString(num(x))
+    let text = raw.clone()
+    let exponent = 0i64
+    if (try raw.find("e")).ok() is .Some(at) {
+        exponent = (try std.num.parse_i64(raw[at+1..raw.len()])).ok() ?? 0
+        text = raw[0..at].clone()
+    }
+    let point = (try text.find(".")).ok() ?? text.len()
+    let digits = text.replace(".","")
+    let start = 0u64
+    let end = digits.len()
+    while start+1 < end && digits.byte(start) == 48 { start += 1 }
+    while end > start+1 && digits.byte(end-1) == 48 { end -= 1 }
+    DecimalDigits { digits: digits[start..end].clone(), exponent: exponent+point.to_i64()-start.to_i64()-1 }
+}
+
+fn number_method(n: f64, name: str, args: Vec<JSValue>, at: u64) -> JSValue fails { JsError } {
+    let first = args.get_cloned(0) ?? JSValue.Undefined
+    if name == "valueOf" { return num(n) }
+    if name == "toString" {
+        if first is .Undefined || integer(first) == 10.0 { return string(JS_ToString(num(n))) }
+        let radix = integer(first)
+        if radix < 2.0 || radix > 36.0 { fail JsError { category: "RangeError", message: "Invalid radix", offset: at } }
+        if !std.f64.is_finite(n) { return string(JS_ToString(num(n))) }
+        return string(radix_text(n,radix.to_u64()))
+    }
+    if (name == "toPrecision" && first is .Undefined) || (!std.f64.is_finite(n) && name != "toFixed") {
+        return string(JS_ToString(num(n)))
+    }
+    let p = integer(first)
+    if p < 0.0 || p > 100.0 || (name == "toPrecision" && p == 0.0) {
+        fail JsError { category: "RangeError", message: "Invalid precision", offset: at }
+    }
+    let places = p.to_u64()
+    let sign = if n < 0.0 { "-" } else { "" }
+    let x = std.f64.abs(n)
+    if name == "toFixed" {
+        if !std.f64.is_finite(n) || x >= 1e21 { return string(JS_ToString(num(n))) }
+        let d = exact_decimal(x)
+        let keep = d.exponent+1+p.to_i64()
+        let digits = "0"
+        if keep > 0 {
+            let r = rounded_decimal(d,keep.to_u64())
+            digits = r.digits.clone()
+            if r.exponent > d.exponent { digits.push("0") }
+        } else if keep == 0 && d.digits.byte(0) >= 53 { digits = "1" }
+        return string("$sign${decimal_point(digits,digits.len().to_i64()-p.to_i64())}")
+    }
+    let count = if name == "toPrecision" { places } else { places+1 }
+    let r = if first is .Undefined { shortest_decimal(x) } else { rounded_decimal(exact_decimal(x),count) }
+    if name == "toPrecision" && r.exponent >= -6 && r.exponent < p.to_i64() {
+        return string("$sign${decimal_point(r.digits,r.exponent+1)}")
+    }
+    let plus = if r.exponent >= 0 { "+" } else { "" }
+    string("$sign${decimal_point(r.digits,1)}e$plus${r.exponent}")
+}

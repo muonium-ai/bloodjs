@@ -68,7 +68,7 @@ fn JSContext.array_factory(mut ctx: JSContext, name: str, args: Vec<JSValue>, de
     if !(mapper is .Undefined) && kind(mapper) != "function" { fail JsError { message: "Expected callback", offset: at } }
     if source is .Null || source is .Undefined { fail JsError { message: "Expected array source", offset: at } }
     let id = ctx.object_id(source)
-    let iterable = source is .Text { .. } || (id < ctx.heap.len() && (ctx.heap[id].array || ctx.heap[id].generator))
+    let iterable = kind(source) == "string" || (id < ctx.heap.len() && (ctx.heap[id].array || ctx.heap[id].generator))
     let length = if iterable { 0.0 } else { integer(ctx.read_member(source,"length",depth,at)?) }
     if length > 4294967295.0 { fail array_length_error(at) }
     let cursor = Cursor { source: source.clone(), values: true, scope: 0 }

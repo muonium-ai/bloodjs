@@ -111,6 +111,7 @@ fn JSContext.json_part(mut ctx: JSContext, mut w: JsonWriter, holder: JSValue, k
     match v {
         .Null | .Bool { .. } => .Some(JS_ToString(v))
         .Text { s } => .Some(std.json.encode(s))
+        .Units { data } => .Some(quote_units(data))
         .Number { n } => if std.f64.is_finite(n) { .Some(JS_ToString(v)) } else { .Some("null") }
         .Object { id } => {
             if w.ancestors.contains(id) { fail JsError { message: "Circular JSON structure", offset: at } }

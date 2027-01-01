@@ -1,0 +1,51 @@
+namespace bloodjs
+
+test "UTF-16 indexing preserves isolated units and concatenation repairs pairs" {
+    assert evaluate("let s='A💡B';[s.length,s.charCodeAt(1),s.codePointAt(1),s.codePointAt(2),s.at(-1)].join()")? == "4,55357,128161,56481,B"
+    assert evaluate("let s='💡';s[0]+s[1]===s && s.slice(0,1).concat(s.slice(1))===s && s.split('').join('')===s")? == "true"
+    assert evaluate("let s='💡'; s.charAt(1)===s[1] && !s[1].isWellFormed() && s[1].toWellFormed()==='�'")? == "true"
+    assert evaluate("let s='💡';s.indexOf(s[1])===1 && s.lastIndexOf(s[0])===0 && s.includes(s[1])")? == "true"
+    assert evaluate("JSON.stringify('💡'.split(''))")? == "[\"\\ud83d\",\"\\udca1\"]"
+    assert evaluate("let s='💡';Object.keys(s).length===2 && Array.from(s).length===1 && Array.from(s[0])[0]===s[0]")? == "true"
+}
+
+test "string constructors and bounds" {
+    assert evaluate("String.fromCharCode(0xd83d,0xdca1)===String.fromCodePoint(0x1f4a1)")? == "true"
+    assert evaluate("String.fromCharCode(-1,65536).charCodeAt(0)")? == "65535"
+    assert evaluate("try{String.fromCodePoint(1114112)}catch(e){e instanceof RangeError}")? == "true"
+    assert evaluate("Number.isNaN(''.charCodeAt(0)) && 'x'.codePointAt(-1)===undefined && 'x'.at(2)===undefined")? == "true"
+    assert evaluate("'abc'.padStart(6,'xy').padEnd(8,'.')")? == "xyxabc.."
+    assert evaluate("'a:b:c'.split(':',2).join()+'|'+ 'a'.split(undefined,0).length")? == "a,b|0"
+    assert evaluate("'ababa'.lastIndexOf('aba',NaN)===2 && 'abc'.lastIndexOf('',-3)===0")? == "true"
+}
+
+test "numeric literals and longest valid numeric prefixes" {
+    assert evaluate("[0xFF,0b110,0O10,Number(' 0x12 '),parseInt('0o10'),parseInt('-11!',2),parseFloat('-.5e+2x'),parseFloat('2e+')].join()")? == "255,6,8,18,0,-3,-50,2"
+    assert evaluate("isNaN('x') && !Number.isNaN('x') && !Number.isFinite('2') && isFinite('2') && Number.isNaN(+'1x')")? == "true"
+    for s in ["0x","0b2","0o89","0x1z","1e+"] { assert (try evaluate(s)).is_err() }
+}
+
+test "number formatting rounds exact binary values before placing the point" {
+    assert evaluate("[(2.55).toFixed(1),(1.125).toFixed(2),(-0.005).toFixed(2),(9.99).toPrecision(2),(25).toExponential(0)].join()")? == "2.5,1.13,-0.01,10,3e+1"
+    assert evaluate("Number.MIN_VALUE.toPrecision(4)")? == "4.941e-324"
+    assert evaluate("(0.1).toFixed(30)")? == "0.100000000000000005551115123126"
+    assert evaluate("(1e-6).toExponential()")? == "1e-6"
+    assert evaluate("[(255).toString(16),(0.125).toString(2),(0.1).toString(36)].join()")? == "ff,0.001,0.3lllllllllm"
+    for call in ["toPrecision(0)","toFixed(101)","toExponential(-1)","toString(37)"] {
+        assert evaluate("try{(12).$call}catch(e){e instanceof RangeError}")? == "true"
+    }
+}
+
+test "numeric and string methods remain callable after collection" {
+    let ctx = JS_NewContext()
+    let _start = JS_Eval(mut ctx,"const format=(1.25).toFixed, unit='💡'[0].charCodeAt")?
+    let _gc = JS_RunGC(mut ctx,[])
+    let result = JS_Eval(mut ctx,"[format(1),unit(0),Number.isInteger(5),String.fromCodePoint(65),Math.imul(0xffffffff,2)].join()")?
+    assert JS_ToString(result) == "1.3,55357,true,A,-2"
+}
+
+test "numeric coercion recognizes JS whitespace and preserves signed zero" {
+    assert evaluate("Number('\\ufeff123\\u00a0')===123 && parseInt('\\ufeff-10')===-10 && parseFloat('\\ufeff1.5')===1.5")? == "true"
+    assert evaluate("1/Math.round(-0.5)===-Infinity && Math.round(0.49999999999999994)===0")? == "true"
+    assert evaluate("String(9007199254740992)")? == "9007199254740992"
+}

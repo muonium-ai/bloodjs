@@ -9,6 +9,8 @@ pub struct JsError {
 }
 
 pub enum JSValue {
+    Units { data: Vec<u32> }, UnitMethod { data: Vec<u32>, name: str },
+    NumberMethod { n: f64, name: str },
     Resolver { gate: u64, reject: bool },
     Undefined, Null, Bool { b: bool }, Number { n: f64 }, Text { s: str },
     Object { id: u64 }, Function { id: u64 }, Native { name: str }, ArrayMethod { id: u64, name: str }, StringMethod { s: str, name: str }
@@ -30,6 +32,7 @@ pub fn JS_ToString(v: JSValue) -> str {
             decimal_text(n)
         }
         .Text { s } => s.clone()
+        .Units { data } => decode_units(data,true) ?? ""
         .Object { .. } => "[object Object]"
         _ => "function"
     }
@@ -40,7 +43,7 @@ fn number(v: JSValue) -> f64 {
         .Number { n } => n
         .Null => 0.0
         .Bool { b } => if b { 1.0 } else { 0.0 }
-        .Text { s } => if s.trim().is_empty() { 0.0 } else { (try std.num.parse_f64(s.trim())).ok() ?? std.f64.NAN }
+        .Text { s } => numeric_text(s)
         _ => std.f64.NAN
     }
 }
@@ -60,7 +63,7 @@ fn kind(v: JSValue) -> str {
         .Undefined => "undefined"
         .Number { .. } => "number"
         .Bool { .. } => "boolean"
-        .Text { .. } => "string"
+        .Text { .. } | .Units { .. } => "string"
         .Null | .Object { .. } => "object"
         _ => "function"
     }
@@ -78,23 +81,21 @@ fn equal(a: JSValue, b: JSValue, loose: bool) -> bool {
         (.Function { id: x }, .Function { id: y }) => x == y
         (.Native { name: x }, .Native { name: y }) => x == y
         (.Text { s: x }, .Text { s: y }) => x == y
+        (.Units { .. }, .Units { .. }) => unit_compare(a,b) == 0
         _ => number(a) == number(b)
     }
 }
 
 fn binary(op: str, a: JSValue, b: JSValue) -> JSValue {
-    if op == "+" && (a is .Text { .. } || b is .Text { .. }) {
-        return string("${JS_ToString(a)}${JS_ToString(b)}")
-    }
+    if op == "+" && (kind(a) == "string" || kind(b) == "string") { return text_concat(a,b) }
     if op == "==" || op == "===" { return boolean(equal(a,b,op == "==")) }
     if op == "!=" || op == "!==" { return boolean(!equal(a,b,op == "!=")) }
-    if a is .Text { s: left } {
-        if b is .Text { s: right } {
-            if op == "<" { return boolean(left < right) }
-            if op == ">" { return boolean(left > right) }
-            if op == "<=" { return boolean(left <= right) }
-            if op == ">=" { return boolean(left >= right) }
-        }
+    if kind(a) == "string" && kind(b) == "string" {
+        let order = unit_compare(a,b)
+        if op == "<" { return boolean(order < 0) }
+        if op == ">" { return boolean(order > 0) }
+        if op == "<=" { return boolean(order <= 0) }
+        if op == ">=" { return boolean(order >= 0) }
     }
     let (x,y) = (number(a),number(b))
     match op {
@@ -117,7 +118,10 @@ fn decimal_text(n: f64) -> str {
     let magnitude = std.f64.abs(n)
     let raw = "$magnitude"
     let sign = if n < 0.0 { "-" } else { "" }
-    let .Some(e) = (try raw.find("e")).ok() else { return "$sign$raw" }
+    let .Some(e) = (try raw.find("e")).ok() else {
+        if raw.ends_with(".0") { return "$sign${raw[0..raw.len()-2]}" }
+        return "$sign$raw"
+    }
     let exponent = (try std.num.parse_i64(raw[e+1..raw.len()])).ok() ?? 0
     if exponent < -6 { return "$sign$raw" }
     if exponent >= 21 { return "$sign${raw[0..e]}e+$exponent" }

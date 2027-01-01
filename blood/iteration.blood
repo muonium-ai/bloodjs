@@ -102,11 +102,9 @@ fn JSContext.enumerable_keys(ctx: JSContext, obj: JSValue, inherited: bool) -> V
     let keys: Vec<str> = []
     let seen = Set.new<str>()
     let id = ctx.object_id(obj)
-    if obj is .Text { s } {
-        let n = 0u64
-        for i in 0..s.len() {
-            if s.is_char_boundary(i) { keys.push("$n"); n += if s.byte(i) >= 240 { 2 } else { 1 } }
-        }
+    if kind(obj) == "string" {
+        let length = number(JS_GetProperty(ctx,obj,"length")).to_u64()
+        for i in 0..length { keys.push("$i") }
     }
     while id < ctx.heap.len() {
         let numbers: Vec<u64> = []
@@ -138,6 +136,13 @@ fn Cursor.advance(mut c: Cursor, mut ctx: JSContext, depth: u64, at: u64) -> boo
             return true
         }
         return false
+    }
+    if c.source is .Units { data } {
+        if c.index >= data.len() { return false }
+        let start = c.index
+        c.index += if point_at(data,start) >= 65536 { 2 } else { 1 }
+        c.current = unit_string(data.slice(start,c.index))
+        return true
     }
     if c.source is .Text { s } {
         if c.index >= s.len() { return false }

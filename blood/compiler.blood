@@ -148,7 +148,7 @@ fn Parser.primary(mut p: Parser) fails { JsError } {
             p.emit(.SuperGet { method: p.peek() == "(" })
         }
     } else if p.tokens[p.pos].literal {
-        let v = string(p.tokens[p.pos].text)
+        let v = if p.tokens[p.pos].units.is_empty() { string(p.tokens[p.pos].text) } else { JSValue.Units { data: p.tokens[p.pos].units.clone() } }
         p.pos += 1
         p.emit(.Push { value: v })
     } else if p.async_function() {
@@ -235,7 +235,8 @@ fn Parser.primary(mut p: Parser) fails { JsError } {
             if !p.eat(",") { p.expect(end)?; break }
         }
     } else if digit(byte_at(t,0)) || t.starts_with(".") {
-        let .Some(n) = (try std.num.parse_f64(t)).ok() else { fail p.error_at("Bad number") }
+        let n = numeric_text(t)
+        if std.f64.is_nan(n) { fail p.error_at("Bad number") }
         p.pos += 1
         p.emit(.Push { value: num(n) })
     } else if p.eat("function") {

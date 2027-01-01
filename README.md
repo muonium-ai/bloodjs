@@ -19,6 +19,8 @@ make blood-release
 ./blood/bloodjs blood/tests/modules/streams.mjs
 ./blood/bloodjs blood/tests/modules/await.mjs
 ./blood/bloodjs -e 'const a = [10, 2, 1]; print(a.toSorted((x,y) => x-y), a)'
+./blood/bloodjs -e 'const s = String.fromCodePoint(0x1f4a1); print(s.length, s.codePointAt(0).toString(16))'
+./blood/bloodjs -e 'print((1.125).toFixed(2), Number.parseInt("ff", 16), Math.imul(-1, 7))'
 ./blood/bloodjs -e 'import("./blood/tests/modules/counter.js").then(m => print(m.increment()))'
 ./blood/bloodjs -e 'async function twice(n) { return 2 * await n; } twice(21).then(print)'
 ./blood/bloodjs -e 'function* values() { yield 1; yield* [2, 3]; } for (let n of values()) print(n)'
@@ -137,9 +139,10 @@ no Rust build. It extracts four functions from the sibling
 `tests/mquickjs/test_language.js` fixture to check updates, object
 operations, prototypes and arguments. It runs the full
 `tests/mquickjs/test_loop.js` fixture unchanged, including its eight
-exception tests, and the `test_array`, `test_json` and `test_regexp` functions
-from `test_builtin.js`. These cover array mutation and stable sorting,
-a 100-level JSON round trip and a pattern
+exception tests, and the `test_array`, `test_string`, `test_string2`,
+`test_math`, `test_number`, `test_json` and `test_regexp` functions from
+`test_builtin.js`. These cover array mutation and stable sorting, UTF-16
+indexing, number formatting, a 100-level JSON round trip and a pattern
 with 10,000 nested groups. For the latter fixture the runner gives the C
 QuickJS reference process a 6,000,000-byte stack limit. BloodJS runs with
 its usual settings. To compare an existing release build, run
@@ -217,6 +220,19 @@ its usual settings. To compare an existing release build, run
 - [String matching](blood/regexp_string.blood) includes `match`, `search`,
   `replace`, `replaceAll` and regex separators for `split`. Replacements
   accept functions or strings with capture and context substitutions.
+- [String operations](blood/methods.blood) support UTF-16 indexing, `at`,
+  `charAt`, `charCodeAt`, `codePointAt`, `slice`, `substring`, `concat`,
+  forward and reverse searches, split limits, padding and trimming.
+  [UTF-16 conversion](blood/utf16.blood) supports `String.fromCharCode`,
+  `String.fromCodePoint`, `isWellFormed` and `toWellFormed`. String
+  iteration visits code points while `split("")` visits code units.
+- [Numeric parsing](blood/numbers.blood) supports binary, octal and
+  hexadecimal literals, `parseInt`, `parseFloat`, and the Number predicates
+  for finite values, NaN, integers and safe integers. Math helpers include
+  `imul`, `fround`, `trunc`, `sign`, logarithms and trigonometric functions.
+- [Number formatting](blood/number_format.blood) rounds the exact binary64
+  value for `toFixed`, `toExponential` and `toPrecision`.
+  [Radix conversion](blood/radix.blood) supports bases 2 through 36.
 - [Objects](blood/objects.blood) support constructor functions, class
   declarations, static and instance methods, getters, setters, prototype
   lookup, `new`, `instanceof`, `in` and property deletion. Direct method calls
@@ -251,8 +267,11 @@ writes invoke getters and setters through the VM. Custom iterators,
 destructured loop targets, general statement labels and error stack traces
 are unsupported. Property enumeration snapshots keys before iteration.
 JSON parsing is limited to 128 nested containers. Serialization and
-reviver traversal share the VM depth budget. Lone UTF-16 surrogates cannot
-be represented in Blood strings.
+reviver traversal share the VM depth budget. JavaScript strings containing
+lone UTF-16 surrogates use a separate code-unit representation.
+`JSON.stringify` escapes those units. Converting to a native Blood string
+with `JS_ToString` replaces them with U+FFFD. JSON parsing, property keys
+and regular expressions still rely on Unicode scalar strings.
 
 The regex engine matches Unicode scalars and reports UTF-16 offsets.
 Without `u`, this differs from JavaScript when a match would split a

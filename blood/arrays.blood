@@ -69,9 +69,9 @@ fn JSContext.array_method(mut ctx: JSContext, id: u64, name: str, args: Vec<JSVa
             v
         }
         "join" | "toString" => {
-            let sep = if name == "toString" || first is .Undefined { "," } else { JS_ToString(first) }
+            let sep = if name == "toString" || first is .Undefined { string(",") } else { first.clone() }
             let parents: Vec<u64> = []
-            string(ctx.array_text(id,sep,mut parents,depth,at)?)
+            ctx.array_text(id,sep,mut parents,depth,at)?
         }
         "at" | "indexOf" | "lastIndexOf" | "includes" => ctx.array_search(id,name,args,depth,at)?
         "slice" | "concat" | "fill" | "copyWithin" | "reverse" => ctx.array_range(id,name,args,depth,at)?
@@ -120,21 +120,37 @@ fn JSContext.array_search(mut ctx: JSContext, id: u64, name: str, args: Vec<JSVa
     if name == "includes" { boolean(false) } else { num(-1.0) }
 }
 
-fn JSContext.array_text(mut ctx: JSContext, id: u64, sep: str, mut parents: Vec<u64>, depth: u64, at: u64) -> str fails { JsError } {
-    if parents.contains(id) { return "" }
+// Keep the usual UTF-8 join path. A lone surrogate requires a buffer
+// of code units so a later entry can supply the other half of a pair.
+struct JoinBuffer { text: str = "", units: Vec<u32> = [] }
+
+fn JoinBuffer.add(mut buf: JoinBuffer, value: JSValue, at: u64) fails { JsError } {
+    if value is .Units { data } {
+        append_text(mut buf.units,buf.text)
+        buf.text = ""
+        for u in data { buf.units.push(u) }
+    } else { buf.text.push(JS_ToString(value)) }
+    if buf.text.len()+buf.units.len() > 16777216 {
+        fail JsError { category: "RangeError", message: "Array join too large", offset: at }
+    }
+}
+
+fn JSContext.array_text(mut ctx: JSContext, id: u64, sep: JSValue, mut parents: Vec<u64>, depth: u64, at: u64) -> JSValue fails { JsError } {
+    if parents.contains(id) { return string("") }
     if depth >= 128 { fail JsError { category: "RangeError", message: "Array nesting limit", offset: at } }
     parents.push(id)
-    let out = ""
+    let out = JoinBuffer {}
     let length = ctx.heap[id].length
     for i in 0..length {
         ctx.job_step(at)?
-        if i != 0 { out.push(sep) }
+        if i != 0 { out.add(sep,at)? }
         let value = ctx.read_member(.Object { id },"$i",depth,at)?
         if value is .Object { id: child } && ctx.heap[child].array {
-            out.push(ctx.array_text(child,",",mut parents,depth+1,at)?)
-        } else if !(value is .Null || value is .Undefined) { out.push(JS_ToString(value)) }
-        if out.len() > 16777216 { fail JsError { category: "RangeError", message: "Array join too large", offset: at } }
+            out.add(ctx.array_text(child,string(","),mut parents,depth+1,at)?,at)?
+        } else if !(value is .Null || value is .Undefined) { out.add(value,at)? }
     }
     let _last = try parents.pop()
-    out
+    if out.units.is_empty() { return string(out.text) }
+    append_text(mut out.units,out.text)
+    unit_string(out.units.clone())
 }

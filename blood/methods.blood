@@ -14,7 +14,6 @@ fn byte_position(s: str, pos: f64) -> u64 {
 
 fn JSContext.string_method(mut ctx: JSContext, s: str, name: str, args: Vec<JSValue>, at: u64) -> JSValue fails { JsError } {
     let first = args.get_cloned(0) ?? JSValue.Undefined
-    let second = args.get_cloned(1) ?? JSValue.Undefined
     match name {
         "repeat" => {
             let count = std.f64.trunc(number(first))
@@ -28,58 +27,166 @@ fn JSContext.string_method(mut ctx: JSContext, s: str, name: str, args: Vec<JSVa
         }
         "toUpperCase" => string(std.text.upper(s))
         "toLowerCase" => string(std.text.lower(s))
-        "trim" => string(s.trim())
-        "charAt" => {
-            let x = number(first)
-            if x <= -1.0 { return string("") }
-            let i = byte_position(s,x)
-            if i == s.len() { return string("") }
-            let end = i+1
-            while !s.is_char_boundary(end) { end += 1 }
-            string(s[i..end].clone())
-        }
-        "substring" => {
-            let i = byte_position(s,number(first))
-            let j = if second is .Undefined { s.len() } else { byte_position(s,number(second)) }
-            string(s[std.num.min(i,j)..std.num.max(i,j)].clone())
-        }
-        "startsWith" | "endsWith" | "includes" => {
-            if first is .Object { id } && ctx.heap[id].regex.is_some() {
-                fail JsError { message: "Expected a string instead of a regular expression", offset: at }
+        _ => ctx.unit_method(text_units(string(s)),name,args,at)?
+    }
+}
+
+fn string_member(name: str) -> bool {
+    match name {
+        "match" | "search" | "replace" | "replaceAll" | "repeat" | "charAt" | "charCodeAt" | "codePointAt" |
+        "at" | "slice" | "substring" | "split" | "indexOf" | "lastIndexOf" | "startsWith" | "endsWith" |
+        "includes" | "concat" | "toUpperCase" | "toLowerCase" | "trim" | "trimStart" | "trimEnd" |
+        "padStart" | "padEnd" | "toString" | "valueOf" | "isWellFormed" | "toWellFormed" => true
+        _ => false
+    }
+}
+
+fn js_space(u: u32) -> bool {
+    (u >= 9 && u <= 13) || u == 32 || u == 160 || u == 5760 || (u >= 8192 && u <= 8202) ||
+        u == 8232 || u == 8233 || u == 8239 || u == 8287 || u == 12288 || u == 65279
+}
+
+fn unit_position(n: f64, length: u64) -> u64 {
+    if n <= 0.0 || n != n { return 0 }
+    if n >= length.to_f64() { return length }
+    std.f64.trunc(n).to_u64()
+}
+
+fn JSContext.unit_method(mut ctx: JSContext, data: Vec<u32>, name: str, args: Vec<JSValue>, at: u64) -> JSValue fails { JsError } {
+    let first = args.get_cloned(0) ?? JSValue.Undefined
+    let second = args.get_cloned(1) ?? JSValue.Undefined
+    let length = data.len()
+    match name {
+        "charAt" | "charCodeAt" | "codePointAt" | "at" => {
+            let pos = integer(first)
+            if name == "at" && pos < 0.0 { pos += length.to_f64() }
+            if pos < 0.0 || pos >= length.to_f64() {
+                if name == "charAt" { return string("") }
+                if name == "charCodeAt" { return num(std.f64.NAN) }
+                return .Undefined
             }
-            let needle = JS_ToString(first)
-            let pos = if name == "endsWith" && second is .Undefined { s.len() } else { byte_position(s,number(second)) }
-            if name == "endsWith" { boolean(s[0..pos].ends_with(needle)) }
-            else if name == "startsWith" { boolean(s[pos..s.len()].starts_with(needle)) }
-            else { boolean(s[pos..s.len()].contains(needle)) }
+            let i = pos.to_u64()
+            if name == "charCodeAt" { return num(data[i].to_f64()) }
+            if name == "codePointAt" { return num(point_at(data,i).to_f64()) }
+            unit_string([data[i]])
         }
-        "indexOf" => {
-            let start = byte_position(s,number(second))
-            let .Some(i) = (try s.find_from(JS_ToString(first),start)).ok() else { return num(-1.0) }
-            JS_GetProperty(ctx,string(s[0..i].clone()),"length")
+        "slice" | "substring" => {
+            let start = if name == "slice" { array_position(first,length) } else { unit_position(number(first),length) }
+            let end = if second is .Undefined { length } else if name == "slice" { array_position(second,length) }
+                else { unit_position(number(second),length) }
+            let left = if name == "slice" { start } else { std.num.min(start,end) }
+            unit_string(data.slice(left,std.num.max(start,end)))
         }
-        _ => {
-            let array = ctx.allocate(true)
-            let sep = JS_ToString(first)
-            if first is .Undefined {
-                let _ok = JS_SetProperty(mut ctx,array,"0",string(s))
-            } else if sep.is_empty() {
-                let i = 0u64
-                let index = 0u64
-                while i < s.len() {
-                    let start = i
-                    i += 1
-                    while !s.is_char_boundary(i) { i += 1 }
-                    let _ok = JS_SetProperty(mut ctx,array,"$index",string(s[start..i].clone()))
-                    index += 1
-                }
-            } else {
-                let parts = s.split(sep)
-                for i in 0..parts.len() {
-                    let _ok = JS_SetProperty(mut ctx,array,"$i",string(parts[i]))
-                }
+        "trim" | "trimStart" | "trimEnd" => {
+            let i = 0u64
+            let j = length
+            if name != "trimEnd" { while i < j && js_space(data[i]) { i += 1 } }
+            if name != "trimStart" { while j > i && js_space(data[j-1]) { j -= 1 } }
+            unit_string(data.slice(i,j))
+        }
+        "concat" => {
+            let out = data.clone()
+            for arg in args { for u in text_units(arg) { out.push(u) } }
+            unit_string(out)
+        }
+        "padStart" | "padEnd" => {
+            let size = integer(first)
+            let pad = if second is .Undefined { text_units(string(" ")) } else { text_units(second) }
+            if size <= length.to_f64() || pad.is_empty() { return unit_string(data.clone()) }
+            if size > 16777216.0 { fail JsError { message: "Padding too large", category: "RangeError", offset: at } }
+            let out: Vec<u32> = []
+            if name == "padEnd" { out = data.clone() }
+            for i in 0..size.to_u64()-length { out.push(pad[i%pad.len()]) }
+            if name == "padStart" { for u in data { out.push(u) } }
+            unit_string(out)
+        }
+        "toUpperCase" | "toLowerCase" => {
+            let out: Vec<u32> = []
+            let i = 0u64
+            while i < length {
+                let code = point_at(data,i)
+                if std.text.Char.check(code) is .Some(ch) {
+                    let text = ""
+                    std.text.push_char(mut text,ch)
+                    append_text(mut out,if name == "toUpperCase" { std.text.upper(text) } else { std.text.lower(text) })
+                } else { out.push(code) }
+                i += if code >= 65536 { 2 } else { 1 }
             }
-            array
+            unit_string(out)
+        }
+        "isWellFormed" => boolean(decode_units(data,false).is_some())
+        "toWellFormed" => string(decode_units(data,true) ?? "")
+        "valueOf" | "toString" => unit_string(data.clone())
+        "split" => ctx.split_units(data,first,second,at)?
+        "indexOf" | "lastIndexOf" | "includes" | "startsWith" | "endsWith" => ctx.search_units(data,name,first,second,at)?
+        "repeat" => {
+            let count = integer(first)
+            if count < 0.0 || count*length.to_f64() > 16777216.0 { fail JsError { category: "RangeError", message: "Invalid repeat count", offset: at } }
+            let out: Vec<u32> = []
+            for _i in 0..count.to_u64() { for u in data { out.push(u) } }
+            unit_string(out)
+        }
+        _ => { fail JsError { message: "Method requires well-formed Unicode", offset: at } }
+    }
+}
+
+fn JSContext.matches_units(mut ctx: JSContext, data: Vec<u32>, needle: Vec<u32>, i: u64, at: u64) -> bool fails { JsError } {
+    if i+needle.len() > data.len() { return false }
+    for k in 0..needle.len() {
+        ctx.job_step(at)?
+        if data[i+k] != needle[k] { return false }
+    }
+    true
+}
+
+fn JSContext.search_units(mut ctx: JSContext, data: Vec<u32>, name: str, first: JSValue, second: JSValue, at: u64) -> JSValue fails { JsError } {
+    if name != "indexOf" && name != "lastIndexOf" && first is .Object { id } && ctx.heap[id].regex.is_some() {
+        fail JsError { message: "Expected a string instead of a regular expression", offset: at }
+    }
+    let needle = text_units(first)
+    let n = number(second)
+    let pos = if (name == "endsWith" && second is .Undefined) || (name == "lastIndexOf" && n != n) {
+        data.len()
+    } else { unit_position(n,data.len()) }
+    if name == "endsWith" { return boolean(needle.len() <= pos && ctx.matches_units(data,needle,pos-needle.len(),at)?) }
+    if name == "startsWith" { return boolean(ctx.matches_units(data,needle,pos,at)?) }
+    let backwards = name == "lastIndexOf"
+    let count = if backwards { pos+1 } else { data.len()-pos+1 }
+    for k in 0..count {
+        let i = if backwards { pos-k } else { pos+k }
+        if ctx.matches_units(data,needle,i,at)? {
+            if name == "includes" { return boolean(true) }
+            return num(i.to_f64())
         }
     }
+    if name == "includes" { boolean(false) } else { num(-1.0) }
+}
+
+fn JSContext.split_units(mut ctx: JSContext, data: Vec<u32>, sep: JSValue, limit: JSValue, at: u64) -> JSValue fails { JsError } {
+    let max = if limit is .Undefined { 4294967295u64 } else { uint32(number(limit)) }
+    let result = ctx.allocate(true)
+    if max == 0 { return result }
+    if sep is .Undefined { ctx.append_item(result,unit_string(data.clone()),at)?; return result }
+    let needle = text_units(sep)
+    if needle.is_empty() {
+        for i in 0..std.num.min(max,data.len()) {
+            ctx.job_step(at)?
+            ctx.append_item(result,unit_string([data[i]]),at)?
+        }
+        return result
+    }
+    let from = 0u64
+    let i = 0u64
+    let count = 0u64
+    while i+needle.len() <= data.len() {
+        if ctx.matches_units(data,needle,i,at)? {
+            ctx.append_item(result,unit_string(data.slice(from,i)),at)?
+            count += 1
+            if count == max { return result }
+            i += needle.len()
+            from = i
+        } else { i += 1 }
+    }
+    ctx.append_item(result,unit_string(data.slice(from,data.len())),at)?
+    result
 }

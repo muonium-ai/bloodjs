@@ -1,0 +1,127 @@
+namespace bloodjs
+
+// Positive integers used by the non-decimal formatter. A binary64 value
+// and its rounding boundaries share one power-of-two denominator.
+const LIMB_BASE: u64 = 1000000000
+struct Magnitude { limbs: Vec<u64> }
+
+fn magnitude(n: u64) -> Magnitude {
+    let parts: Vec<u64> = []
+    let value = n
+    while value != 0 { parts.push(value%LIMB_BASE); value /= LIMB_BASE }
+    Magnitude { limbs: parts }
+}
+
+fn Magnitude.scale(mut a: Magnitude, factor: u64) {
+    let carry = 0u64
+    for i in 0..a.limbs.len() {
+        let p = a.limbs[i]*factor+carry
+        a.limbs[i] = p%LIMB_BASE
+        carry = p/LIMB_BASE
+    }
+    if carry > 0 { a.limbs.push(carry) }
+}
+
+fn Magnitude.raise_two(mut a: Magnitude, count: u64) {
+    let left = count
+    while left > 0 {
+        let step = std.num.min(29u64,left)
+        a.scale(1u64 << step)
+        left -= step
+    }
+}
+
+fn Magnitude.compare(a: Magnitude, b: Magnitude) -> i64 {
+    if a.limbs.len() != b.limbs.len() { return a.limbs.len().to_i64()-b.limbs.len().to_i64() }
+    let i = a.limbs.len()
+    while i > 0 {
+        i -= 1
+        if a.limbs[i] != b.limbs[i] { return a.limbs[i].to_i64()-b.limbs[i].to_i64() }
+    }
+    0
+}
+
+// The caller guarantees a >= b.
+fn Magnitude.subtract(mut a: Magnitude, b: Magnitude) {
+    let borrow = 0u64
+    for i in 0..a.limbs.len() {
+        let sub = borrow+(b.limbs.get_cloned(i) ?? 0u64)
+        borrow = if a.limbs[i] < sub { 1 } else { 0 }
+        a.limbs[i] = a.limbs[i]+borrow*LIMB_BASE-sub
+    }
+    while !a.limbs.is_empty() && a.limbs[a.limbs.len()-1] == 0 { let _zero = try a.limbs.pop() }
+}
+
+fn radix_text(n: f64, radix: u64) -> str {
+    let alphabet = "0123456789abcdefghijklmnopqrstuvwxyz"
+    let x = std.f64.abs(n)
+    let sign = if n < 0.0 { "-" } else { "" }
+    if x <= 9007199254740991.0 && x == std.f64.trunc(x) {
+        let whole = x.to_u64()
+        let out = ""
+        while true {
+            let i = whole%radix
+            out = "${alphabet[i..i+1]}$out"
+            whole /= radix
+            if whole == 0 { break }
+        }
+        return "$sign$out"
+    }
+    let bits = std.f64.to_bits(x)
+    let hidden = 4503599627370496u64
+    let exp = bits/hidden
+    let mantissa = bits%hidden + if exp == 0 { 0u64 } else { hidden }
+    let power = std.num.max(1u64,exp).to_i64()-1077
+    let num = magnitude(4*mantissa)
+    let den = magnitude(1)
+    // At powers of two the predecessor can be closer than the successor.
+    let low = magnitude(if mantissa == hidden && exp > 1 { 1 } else { 2 })
+    let high = magnitude(2)
+    let even = mantissa%2 == 0
+    if power < 0 { den.raise_two((-power).to_u64()) }
+    else {
+        num.raise_two(power.to_u64())
+        low.raise_two(power.to_u64())
+        high.raise_two(power.to_u64())
+    }
+    let point = 1i64
+    while num.compare(den) < 0 {
+        num.scale(radix)
+        low.scale(radix)
+        high.scale(radix)
+        point -= 1
+    }
+    while true {
+        let larger = den.clone()
+        larger.scale(radix)
+        if num.compare(larger) < 0 { break }
+        den = larger
+        point += 1
+    }
+    let digits: Vec<u64> = []
+    while true {
+        let digit = 0u64
+        while num.compare(den) >= 0 { num.subtract(den); digit += 1 }
+        digits.push(digit)
+        let gap = den.clone()
+        gap.subtract(num)
+        let down = num.compare(low)
+        let up = gap.compare(high)
+        let can_down = down < 0 || (down == 0 && even)
+        let can_up = up < 0 || (up == 0 && even)
+        if can_down || can_up {
+            if can_up && (!can_down || num.compare(gap) >= 0) {
+                while !digits.is_empty() && digits[digits.len()-1] == radix-1 { let _carry = try digits.pop() }
+                if digits.is_empty() { digits.push(1); point += 1 }
+                else { digits[digits.len()-1] += 1 }
+            }
+            break
+        }
+        num.scale(radix)
+        low.scale(radix)
+        high.scale(radix)
+    }
+    let out = ""
+    for d in digits { out.push(alphabet[d..d+1]) }
+    "$sign${decimal_point(out,point)}"
+}
