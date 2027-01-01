@@ -100,12 +100,6 @@ fn JSContext.call_explicit(mut ctx: JSContext, target: JSValue, receiver: JSValu
         if receiver is .Number { n } { return number_method(n,name,args,at)? }
         fail JsError { message: "Expected number receiver", offset: at }
     }
-    if target is .StringMethod { name, .. } | .UnitMethod { name, .. } {
-        if receiver is .Null || receiver is .Undefined { fail JsError { message: "Missing string receiver", offset: at } }
-        let text = ctx.primitive(receiver,true,depth,at)?
-        let value = if kind(text) == "string" { text.clone() } else { string(JS_ToString(text)) }
-        return ctx.call_value(JS_GetProperty(ctx,value,name),value,args,depth,at)?
-    }
     ctx.call_value(target,receiver,args,depth,at)?
 }
 

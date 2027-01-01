@@ -1,0 +1,53 @@
+namespace bloodjs
+
+test "normalize supports canonical and compatibility forms" {
+    assert evaluate("'e\\u0301'.normalize() === 'é' && 'é'.normalize('NFD') === 'e\\u0301'")? == "true"
+    assert evaluate("'ﬃ①㎏'.normalize('NFKC')")? == "ffi1kg"
+    assert evaluate("'ﬃ①㎏'.normalize('NFC')")? == "ﬃ①㎏"
+    assert evaluate("'Å'.normalize('NFKD') === 'A\\u030a' && 'Å'.normalize(undefined) === 'Å'")? == "true"
+    assert evaluate("'ẛ'.normalize('NFKD') === 's\\u0307'")? == "true"
+}
+
+test "canonical order is stable and equal classes block composition" {
+    assert evaluate("'A\\u0315\\u0300'.normalize() === 'À\\u0315'")? == "true"
+    assert evaluate("'A\\u0305\\u0301'.normalize() === 'A\\u0305\\u0301'")? == "true"
+    assert evaluate("'\\u0315\\u0300a'.normalize() === '\\u0300\\u0315a'")? == "true"
+    assert evaluate("'\\u0344'.normalize() === '\\u0308\\u0301'")? == "true"
+    assert evaluate("let x='\\u0315\\u0300'.repeat(1024);x.normalize('NFD')==='\\u0300'.repeat(1024)+'\\u0315'.repeat(1024)")? == "true"
+}
+
+test "normalization preserves surrogate boundaries and recomposes Hangul" {
+    assert evaluate("'각'.normalize('NFD') === '\\u1100\\u1161\\u11a8' && '각'.normalize('NFD').normalize() === '각'")? == "true"
+    assert evaluate("'𝔸'.normalize('NFKC')")? == "A"
+    assert evaluate("'e\\ud800\\u0301é'.normalize('NFD') === 'e\\ud800\\u0301e\\u0301'")? == "true"
+    assert evaluate("'\\udc00e\\u0301'.normalize() === '\\udc00é'")? == "true"
+}
+
+test "normalization forms follow string conversion order and validate on empty strings" {
+    assert evaluate("try{''.normalize('nfc')}catch(e){e instanceof RangeError}")? == "true"
+    assert evaluate("try{'x'.normalize(null)}catch(e){e instanceof RangeError}")? == "true"
+    assert evaluate("let s='';let x=String.prototype.normalize.call({toString(){s+='x';return 'é'}},{toString(){s+='f';return 'NFD'}});s+x.length")? == "xf2"
+    assert evaluate("try{'abc'.normalize({toString(){throw 23}})}catch(e){e}")? == "23"
+}
+
+test "full case mappings include expansions and contextual final sigma" {
+    assert evaluate("'Straße ﬃ'.toUpperCase()")? == "STRASSE FFI"
+    assert evaluate("'İ'.toLowerCase() === 'i\\u0307'")? == "true"
+    assert evaluate("'ΟΣ Σ ΣΣ ΣΣΑ'.toLowerCase()")? == "ος σ σς σσα"
+    assert evaluate("'AΣ\\u0301B AΣ\\u0301'.toLowerCase() === 'aσ\\u0301b aς\\u0301'")? == "true"
+    assert evaluate("'ß\\ud800𐐀'.toUpperCase() === 'SS\\ud800𐐀' && '𐐀'.toLowerCase()==='𐐨'")? == "true"
+}
+
+test "string prototype methods use the call receiver" {
+    assert evaluate("String.prototype.normalize==='é'.normalize && String.prototype.toUpperCase.call('ß')==='SS'")? == "true"
+    assert evaluate("String.prototype.slice.call(12345,1,4)")? == "234"
+    assert evaluate("try{let f='abc'.charCodeAt;f(0)}catch(e){e instanceof TypeError}")? == "true"
+    assert evaluate("try{String.prototype.normalize.call(null)}catch(e){e instanceof TypeError}")? == "true"
+    assert evaluate("String.prototype.normalize=function(){return 'custom'};'é'.normalize()")? == "custom"
+}
+
+test "named capture names use Unicode identifier properties" {
+    assert evaluate("/(?<a\\u0301>.)/.exec('x').groups['a\\u0301']")? == "x"
+    assert (try evaluate("/(?<\\u0301a>.)/")).is_err()
+    assert (try evaluate("/(?<a²>.)/")).is_err()
+}

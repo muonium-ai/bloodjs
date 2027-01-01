@@ -25,20 +25,61 @@ fn JSContext.string_method(mut ctx: JSContext, s: str, name: str, args: Vec<JSVa
             for _i in 0..count.to_u64() { out.push(s) }
             string(out)
         }
-        "toUpperCase" => string(std.text.upper(s))
-        "toLowerCase" => string(std.text.lower(s))
         _ => ctx.unit_method(text_units(string(s)),name,args,at)?
     }
 }
 
-fn string_member(name: str) -> bool {
-    match name {
-        "match" | "search" | "replace" | "replaceAll" | "repeat" | "charAt" | "charCodeAt" | "codePointAt" |
-        "at" | "slice" | "substring" | "split" | "indexOf" | "lastIndexOf" | "startsWith" | "endsWith" |
-        "includes" | "concat" | "toUpperCase" | "toLowerCase" | "trim" | "trimStart" | "trimEnd" |
-        "padStart" | "padEnd" | "toString" | "valueOf" | "isWellFormed" | "toWellFormed" => true
-        _ => false
+fn JSContext.init_string_proto(mut ctx: JSContext) {
+    let proto = ctx.store_object(Object { array: false, prototype: OBJECT_PROTO })
+    ctx.string_proto = proto
+    ctx.heap[ctx.string_ctor].fields.insert("prototype",.Object { id: proto })
+    ctx.heap[proto].fields.insert("constructor",.Native { name: "String" })
+    ctx.heap[proto].fields.insert("length",num(0.0))
+    for name in [
+        "match","search","replace","replaceAll","repeat","charAt","charCodeAt","codePointAt",
+        "at","slice","substring","split","indexOf","lastIndexOf","startsWith","endsWith",
+        "includes","concat","toUpperCase","toLowerCase","trim","trimStart","trimEnd","normalize",
+        "padStart","padEnd","toString","valueOf","isWellFormed","toWellFormed"
+    ] {
+        ctx.heap[proto].fields.insert(name.clone(),.Native { name: "String.$name" })
     }
+}
+
+fn JSContext.string_call(mut ctx: JSContext, receiver: JSValue, name: str, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
+    if nullish(receiver) { fail JsError { message: "Missing string receiver", offset: at } }
+    let value = receiver.clone()
+    if receiver is .Object { id } && id == ctx.string_proto { value = string("") }
+    if name == "toString" || name == "valueOf" {
+        if kind(value) != "string" { fail JsError { message: "Expected string receiver", offset: at } }
+        return value
+    }
+    if kind(value) != "string" {
+        value = ctx.primitive(receiver,true,depth+1,at)?
+        if kind(value) != "string" { value = string(JS_ToString(value)) }
+    }
+    if name == "normalize" {
+        let arg = args.get_cloned(0) ?? JSValue.Undefined
+        let form = if arg is .Undefined { "NFC" } else { ctx.property_key(arg,depth+1,at)? }
+        if form != "NFC" && form != "NFD" && form != "NFKC" && form != "NFKD" {
+            fail JsError { category: "RangeError", message: "Invalid normalization form", offset: at }
+        }
+        if value is .Text { s } && std.text.is_ascii(s) { return value }
+        return normalize_units(text_units(value),form,mut ctx.remaining,at)?
+    }
+    if name == "toLowerCase" || name == "toUpperCase" {
+        let lower = name == "toLowerCase"
+        if value is .Text { s } && std.text.is_ascii(s) {
+            return string(if lower { std.text.ascii_lower_str(s) } else { std.text.ascii_upper_str(s) })
+        }
+        return unicode_case(text_units(value),lower)
+    }
+    if value is .Units { data } { return ctx.unit_method(data,name,args,at)? }
+    let text = JS_ToString(value)
+    let split_re = name == "split" && !args.is_empty() && args[0] is .Object { id } && ctx.heap[id].regex.is_some()
+    if split_re || name == "match" || name == "search" || name == "replace" || name == "replaceAll" {
+        return ctx.pattern_string(text,name,args,depth,at)?
+    }
+    ctx.string_method(text,name,args,at)?
 }
 
 fn js_space(u: u32) -> bool {
@@ -100,23 +141,8 @@ fn JSContext.unit_method(mut ctx: JSContext, data: Vec<u32>, name: str, args: Ve
             if name == "padStart" { for u in data { out.push(u) } }
             unit_string(out)
         }
-        "toUpperCase" | "toLowerCase" => {
-            let out: Vec<u32> = []
-            let i = 0u64
-            while i < length {
-                let code = point_at(data,i)
-                if std.text.Char.check(code) is .Some(ch) {
-                    let text = ""
-                    std.text.push_char(mut text,ch)
-                    append_text(mut out,if name == "toUpperCase" { std.text.upper(text) } else { std.text.lower(text) })
-                } else { out.push(code) }
-                i += if code >= 65536 { 2 } else { 1 }
-            }
-            unit_string(out)
-        }
         "isWellFormed" => boolean(decode_units(data,false).is_some())
         "toWellFormed" => string(decode_units(data,true) ?? "")
-        "valueOf" | "toString" => unit_string(data.clone())
         "split" => ctx.split_units(data,first,second,at)?
         "indexOf" | "lastIndexOf" | "includes" | "startsWith" | "endsWith" => ctx.search_units(data,name,first,second,at)?
         "repeat" => {

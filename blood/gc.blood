@@ -193,6 +193,7 @@ pub fn JS_RunGC(mut ctx: JSContext, roots: Vec<JSValue>) -> GCStats {
     marks.visit(.Object { id: ctx.array_ctor })
     marks.visit(.Object { id: ctx.number_ctor })
     marks.visit(.Object { id: ctx.string_ctor })
+    marks.visit(.Object { id: ctx.string_proto })
     marks.visit(.Object { id: ctx.generator_proto })
     marks.visit(.Object { id: ctx.iterator_proto })
     for name in ctx.binary_ctors.keys_view() {

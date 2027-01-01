@@ -38,7 +38,7 @@ test "number formatting rounds exact binary values before placing the point" {
 
 test "numeric and string methods remain callable after collection" {
     let ctx = JS_NewContext()
-    let _start = JS_Eval(mut ctx,"const format=(1.25).toFixed, unit='💡'[0].charCodeAt")?
+    let _start = JS_Eval(mut ctx,"const format=(1.25).toFixed, unit=String.prototype.charCodeAt.bind('💡'[0])")?
     let _gc = JS_RunGC(mut ctx,[])
     let result = JS_Eval(mut ctx,"[format(1),unit(0),Number.isInteger(5),String.fromCodePoint(65),Math.imul(0xffffffff,2)].join()")?
     assert JS_ToString(result) == "1.3,55357,true,A,-2"

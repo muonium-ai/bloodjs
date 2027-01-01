@@ -85,6 +85,7 @@ pub struct JSContext {
     error_ctors: Map<str,u64> = Map.new<str,u64>()
     object_ctor: u64 = 0
     number_ctor: u64 = 0
+    string_proto: u64 = 0
     string_ctor: u64 = 0
     array_ctor: u64 = 0
     now_ms: f64 = 0.0
@@ -183,8 +184,10 @@ pub fn JS_GetProperty(ctx: JSContext, obj: JSValue, key: str) -> JSValue {
             _ => {}
         }
     }
+    if kind(obj) == "string" && key != "length" && !digit(byte_at(key,0)) {
+        return JS_GetProperty(ctx,.Object { id: ctx.string_proto },key)
+    }
     if obj is .Text { s } {
-        if string_member(key) { return .StringMethod { s: s.clone(), name: key.clone() } }
         let index = (try std.num.parse_u64(key)).ok() ?? std.u64.MAX
         if key != "length" && (index == std.u64.MAX || "$index" != key) { return .Undefined }
         let n = 0u64
@@ -200,7 +203,6 @@ pub fn JS_GetProperty(ctx: JSContext, obj: JSValue, key: str) -> JSValue {
         if key == "length" { return num(n.to_f64()) }
     }
     if obj is .Units { data } {
-        if string_member(key) { return .UnitMethod { data: data.clone(), name: key.clone() } }
         if key == "length" { return num(data.len().to_f64()) }
         if (try std.num.parse_u64(key)).ok() is .Some(i) && i < data.len() && "$i" == key {
             return unit_string([data[i]])

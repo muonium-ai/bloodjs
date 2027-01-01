@@ -185,11 +185,8 @@ fn RxParser.group_name(mut p: RxParser) -> str fails { JsError } {
             p.i = end
         }
         let .Some(ch) = std.text.Char.check(c) else { fail rx_error(p.at) }
-        if c < 128 {
-            if !ident(c.to_u8()) && (name.is_empty() || !digit(c.to_u8())) { fail rx_error(p.at) }
-        } else if name.is_empty() {
-            if !std.text.is_alphabetic(ch) { fail rx_error(p.at) }
-        } else if !std.text.is_alphanumeric(ch) && c != 8204 && c != 8205 { fail rx_error(p.at) }
+        let required = if name.is_empty() { 1024u64 } else { 2048u64 }
+        if (uc_properties(c) & required) == 0 { fail rx_error(p.at) }
         std.text.push_char(mut name,ch)
     }
     if name.is_empty() { fail rx_error(p.at) }

@@ -1,0 +1,164 @@
+namespace bloodjs
+
+// generate_unicode.py stores six bits per ASCII byte. Fixed-width keys
+// allow binary searches directly on the constants without heap decoding.
+fn uc_read(table: str, offset: u64, width: u64) -> u64 {
+    let n = 0u64
+    for i in offset..offset+width {
+        let c = table.byte(i)
+        n = (n << 6)+(if c > 92 { c-41 } else { c-40 }).to_u64()
+    }
+    n
+}
+
+fn uc_lookup(table: str, key: u64, width: u64, size: u64) -> u64 {
+    let lo = 0u64
+    let hi = table.len()/size
+    while lo < hi {
+        let mid = (lo+hi)/2
+        if uc_read(table,mid*size,width) <= key { lo = mid+1 }
+        else { hi = mid }
+    }
+    if lo == 0 { return 0 }
+    let offset = (lo-1)*size
+    // Property records cover a range up to the next key. Mappings are exact.
+    if size != 6 && uc_read(table,offset,width) != key { return 0 }
+    uc_read(table,offset+width,size-width)
+}
+
+fn uc_properties(code: u32) -> u64 {
+    uc_lookup(UC_PROPERTIES,code.to_u64(),4,6)
+}
+
+fn uc_class(code: u32) -> u64 {
+    if code < 768 { 0 } else { uc_properties(code)%256 }
+}
+
+fn uc_mapping_length(value: u64) -> u64 {
+    if value < 0x200000 { 1 } else { (value >> 16)%32 }
+}
+
+fn uc_mapping_point(value: u64, index: u64) -> u32 {
+    if value < 0x200000 { return value.to_u32() }
+    uc_read(UC_EXPANSIONS,(value%65536+index)*4,4).to_u32()
+}
+
+fn uc_decompose(mut out: Vec<u32>, code: u32, compat: bool) {
+    if code >= 0xac00 && code < 0xd7a4 {
+        let syllable = code-0xac00
+        out.push(0x1100+syllable/588)
+        out.push(0x1161+syllable%588/28)
+        if syllable%28 != 0 { out.push(0x11a7+syllable%28) }
+        return
+    }
+    let entry = if code < 160 { 0u64 } else { uc_lookup(UC_DECOMPOSE,code.to_u64(),4,8) }
+    if entry == 0 || (!compat && entry >= 0x800000) { out.push(code); return }
+    let mapping = entry%0x800000
+    for i in 0..uc_mapping_length(mapping) {
+        uc_decompose(mut out,uc_mapping_point(mapping,i),compat)
+    }
+}
+
+fn uc_pair(a: u32, b: u32) -> u32 {
+    if a >= 0x1100 && a < 0x1113 && b >= 0x1161 && b < 0x1176 {
+        return 0xac00+(a-0x1100)*588+(b-0x1161)*28
+    }
+    if a >= 0xac00 && a < 0xd7a4 && (a-0xac00)%28 == 0 && b > 0x11a7 && b < 0x11c3 {
+        return a+(b-0x11a7)
+    }
+    if b < 768 { return 0 }
+    uc_lookup(UC_COMPOSE,(a.to_u64() << 21)+b.to_u64(),7,11).to_u32()
+}
+
+// Sort only disordered runs of non-starters. Original positions break ties,
+// so marks with equal combining classes never change their relative order.
+fn uc_order(mut codes: Vec<u32>) {
+    let start = 0u64
+    let prev = 0u64
+    let unordered = false
+    for i in 0..codes.len()+1 {
+        let cc = if i == codes.len() { 0u64 } else { uc_class(codes[i]) }
+        if cc == 0 {
+            if unordered {
+                let keys: Vec<u64> = []
+                for j in start..i { keys.push((uc_class(codes[j]) << 48)+j) }
+                keys.sort()
+                let run: Vec<u32> = []
+                for key in keys { run.push(codes[key%(1u64 << 48)]) }
+                for j in 0..run.len() { codes[start+j] = run[j] }
+            }
+            start = i+1
+            unordered = false
+        } else if cc < prev { unordered = true }
+        prev = cc
+    }
+}
+
+fn normalize_units(data: Vec<u32>, form: str, mut fuel: u64, at: u64) -> JSValue fails { JsError } {
+    let compat = form == "NFKC" || form == "NFKD"
+    let compose = form == "NFC" || form == "NFKC"
+    let codes: Vec<u32> = []
+    let i = 0u64
+    while i < data.len() {
+        let code = point_at(data,i)
+        let before = codes.len()
+        uc_decompose(mut codes,code,compat)
+        let cost = codes.len()-before
+        if cost > fuel { fail JsError { message: "Normalization work limit", offset: at, fatal: true } }
+        fuel -= cost
+        i += if code >= 65536 { 2 } else { 1 }
+    }
+    uc_order(mut codes)
+    let length = 0u64
+    let starter = std.u64.MAX
+    let prev = 0u64
+    for j in 0..codes.len() {
+        let code = codes[j]
+        let cc = uc_class(code)
+        if compose && starter < length && (prev == 0 || prev < cc) {
+            let joined = uc_pair(codes[starter],code)
+            if joined != 0 { codes[starter] = joined; continue }
+        }
+        if cc == 0 { starter = length }
+        codes[length] = code
+        length += 1
+        prev = cc
+    }
+    let out: Vec<u32> = []
+    for j in 0..length { append_point(mut out,codes[j]) }
+    unit_string(out)
+}
+
+// Final sigma depends on the nearest non-case-ignorable characters.
+fn uc_followed_by_cased(data: Vec<u32>, start: u64) -> bool {
+    let i = start
+    while i < data.len() {
+        let code = point_at(data,i)
+        let flags = uc_properties(code)
+        if (flags & 512) == 0 { return (flags & 256) != 0 }
+        i += if code >= 65536 { 2 } else { 1 }
+    }
+    false
+}
+
+fn unicode_case(data: Vec<u32>, lower: bool) -> JSValue {
+    let out: Vec<u32> = []
+    let i = 0u64
+    let cased = false
+    while i < data.len() {
+        let code = point_at(data,i)
+        i += if code >= 65536 { 2 } else { 1 }
+        let mapping = if lower { uc_lookup(UC_LOWER,code.to_u64(),4,8) }
+            else { uc_lookup(UC_UPPER,code.to_u64(),4,8) }
+        if lower && code == 0x3a3 && cased && !uc_followed_by_cased(data,i) { out.push(0x3c2) }
+        else if mapping == 0 { append_point(mut out,code) }
+        else {
+            for j in 0..uc_mapping_length(mapping) { append_point(mut out,uc_mapping_point(mapping,j)) }
+        }
+        if lower {
+            let flags = uc_properties(code)
+            if (flags & 512) == 0 { cased = (flags & 256) != 0 }
+        }
+    }
+    unit_string(out)
+}

@@ -137,6 +137,12 @@ hosts should choose a collection interval appropriate for their workload.
 | `make blood-build` | Development executable at `blood/bloodjs` |
 | `make blood-release` | Optimized executable at the same path |
 
+After building both engines, run `python3 blood/generate_unicode.py --check`
+to verify the generated tables and compare normalization and case conversion
+for all mapping keys and Hangul syllables. Run it without `--check` to
+regenerate [the tables](blood/unicode_data.blood) after updating QuickJS's
+`libunicode-table.h`. Only the generator needs a C compiler.
+
 Both comparison targets build development BloodJS and C QuickJS and use
 Python 3 to compare output and final values. Module fixtures and
 `examples/hello_module.js` run with `-m` on both engines and compare output.
@@ -259,6 +265,13 @@ its usual settings. To compare an existing release build, run
   [UTF-16 conversion](blood/utf16.blood) supports `String.fromCharCode`,
   `String.fromCodePoint`, `isWellFormed` and `toWellFormed`. String
   iteration visits code points while `split("")` visits code units.
+  Methods on `String.prototype` use the call receiver. Use `bind` to keep
+  a receiver when storing a method for later. The Blood API represents
+  these methods with `JSValue.Native` in place of `StringMethod` and `UnitMethod`.
+- [Unicode normalization](blood/unicode.blood) supports NFC (default), NFD,
+  NFKC and NFKD, including Hangul and isolated UTF-16 surrogates. Uppercase
+  and lowercase conversion support multi-character mappings and Greek final
+  sigma. Locale-specific case conversion is unsupported.
 - [Dates](blood/date_api.blood) support `Date`, `new Date`, `Date.now`,
   `Date.UTC`, `Date.parse`, local and UTC getters and setters, ISO and UTC
   formatting, and JSON serialization. The [parser](blood/date_parse.blood)
@@ -362,14 +375,15 @@ and regular expressions still rely on Unicode scalar strings.
 The regex engine matches Unicode scalars and reports UTF-16 offsets.
 Without `u`, this differs from JavaScript when a match would split a
 surrogate pair. Unicode property escapes and the `v` flag are unsupported.
-Capture names use approximate Unicode identifier checks and must be unique
-across alternatives. Literal detection uses the previous
+Capture names use Unicode identifier properties and must be unique across
+alternatives. Literal detection uses the previous
 token and can misclassify a slash after a control statement. Patterns
 allow 256 captures and up to 64 matcher levels including lookahead and lookbehind.
 
 Each host evaluation has a one-million-instruction budget. Nested `eval`
 calls share it and charge for source bytes and executed instructions.
-Regex input and backtracking work also count against this budget. Parse nesting and
+Regex input, backtracking and non-ASCII normalization output before
+composition also count against this budget. Parse nesting and
 combined call and handler depth are limited to 128. Syntax failures occur
 before execution. Instruction exhaustion bypasses script handlers and
 cleanup blocks. Collection does not run during script execution and there

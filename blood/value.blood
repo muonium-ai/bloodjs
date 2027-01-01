@@ -9,11 +9,11 @@ pub struct JsError {
 }
 
 pub enum JSValue {
-    Units { data: Vec<u32> }, UnitMethod { data: Vec<u32>, name: str },
+    Units { data: Vec<u32> },
     NumberMethod { n: f64, name: str },
     Resolver { gate: u64, reject: bool },
     Undefined, Null, Bool { b: bool }, Number { n: f64 }, Text { s: str },
-    Bound { id: u64 }, Object { id: u64 }, Function { id: u64 }, Native { name: str }, ArrayMethod { id: u64, name: str }, StringMethod { s: str, name: str }
+    Bound { id: u64 }, Object { id: u64 }, Function { id: u64 }, Native { name: str }, ArrayMethod { id: u64, name: str }
 }
 
 fn num(n: f64) -> JSValue { .Number { n } }

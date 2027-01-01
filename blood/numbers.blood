@@ -93,6 +93,7 @@ fn numeric_text(text: str) -> f64 {
 fn JSContext.init_primitives(mut ctx: JSContext) {
     ctx.number_ctor = ctx.store_object(Object { native_name: "Number", array: false, prototype: OBJECT_PROTO })
     ctx.string_ctor = ctx.store_object(Object { native_name: "String", array: false, prototype: OBJECT_PROTO })
+    ctx.init_string_proto()
     for name in ["fromCodePoint","fromCharCode"] {
         ctx.heap[ctx.string_ctor].fields.insert(name.clone(),.Native { name: name.clone() })
     }

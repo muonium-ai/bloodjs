@@ -41,7 +41,6 @@ fn collection_key(key: JSValue) -> str {
         .Resolver { gate, reject } => if reject { "reject$gate" } else { "resolve$gate" }
         .Native { name } => "native:$name"
         .ArrayMethod { name, .. } => "array:$name"
-        .StringMethod { name, .. } | .UnitMethod { name, .. } => "string:$name"
         .NumberMethod { name, .. } => "number:$name"
     }
 }

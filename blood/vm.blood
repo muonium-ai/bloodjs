@@ -342,14 +342,7 @@ fn JSContext.invoke(mut ctx: JSContext, callee: JSValue, receiver: JSValue, args
             }
             .Undefined
         }
-        .UnitMethod { data, name } => ctx.unit_method(data,name,args,at)?
         .NumberMethod { n, name } => number_method(n,name,args,at)?
-        .StringMethod { s, name } => {
-            let split_re = name == "split" && !args.is_empty() && args[0] is .Object { id } && ctx.heap[id].regex.is_some()
-            if split_re || name == "match" || name == "search" || name == "replace" || name == "replaceAll" {
-                ctx.pattern_string(s,name,args,depth,at)?
-            } else { ctx.string_method(s,name,args,at)? }
-        }
         .ArrayMethod { id, name } => {
             if id >= ctx.heap.len() { fail JsError { message: "Invalid array", offset: at } }
             ctx.array_method(id,name,args,at,depth)?
@@ -505,6 +498,7 @@ fn JSContext.invoke_native(mut ctx: JSContext, name: str, receiver: JSValue, arg
         if !constructing { fail JsError { message: "$name requires new", offset: at } }
         return ctx.new_binary(name,args,depth,at)?
     }
+    if name.starts_with("String.") { return ctx.string_call(receiver,name[7..name.len()],args,depth,at)? }
     if name == "Date" { return string(date_format(ctx.now_ms,ctx.zone_ms,"toString")) }
     if name.starts_with("Date.") { return ctx.date_method(name[5..name.len()],receiver,args,depth,at)? }
     if name.starts_with("typed.") || name.starts_with("ArrayBuffer.") || name.starts_with("DataView.") {
