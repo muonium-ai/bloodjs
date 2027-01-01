@@ -1,0 +1,256 @@
+namespace bloodjs
+
+enum Action {
+    WrapStep { done: bool }
+    GeneratorResume { returning: bool }
+    Resume { state: Continuation }
+    Then { success: JSValue, failure: JSValue }
+    Finally { callback: JSValue }
+    Restore { original: u64 }
+    Gather { values: u64, index: u64, settled: bool }
+    Race
+}
+
+struct Reaction { target: u64, action: Action }
+enum Job {
+    React { source: u64, reaction: Reaction }
+    Assimilate { target: u64, value: JSValue, then: JSValue }
+}
+
+fn JSContext.init_promises(mut ctx: JSContext) {
+    ctx.promise_ctor = ctx.store_object(Object { array: false, native_name: "Promise", prototype: OBJECT_PROTO })
+    ctx.promise_proto = ctx.store_object(Object { array: false, prototype: OBJECT_PROTO })
+    ctx.scopes[0].vars.insert("Promise",.Native { name: "Promise" })
+    ctx.heap[ctx.promise_ctor].fields.insert("prototype",.Object { id: ctx.promise_proto })
+    ctx.heap[ctx.promise_proto].fields.insert("constructor",.Native { name: "Promise" })
+    for name in ["then","catch","finally"] {
+        ctx.heap[ctx.promise_proto].fields.insert(name.clone(),.Native { name: name.clone() })
+    }
+    for name in ["resolve","reject","all","allSettled","race","withResolvers"] {
+        ctx.heap[ctx.promise_ctor].fields.insert(name.clone(),.Native { name: name.clone() })
+    }
+}
+
+fn JSContext.pending_promise(mut ctx: JSContext) -> u64 {
+    ctx.store_object(Object { array: false, prototype: ctx.promise_proto, promise: true })
+}
+
+fn JSContext.subscribe(mut ctx: JSContext, source: u64, move reaction: Reaction) {
+    let _handled = ctx.unhandled.remove(source)
+    if ctx.heap[source].settled { ctx.jobs.push(.React { source, reaction }) }
+    else { ctx.heap[source].reactions.push(reaction) }
+}
+
+fn JSContext.settle(mut ctx: JSContext, target: u64, value: JSValue, rejected: bool) {
+    if ctx.heap[target].settled { return }
+    ctx.heap[target].settled = true
+    ctx.heap[target].rejected = rejected
+    ctx.heap[target].outcome = value.clone()
+    let reactions = std.mem.replace(mut ctx.heap[target].reactions,[])
+    if rejected && reactions.is_empty() { let _added = ctx.unhandled.insert(target) }
+    for reaction in reactions { ctx.jobs.push(.React { source: target, reaction: reaction.clone() }) }
+}
+
+fn JSContext.reject_error(mut ctx: JSContext, target: u64, err: JsError) fails { JsError } {
+    if err.fatal { fail err.clone() }
+    let reason = if err.thrown is .Some(v) { v.clone() } else { ctx.make_error(err.category,err.message) }
+    ctx.settle(target,reason,true)
+}
+
+// Reading then is synchronous. Invoking it is a separate job, including
+// when one promise adopts another promise's state.
+fn JSContext.resolve_value(mut ctx: JSContext, target: u64, value: JSValue, depth: u64, at: u64) fails { JsError } {
+    if ctx.heap[target].settled { return }
+    if value is .Object { id } && id == target {
+        let error = ctx.make_error("TypeError","Promise cannot resolve itself")
+        ctx.settle(target,error,true)
+        return
+    }
+    if value is .Object { .. } || value is .Function { .. } {
+        let lookup = try ctx.read_member(value,"then",depth,at)
+        if lookup is .Err(err) { ctx.reject_error(target,err)?; return }
+        if lookup is .Ok(f) && kind(f) == "function" {
+            ctx.jobs.push(.Assimilate { target, value: value.clone(), then: f.clone() })
+            return
+        }
+    }
+    ctx.settle(target,value,false)
+}
+
+fn JSContext.as_promise(mut ctx: JSContext, value: JSValue, depth: u64, at: u64) -> u64 fails { JsError } {
+    if value is .Object { id } && ctx.heap[id].promise { return id }
+    let id = ctx.pending_promise()
+    ctx.resolve_value(id,value,depth,at)?
+    id
+}
+
+// Both callbacks share a one-shot gate. Resolving with a pending thenable
+// consumes the gate immediately, before the destination settles.
+fn JSContext.run_executor(mut ctx: JSContext, target: u64, executor: JSValue, receiver: JSValue, depth: u64, at: u64) fails { JsError } {
+    let gate = ctx.store_object(Object { array: false, resolver_target: target })
+    let params: Vec<JSValue> = []
+    params.push(.Resolver { gate, reject: false })
+    params.push(.Resolver { gate, reject: true })
+    let result = try ctx.call_value(executor,receiver,params,depth+1,at)
+    if result is .Err(err) {
+        if err.fatal { fail err.clone() }
+        if ctx.heap[gate].resolver_target != NO_OBJECT {
+            ctx.heap[gate].resolver_target = NO_OBJECT
+            ctx.reject_error(target,err)?
+        }
+    }
+}
+
+fn JSContext.promise_method(mut ctx: JSContext, name: str, receiver: JSValue, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
+    let first = args.get_cloned(0) ?? JSValue.Undefined
+    if name == "then" || name == "catch" || name == "finally" {
+        let source = ctx.object_id(receiver)
+        if source >= ctx.heap.len() || !ctx.heap[source].promise {
+            fail JsError { message: "Expected Promise receiver", offset: at }
+        }
+        let target = ctx.pending_promise()
+        let action = if name == "finally" && kind(first) == "function" {
+            Action.Finally { callback: first.clone() }
+        } else if name == "catch" {
+            Action.Then { success: .Undefined, failure: first.clone() }
+        } else {
+            Action.Then { success: first.clone(), failure: args.get_cloned(1) ?? JSValue.Undefined }
+        }
+        ctx.subscribe(source,Reaction { target, action })
+        return .Object { id: target }
+    }
+    if !(receiver is .Native { name: "Promise" }) { fail JsError { message: "Expected Promise constructor", offset: at } }
+    if name == "resolve" { return .Object { id: ctx.as_promise(first,depth,at)? } }
+    let target = ctx.pending_promise()
+    if name == "withResolvers" {
+        let gate = ctx.store_object(Object { array: false, resolver_target: target })
+        let pair = ctx.allocate(false)
+        let _p = JS_SetProperty(mut ctx,pair,"promise",.Object { id: target })
+        let _yes = JS_SetProperty(mut ctx,pair,"resolve",.Resolver { gate, reject: false })
+        let _no = JS_SetProperty(mut ctx,pair,"reject",.Resolver { gate, reject: true })
+        return pair
+    }
+    if name == "reject" { ctx.settle(target,first,true) }
+    else {
+        let result = try ctx.gather(target,name,first,depth,at)
+        if result is .Err(err) { ctx.reject_error(target,err)? }
+    }
+    .Object { id: target }
+}
+
+fn JSContext.gather(mut ctx: JSContext, target: u64, name: str, source: JSValue, depth: u64, at: u64) fails { JsError } {
+    let cursor = Cursor { source: source.clone(), values: true, scope: 0 }
+    let values = ctx.allocate(true)
+    let id = ctx.object_id(values)
+    let index = 0u64
+    while cursor.advance(mut ctx,depth,at)? {
+        ctx.job_step(at)?
+        let input = ctx.as_promise(cursor.current,depth,at)?
+        let action = if name == "race" { Action.Race } else { Action.Gather { values: id, index, settled: name == "allSettled" } }
+        ctx.subscribe(input,Reaction { target, action })
+        index += 1
+    }
+    ctx.heap[target].pending = index
+    if index == 0 && name != "race" { ctx.settle(target,values,false) }
+}
+
+fn JSContext.react(mut ctx: JSContext, source: u64, reaction: Reaction) fails { JsError } {
+    let target = reaction.target
+    let rejected = ctx.heap[source].rejected
+    let value = ctx.heap[source].outcome.clone()
+    match reaction.action {
+        .WrapStep { done } => {
+            if rejected { ctx.settle(target,value,true) }
+            else {
+                let result = ctx.step_object(Step { value, done })
+                ctx.settle(target,result,false)
+            }
+        }
+        .GeneratorResume { returning } => {
+            let method = if rejected { "throw" } else if returning { "return" } else { "next" }
+            ctx.pump_generator(target,method,value,0,0)?
+        }
+        .Resume { state } => {
+            let saved = state.clone()
+            saved.rejected = rejected
+            saved.value = value
+            ctx.run_async(target,saved,0)?
+        }
+        .Race => ctx.settle(target,value,rejected)
+        .Gather { values, index, settled } => {
+            if ctx.heap[target].settled { return }
+            if rejected && !settled { ctx.settle(target,value,true); return }
+            let item = value.clone()
+            if settled {
+                item = ctx.allocate(false)
+                let _status = JS_SetProperty(mut ctx,item,"status",string(if rejected { "rejected" } else { "fulfilled" }))
+                let _value = JS_SetProperty(mut ctx,item,if rejected { "reason" } else { "value" },value)
+            }
+            let list = JSValue.Object { id: values }
+            let _ok = JS_SetProperty(mut ctx,list,"$index",item)
+            ctx.heap[target].pending -= 1
+            if ctx.heap[target].pending == 0 { ctx.settle(target,list,false) }
+        }
+        .Restore { original } => {
+            if rejected { ctx.settle(target,value,true) }
+            else {
+                let previous = ctx.heap[original].outcome.clone()
+                let failed = ctx.heap[original].rejected
+                ctx.settle(target,previous,failed)
+            }
+        }
+        .Finally { callback } => {
+            let result = try ctx.call_value(callback,.Undefined,[],0,0)
+            if result is .Err(err) { ctx.reject_error(target,err)?; return }
+            if result is .Ok(v) {
+                let cleanup = ctx.as_promise(v,0,0)?
+                let restored = ctx.pending_promise()
+                ctx.subscribe(cleanup,Reaction { target: restored, action: .Restore { original: source } })
+                ctx.resolve_value(target,.Object { id: restored },0,0)?
+            }
+        }
+        .Then { success, failure } => {
+            let f = if rejected { failure } else { success }
+            if kind(f) != "function" { ctx.settle(target,value,rejected); return }
+            let params: Vec<JSValue> = []
+            params.push(value)
+            let result = try ctx.call_value(f,.Undefined,params,0,0)
+            if result is .Err(err) { ctx.reject_error(target,err)? }
+            if result is .Ok(v) { ctx.resolve_value(target,v,0,0)? }
+        }
+    }
+}
+
+fn JSContext.job_step(mut ctx: JSContext, at: u64) fails { JsError } {
+    if ctx.remaining == 0 { fail JsError { message: "Instruction limit", fatal: true, offset: at } }
+    ctx.remaining -= 1
+}
+
+pub fn JS_ExecutePendingJob(mut ctx: JSContext) -> bool fails { JsError } {
+    if ctx.job_head == ctx.jobs.len() { return false }
+    ctx.job_step(0)?
+    let job = ctx.jobs[ctx.job_head].clone()
+    ctx.job_head += 1
+    if ctx.job_head == ctx.jobs.len() { ctx.jobs.clear(); ctx.job_head = 0 }
+    else if ctx.job_head >= 256 && ctx.job_head >= ctx.jobs.len()/2 {
+        ctx.jobs = ctx.jobs.slice(ctx.job_head,ctx.jobs.len())
+        ctx.job_head = 0
+    }
+    match job {
+        .React { source, reaction } => ctx.react(source,reaction)?
+        .Assimilate { target, value, then } => ctx.run_executor(target,then,value,0,0)?
+    }
+    true
+}
+
+pub fn JS_RunJobs(mut ctx: JSContext) fails { JsError } {
+    while JS_ExecutePendingJob(mut ctx)? {}
+}
+
+// Hosts check after draining jobs so later reactions can still handle a rejection.
+pub fn JS_TakeUnhandledRejections(mut ctx: JSContext) -> Vec<JSValue> {
+    let reasons: Vec<JSValue> = []
+    for id in ctx.unhandled.items_view() { reasons.push(ctx.heap[id].outcome.clone()) }
+    ctx.unhandled = Set.new<u64>()
+    reasons
+}

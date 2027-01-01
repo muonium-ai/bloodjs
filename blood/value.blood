@@ -1,8 +1,15 @@
 namespace bloodjs
 
-pub struct JsError { message: str, offset: u64 }
+pub struct JsError {
+    message: str
+    offset: u64
+    category: str = "TypeError"
+    thrown: Option<JSValue> = .None
+    fatal: bool = false
+}
 
 pub enum JSValue {
+    Resolver { gate: u64, reject: bool },
     Undefined, Null, Bool { b: bool }, Number { n: f64 }, Text { s: str },
     Object { id: u64 }, Function { id: u64 }, Native { name: str }, ArrayMethod { id: u64, name: str }, StringMethod { s: str, name: str }
 }
@@ -19,8 +26,8 @@ pub fn JS_ToString(v: JSValue) -> str {
         .Number { n } => {
             if n != n { return "NaN" }
             if std.f64.is_infinite(n) { return if n < 0.0 { "-Infinity" } else { "Infinity" } }
-            if std.f64.abs(n) < 9.0e18 && n == std.f64.trunc(n) { return "${n.to_i64()}" }
-            "$n"
+            if std.f64.abs(n) < 9007199254740992.0 && n == std.f64.trunc(n) { return "${n.to_i64()}" }
+            decimal_text(n)
         }
         .Text { s } => s.clone()
         .Object { .. } => "[object Object]"
@@ -66,6 +73,7 @@ fn equal(a: JSValue, b: JSValue, loose: bool) -> bool {
     }
     if kind(a) != kind(b) { return loose && number(a) == number(b) }
     match (a, b) {
+        (.Resolver { gate: x, reject: a1 }, .Resolver { gate: y, reject: b1 }) => x == y && a1 == b1
         (.Object { id: x }, .Object { id: y }) => x == y
         (.Function { id: x }, .Function { id: y }) => x == y
         (.Native { name: x }, .Native { name: y }) => x == y
@@ -101,4 +109,34 @@ fn binary(op: str, a: JSValue, b: JSValue) -> JSValue {
         "<=" => boolean(x <= y)
         _ => boolean(x >= y)
     }
+}
+
+// Retain Blood's shortest round-trip digits, but use JS decimal notation
+// for scientific exponents from -6 through 20 inclusive.
+fn decimal_text(n: f64) -> str {
+    let magnitude = std.f64.abs(n)
+    let raw = "$magnitude"
+    let sign = if n < 0.0 { "-" } else { "" }
+    let .Some(e) = (try raw.find("e")).ok() else { return "$sign$raw" }
+    let exponent = (try std.num.parse_i64(raw[e+1..raw.len()])).ok() ?? 0
+    if exponent < -6 { return "$sign$raw" }
+    if exponent >= 21 { return "$sign${raw[0..e]}e+$exponent" }
+    let digits = raw[0..e].clone().replace(".","")
+    let out = sign.clone()
+    if exponent < 0 {
+        out.push("0.")
+        for _i in 0..(-exponent-1).to_u64() { out.push("0") }
+        out.push(digits)
+    } else {
+        let split = exponent.to_u64()+1
+        if split < digits.len() {
+            out.push(digits[0..split])
+            out.push(".")
+            out.push(digits[split..digits.len()])
+        } else {
+            out.push(digits)
+            for _i in digits.len()..split { out.push("0") }
+        }
+    }
+    out
 }

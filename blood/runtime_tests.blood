@@ -104,3 +104,204 @@ test "array callbacks receive values and indices" {
 test "for let creates separate captured bindings" {
     assert evaluate("let f=[]; for(let i=0;i<3;i++){f.push(()=>i)} f[0]()+f[1]()+f[2]()")? == "3"
 }
+
+test "property updates evaluate receiver and index once" {
+    assert evaluate("let i=0,a=[1]; a[i++] += 2; a[0]*10+i")? == "31"
+    assert evaluate("let o={x:true}; let prev=o.x++; prev*10 + ++o.x")? == "13"
+    assert evaluate("let a=[4]; a[0] *= (a[0]=3); a[0]")? == "12"
+    assert evaluate("const a=[1]; delete a[0]; a.length===1 && !(0 in a)")? == "true"
+}
+
+test "constructor identity and prototype shadowing" {
+    assert evaluate("function F(){} let a=new F; F.prototype.x=2; a.x=5; delete a.x; a.x")? == "2"
+    assert evaluate("function F(){} let a=new F; F.prototype={}; a instanceof F")? == "false"
+    assert evaluate("function F(){return {x:9}} new F().x")? == "9"
+    assert evaluate("function F(){this.x=3;return 8} new F().x")? == "3"
+    assert evaluate("const o=Object.create(null); Object.getPrototypeOf(o)===null")? == "true"
+    assert evaluate("let a=new Array(3); a instanceof Array && Array.isArray(a) && !(0 in a)")? == "true"
+}
+
+test "accessors use the original receiver and preserve assignment result" {
+    assert evaluate("let p={get x(){return this.n},set x(v){this.n=v}}; let a=Object.create(p); (a.x=6)+a.x")? == "12"
+    assert evaluate("let x=3; const a={x, read(){return this.x}}; a.read()")? == "3"
+    assert evaluate("let o={get x(){return 2}}; delete o.x; 'x' in o")? == "false"
+}
+
+test "class methods and captured this survive evaluation" {
+    let ctx = JS_NewContext()
+    let _init = JS_Eval(mut ctx,"class A { constructor(n){this.n=n} read(){return ()=>this.n} } const a=new A(1); const f=a.read()")?
+    assert JS_ToString(JS_Eval(mut ctx,"a.n=5; f()")?) == "5"
+    assert JS_ToString(JS_Eval(mut ctx,"a instanceof A")?) == "true"
+    assert evaluate("function f(){return ()=>arguments[0]+arguments.length} f(2,3)()")? == "4"
+}
+
+test "invalid constructors and property operations fail" {
+    for src in ["new (()=>1)()", "class A{} A()", "class A{constructor(){} constructor(){}}",
+                "new Array(-1)", "Object.create(2)", "1 in 2", "1 instanceof 2",
+                "let o={get x(){return this.x}}; o.x", "null.x++", "new Missing()"] {
+        assert (try evaluate(src)).is_err()
+    }
+}
+
+test "methods have no constructor prototype and accessors validate arity" {
+    assert evaluate("class A { m(){} } typeof A.prototype.m.prototype")? == "undefined"
+    assert (try evaluate("let o={m(){}}; new o.m()")).is_err()
+    assert (try evaluate("let o={get x(n){return n}}")).is_err()
+    assert (try evaluate("class A { set x(){} }")).is_err()
+}
+
+test "throw preserves identity across calls and lexical catch scopes" {
+    assert evaluate("const e={}; function f(){throw e} try{f()}catch(x){x===e}")? == "true"
+    assert evaluate("let x=4; let f; try{throw 9}catch(x){f=()=>x} x+f()")? == "13"
+    assert evaluate("try{throw undefined}catch(e){e===undefined}")? == "true"
+    assert evaluate("try{throw 1}catch{42}finally{12}")? == "42"
+    assert evaluate("try{try{throw 4}catch(e){throw e+1}}catch(e){e}")? == "5"
+}
+
+test "finally runs on return and abrupt cleanup replaces the pending exit" {
+    assert evaluate("let n=0; function f(){try{return 3}finally{n++}} f()+n")? == "4"
+    assert evaluate("function f(){try{throw 3}finally{return 7}} f()")? == "7"
+    assert evaluate("function f(){try{return 3}finally{throw 7}} try{f()}catch(e){e}")? == "7"
+    assert evaluate("let s='';try{try{throw 'x'}finally{s+='f'}}catch(e){s+=e}finally{s+='g'}s")? == "fxg"
+}
+
+test "errors inherit from Error and runtime failures can be caught" {
+    assert evaluate("'caught '+new Error('bad')")? == "caught Error: bad"
+    assert evaluate("Object.keys(new Error('bad')).length")? == "0"
+    assert evaluate("try{missing()}catch(e){e instanceof Error && e instanceof ReferenceError}")? == "true"
+    assert evaluate("try{null.x}catch(e){e.name}")? == "TypeError"
+    assert evaluate("try{new Array(-1)}catch(e){e instanceof RangeError}")? == "true"
+    assert evaluate("let e=SyntaxError('bad'); e.toString()")? == "SyntaxError: bad"
+    assert evaluate("try{[1].map(()=>{throw 17})}catch(e){e}")? == "17"
+    assert evaluate("try{let o={get x(){throw 8}};o.x}catch(e){e}")? == "8"
+}
+
+test "handlers remain valid after relocation and an uncaught throw" {
+    let ctx = JS_NewContext()
+    let _a = JS_Eval(mut ctx,"function identity(n){return n}")?
+    let _b = JS_Eval(mut ctx,"function f(n){try{throw n}catch(x){return identity(x)}finally{print(n)}}")?
+    let failed = try JS_Eval(mut ctx,"{try{throw 'lost'}finally{print('clean')}}")
+    assert failed.is_err()
+    assert JS_ToString(JS_Eval(mut ctx,"f(21)")?) == "21"
+    assert JS_TakeOutput(mut ctx) == "clean\n21\n"
+}
+
+test "syntax and budget failures cannot be caught by the script" {
+    for src in ["try{}", "try{throw\n3}catch(e){}", "throw;", "try{}catch(){}", "try{while(true){}}catch(e){1}"] {
+        assert (try evaluate(src)).is_err()
+    }
+}
+
+test "iteration order and own property helpers" {
+    assert evaluate("for(var k in {}){} k")? == "undefined"
+    assert evaluate("var n=7;for(var n of []){} n")? == "7"
+    assert evaluate("Object.keys({z:1,9:2,2:3,a:4}).join(',')")? == "2,9,z,a"
+    assert evaluate("const a={x:1,get y(){return this.x+1}}; Object.values(a).join(',')")? == "1,2"
+    assert evaluate("Object.entries({a:7})[0].join('=')")? == "a=7"
+    assert evaluate("let s='';for(let k in {__proto__:{x:2,y:4},x:1})s+=k;s")? == "xy"
+    assert evaluate("let s='';const a={a:1,b:2};for(let k in a){s+=k;delete a.b}s")? == "a"
+    assert evaluate("class A {m(){}} const a=new A(); a.x=1;let s='';for(let k in a)s+=k;s")? == "x"
+}
+
+test "for of reads live array values and captures fresh bindings" {
+    assert evaluate("let a=[1,2],f=[];for(const n of a){f.push(()=>n);if(n===1)a.push(3)}f.map(g=>g()).join(',')")? == "1,2,3"
+    assert evaluate("let n=0;for(const c of 'a🙂b')n++;n")? == "3"
+    assert evaluate("let a=[0];for(a[0] of [1,2]){} a[0]")? == "2"
+    assert evaluate("try{for(let x of {}){}}catch(e){e.name}")? == "TypeError"
+}
+
+test "labeled exits unwind iterators and run finally before leaving the outer scope" {
+    assert evaluate("let s='';outer:for(let i of [1,2]){for(let j of [3,4]){try{continue outer}finally{s+=i+j}}}s")? == "45"
+    assert evaluate("let s='';outer:while(true){let x=4;try{try{break outer}finally{s+=x}}finally{s+='!'}}s")? == "4!"
+    assert evaluate("let n=0;do{n++;if(n<3)continue;break}while(true);n")? == "3"
+}
+
+test "switch tests use strict equality and fallthrough skips later tests" {
+    assert evaluate("let n=0;switch(1){case 1:n+=2;case ++n:n+=4;break;default:n=10}n")? == "6"
+    assert evaluate("let s='';switch('1'){case 1:s='x';break;default:s='d';case 2:s+='a'}s")? == "da"
+    assert evaluate("let i=0;while(i<3){switch(++i){case 1:continue;default:break}}i")? == "3"
+    for src in ["switch(1){default:default:}", "break nowhere", "switch(1){case 1:continue}", "while(1){function f(){break}}"] {
+        assert (try evaluate(src)).is_err()
+    }
+}
+
+test "JSON parse validates input before running callbacks" {
+    assert evaluate("let n=0;try{JSON.parse('[1,]',()=>n++)}catch(e){if(e instanceof SyntaxError)n+=2}n")? == "2"
+    for source in ["JSON.parse('01')","JSON.parse('true false')","JSON.parse('{x:2}')","JSON.parse('NaN')","JSON.parse('')"] {
+        assert (try evaluate(source)).is_err()
+    }
+    assert evaluate("let o=JSON.parse('{\"__proto__\":42,\"x\":1,\"x\":3}'); o.__proto__+o.x")? == "45"
+    assert evaluate("JSON.parse('\"\\\\uD83D\\\\uDE42\"')")? == "🙂"
+}
+
+test "JSON traversal invokes callbacks with the holder and preserves holes" {
+    assert evaluate("let s='';JSON.parse('{\"x\":[2]}',function(k,v){s+=k;return v});s")? == "0x"
+    assert evaluate("let a=JSON.parse('[1,2]',(k,v)=>k==='0'?undefined:v); a.length===2 && !(0 in a)")? == "true"
+    assert evaluate("JSON.stringify({n:4},function(k,v){return k==='n'?this.n*2:v})")? == "{\"n\":8}"
+    assert evaluate("JSON.stringify({b:1,a:2,c:3},['a','b','a'])")? == "{\"a\":2,\"b\":1}"
+    assert evaluate("JSON.stringify({x:{toJSON(key){return key}}})")? == "{\"x\":\"x\"}"
+}
+
+test "JSON supports deep structures and rejects only active cycles" {
+    assert evaluate("let s='['.repeat(100)+']'.repeat(100);JSON.stringify(JSON.parse(s))===s")? == "true"
+    assert evaluate("let a={}; JSON.stringify([a,a])")? == "[{},{}]"
+    assert evaluate("let a=[];a.push(a);try{JSON.stringify(a)}catch(e){e instanceof TypeError}")? == "true"
+    assert evaluate("JSON.stringify({a:undefined,b:[undefined,NaN,Infinity,()=>1]})")? == "{\"b\":[null,null,null,null]}"
+    assert evaluate("typeof JSON.stringify(undefined)")? == "undefined"
+    assert evaluate("JSON.stringify([1e-7,1e-6,1e20,1e21,-0])")? == "[1e-7,0.000001,100000000000000000000,1e+21,0]"
+}
+
+test "repeat truncates counts and rejects invalid lengths" {
+    assert evaluate("'ab'.repeat(2.7)")? == "abab"
+    assert evaluate("'x'.repeat()")? == ""
+    assert evaluate("try{'x'.repeat(-1)}catch(e){e instanceof RangeError}")? == "true"
+}
+
+test "derived constructors forward arguments and honor returned objects" {
+    assert evaluate("class A{constructor(x){this.x=x}} class B extends A{} class C extends B{} new C(9).x")? == "9"
+    assert evaluate("class A{constructor(){return {x:7}}}class B extends A{constructor(){super();this.x++}}new B().x")? == "8"
+    assert evaluate("class A{}class B extends A{constructor(){return {n:4}}}new B().n")? == "4"
+    assert evaluate("function F(n){this.n=n} class B extends F{} new B(6) instanceof F")? == "true"
+}
+
+test "super resolves the method home and preserves the receiver" {
+    assert evaluate("class A{m(){return this.n}}class B extends A{m(){return super.m()+1}}class C extends B{} let c=new C();c.n=4;c.m()")? == "5"
+    assert evaluate("class A{static m(){return this.x}}class B extends A{static f(){return super.m()}} B.x=3;B.f()")? == "3"
+    assert evaluate("class A{get x(){return this.n}set x(v){this.n=v}}class B extends A{f(){super.x=7;return ()=>super.x}}new B().f()()")? == "7"
+}
+
+test "derived constructors enforce initialization and return rules" {
+    for body in ["this.x=2", "super();super()", "return", "let f=()=>this;f()"] {
+        assert evaluate("class A{} class B extends A{constructor(){$body}} try{new B()}catch(e){e.name}")? == "ReferenceError"
+    }
+    assert evaluate("class A{} class B extends A{constructor(){return 3}} try{new B()}catch(e){e.name}")? == "TypeError"
+    assert evaluate("try{class A extends 3{}}catch(e){e.name}")? == "TypeError"
+    assert (try evaluate("class A{constructor(){super()}}")).is_err()
+}
+
+test "built-in subclasses preserve their internal state and prototype" {
+    assert evaluate("class Fail extends TypeError{} let e=new Fail('bad'); e instanceof Fail && e instanceof Error && e.message==='bad'")? == "true"
+    assert evaluate("class A extends Array{} class B extends A{} const b=new B(1,2); b.push(3); JSON.stringify(b)")? == "[1,2,3]"
+    assert evaluate("class A extends Object{} let a=new A(); a instanceof A && Object.getPrototypeOf(A)===Object")? == "true"
+}
+
+test "public fields are own properties and execute for each instance" {
+    assert evaluate("class T{a=[];b;f=()=>this.a.length}let x=new T(),y=new T();x.a.push(1);x.f()+y.f()")? == "1"
+    assert evaluate("class A{set x(v){throw 0}}class B extends A{x=3;y}let b=new B();b.x===3 && Object.hasOwn(b,'y')")? == "true"
+    assert evaluate("class A{x=1\ny=this.x+1\nstatic z=5} JSON.stringify(new A())")? == "{\"x\":1,\"y\":2}"
+}
+
+test "static fields and blocks share the inner class binding in source order" {
+    assert evaluate("class A{static n=A.f();static{this.n++}static f(){return 4}static m=this.n} A.m")? == "5"
+    assert evaluate("class A{static self=A;static read(){return A}} const old=A; A=1; old.read()===old.self")? == "true"
+    assert evaluate("try{class T{static {throw 7}}}catch(e){e}")? == "7"
+    assert (try evaluate("class A{static{return 1}}")).is_err()
+    assert (try evaluate("class A{constructor=1}")).is_err()
+}
+
+test "derived fields run after super on the effective receiver" {
+    assert evaluate("class A{constructor(){return {n:4}}}class B extends A{x=this.n+1}new B().x")? == "5"
+    assert evaluate("class A{a=2}class B extends A{b=this.a+1;constructor(){super();this.b++}}new B().b")? == "4"
+    assert evaluate("class A extends Array{n=this.length}new A(1,2,3).n")? == "3"
+    assert evaluate("class A{get x(){return this.n}set x(v){this.n=v}}class B extends A{n=1;f(){super.x+=2;return super.x++ + ++super.x}}new B().f()")? == "8"
+}

@@ -1,0 +1,62 @@
+namespace bloodjs
+
+test "async generators queue requests even after completion" {
+    // The local QuickJS stops draining after the first completed next.
+    // Additional requests must still settle in order.
+    let src = "async function* g(){yield 1}let a=g();a.next().then(r=>print(r.value));a.next().then(r=>print(r.done));a.next().then(r=>print(r.done));a.return(Promise.resolve(4)).then(r=>print(r.value));a.throw(5).catch(print)"
+    assert run_jobs(src)? == "1\ntrue\ntrue\n4\n5\n"
+}
+
+test "async generator awaits yields and catches rejections and throws" {
+    let src = "async function* g(){try{yield Promise.reject(2)}catch(e){yield e}try{yield 3}catch(e){yield await e}return 5}let a=g();a.next().then(r=>print(r.value));a.next().then(r=>print(r.value));a.throw(4).then(r=>print(r.value));a.next().then(r=>print(r.value,r.done))"
+    assert run_jobs(src)? == "2\n3\n4\n5 true\n"
+}
+
+test "for await loops handle synchronous and asynchronous iterators" {
+    let src = "async function* values(){yield* [Promise.resolve(1),2];yield 3}async function f(){let n=0;for await(let x of values()){if(x==2)continue;n+=x}for await(let c of 'ab')print(c);return n}f().then(print)"
+    assert run_jobs(src)? == "a\nb\n4\n"
+    assert run_jobs("async function f(){for await(const x of [Promise.reject(7)])print(x)}f().catch(print)")? == "7\n"
+    assert run_jobs("async function f(){for await(const x of 3)print(x)}f().catch(e=>print(e.name))")? == "TypeError\n"
+}
+
+test "for await waits for cleanup on abrupt exits" {
+    let src = "async function* g(){try{yield 1}finally{print(await 2)}}async function f(){for await(let x of g())break;print(3);for await(let x of g())return x}f().then(print)"
+    assert run_jobs(src)? == "2\n3\n2\n1\n"
+    let errors = "async function* g(){try{yield 1}finally{throw 4}}async function f(){try{for await(let x of g())throw 3}catch(e){print(e)}for await(let x of g())break}f().catch(print)"
+    assert run_jobs(errors)? == "3\n4\n"
+}
+
+test "async yield star forwards sent values and preserves delegated results" {
+    let src = "async function* inner(){let a=yield 1;return a+2}async function* outer(){let n=yield* inner();yield n}let g=outer();g.next().then(r=>print(r.value));g.next(5).then(r=>print(r.value))"
+    assert run_jobs(src)? == "1\n7\n"
+}
+
+test "async generators preserve pending request arguments across collection" {
+    let ctx = JS_NewContext()
+    let _dead = JS_Eval(mut ctx,"(()=>0)")?
+    let _start = JS_Eval(mut ctx,"let d=Promise.withResolvers();async function* g(){let x=yield await d.promise;yield x.n}let a=g();a.next().then(r=>print(r.value));a.next({n:8}).then(r=>print(r.value));a=null")?
+    let _gc = JS_RunGC(mut ctx,[])
+    let _done = JS_Eval(mut ctx,"d.resolve(7)")?
+    while JS_ExecutePendingJob(mut ctx)? { let _step = JS_RunGC(mut ctx,[]) }
+    assert JS_TakeOutput(mut ctx) == "7\n8\n"
+    assert JS_TakeUnhandledRejections(mut ctx).is_empty()
+}
+
+test "collection preserves nested for await cursors and delegation" {
+    let ctx = JS_NewContext()
+    let _start = JS_Eval(mut ctx,"async function* g(){yield* [1,2]}async function f(){for await(let x of g())for await(let y of [{v:3},{v:4}])print(x+y.v)}f()")?
+    while JS_ExecutePendingJob(mut ctx)? { let _step = JS_RunGC(mut ctx,[]) }
+    assert JS_TakeOutput(mut ctx) == "4\n5\n5\n6\n"
+    assert JS_TakeUnhandledRejections(mut ctx).is_empty()
+}
+
+test "async generator syntax and iteration boundaries" {
+    assert (try evaluate("for await(let x of []){}")).is_err()
+    assert (try evaluate("async function f(){for await(let x in []){}}")).is_err()
+    assert (try evaluate("async function* f(){}new f()")).is_err()
+    assert (try evaluate("async function* f(){}for(let x of f()){}")).is_err()
+}
+
+test "recursive async delegation rejects at the call depth limit" {
+    assert run_jobs("async function* f(){yield* f()}f().next().catch(e=>print(e.name))")? == "RangeError\n"
+}

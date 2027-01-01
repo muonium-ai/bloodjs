@@ -1,0 +1,74 @@
+namespace bloodjs
+
+test "pattern VM backtracks through captures and optional groups" {
+    let fuel = 1000000u64
+    let re = compile_pattern("(z)((a+)?(b+)?(c))*","",0)?
+    let s = rx_input("zaacbbbcac")
+    let .Some(spans) = re.search(s,0,false,mut fuel,0)? else { assert false; return }
+    assert spans[0].end == 10
+    assert spans[2].start == 8
+    assert spans[4].end == std.u64.MAX
+}
+
+test "regexp creation and division remain distinct" {
+    assert evaluate("let n=48; n/=2; n/4 + (/a/.test('a') ? 1 : 0)")? == "7"
+    assert evaluate("const r=/[a/]+/mi; r.flags + ':' + r.source")? == "im:[a/]+"
+    assert evaluate("const r=/ab/g; RegExp(r)===r && new RegExp(r)!==r && r instanceof RegExp")? == "true"
+    assert evaluate("function f(){return /a/g} f()!==f()")? == "true"
+    assert evaluate("String(new RegExp('a/b'))")? == "/a\\/b/"
+}
+
+test "exec captures preserve input, index, undefined and lastIndex" {
+    assert evaluate("const r=/(a)?b/g; let m=r.exec('x b'); m.input==='x b' && m.index===2 && m[1]===undefined && r.lastIndex===3")? == "true"
+    assert evaluate("let r=/a/y; r.lastIndex=1;r.test('ba') && !r.test('ba') && r.lastIndex===0")? == "true"
+    assert evaluate("let r=/a/;r.lastIndex=9;r.exec('a');r.lastIndex")? == "9"
+    assert evaluate("let r=/a/g;r.lastIndex=2;let n='abc'.search(r);n+r.lastIndex")? == "2"
+    assert evaluate("let r=/b/g;r.lastIndex=1;'abb'.match(r);r.lastIndex")? == "0"
+}
+
+test "lookahead boundaries backreferences and bounded repeats" {
+    assert evaluate("/(?=(a+))a*b\\1/.exec('baabac')[0]")? == "aba"
+    assert evaluate("/foo(?!bar)/.exec('foobar foo').index")? == "7"
+    assert evaluate("/\\b([a-z]+)\\s+\\1\\b/i.test('Say say!')")? == "true"
+    assert evaluate("/^b.c$/ims.test('x\\nB\\nc')")? == "true"
+    assert evaluate("/a{2,4}?/.exec('aaaa')[0]")? == "aa"
+    assert evaluate("/(?:|[\\w])+([0-9])/.exec('123a23')[1]")? == "3"
+}
+
+test "string regex methods handle empty matches captures and replacement callbacks" {
+    assert evaluate("'abc'.match(/(?:)/g).length")? == "4"
+    assert evaluate("'ab'.split(/a*?/g).join(',')")? == "a,b"
+    assert evaluate("'abc'.split(/(b)/,2).join(':')")? == "a:b"
+    assert evaluate("'a1b2'.replace(/(\\d)/g,(all,d,i)=>+d+i)")? == "a2b5"
+    assert evaluate("'a.b.c'.replaceAll('.', '-')")? == "a-b-c"
+    assert evaluate("try{'aa'.replaceAll(/a/,'X')}catch(e){e instanceof TypeError}")? == "true"
+    assert evaluate("try{'a'.replace(/a/,()=>{throw 7})}catch(e){e}")? == "7"
+}
+
+test "unicode scalar escapes and UTF-16 offsets" {
+    assert evaluate("/\\u{1F642}/u.test('\\uD83D\\uDE42')")? == "true"
+    assert evaluate("let r=/./gu; r.exec('🙂'); r.lastIndex")? == "2"
+    assert evaluate("'🙂b'.search(/b/u)")? == "2"
+    assert evaluate("let r=/(?:)/gu; r.lastIndex=1; r.exec('🐱'); r.lastIndex")? == "0"
+}
+
+test "invalid patterns and flags report syntax failures" {
+    for src in ["/[/", "/foo/gg", "/a/z", "/a{4,2}/", "/[z-a]/", "/(/", "/a**/", "/(?<=a)b/"] {
+        assert (try evaluate(src)).is_err()
+    }
+    assert evaluate("try{new RegExp('(')}catch(e){e instanceof SyntaxError}")? == "true"
+}
+
+test "regex state survives garbage collection and bytecode compaction" {
+    let ctx = JS_NewContext()
+    let _v = JS_Eval(mut ctx,"let r=/a/g; r.test('aa'); function f(s){return /x/.test(s)}")?
+    let _gc = JS_RunGC(mut ctx,[])
+    assert JS_ToString(JS_Eval(mut ctx,"r.exec('aa').index===1 && f('x')")?) == "true"
+}
+
+test "deep groups use an iterative stack and runaway matching stops" {
+    assert evaluate("let r=new RegExp('(?:'.repeat(10000)+'a+'+')'.repeat(10000));r.test('aa')")? == "true"
+    let result = try evaluate("try{/(a+)+$/.test('a'.repeat(40)+'!')}catch(e){false}")
+    let .Err(err) = result else { assert false; return }
+    assert err.fatal
+}

@@ -1,6 +1,7 @@
 """Compare BloodJS with the local QuickJS build, optionally using Muon JS fixtures."""
 import json
 from pathlib import Path
+import re
 import shlex
 import subprocess
 import sys
@@ -15,8 +16,38 @@ def run(*args):
     return subprocess.run(args, capture_output=True, check=True, timeout=15).stdout
 
 
+def language_cases(tests, directory):
+    # This fixture puts each top-level function's closing brace in column 1.
+    # Preserve the fixture assertion and error helpers.
+    source = (tests / "mquickjs/test_language.js").read_text()
+
+    def function(name):
+        match = re.search(rf"^function {name}\(.*?^}}", source, re.M | re.S)
+        if not match:
+            raise ValueError(f"Missing language fixture {name}")
+        return match.group()
+
+    for name in ("test_inc_dec", "test_op2", "test_prototype", "test_arguments"):
+        path = directory / f"{name}.js"
+        helper = function("F") if name == "test_op2" else ""
+        path.write_text(f"{function('throw_error')}\n{function('assert')}\n{helper}\n{function(name)}\n{name}();")
+        yield path
+
+    source = (tests / "mquickjs/test_builtin.js").read_text()
+    for name in ("test_json", "test_regexp"):
+        path = directory / f"{name}.js"
+        helpers = ("throw_error", "assert", "repeat", name)
+        path.write_text("\n".join(function(fn) for fn in helpers) + f"\n{name}();")
+        yield path
+
+    # Run the full fixture with its own helpers and top-level assertions.
+    yield tests / "mquickjs/test_loop.js"
+
+
 def cases():
     yield ROOT / "examples/hello.js"
+    yield ROOT / "examples/hello_module.js"
+    yield from sorted((ROOT / "blood/tests/modules").glob("*.mjs"))
     yield from sorted((ROOT / "blood/tests").glob("*.js"))
     if len(sys.argv) == 2:
         tests = Path(sys.argv[1]) / "tests"
@@ -26,6 +57,7 @@ def cases():
         yield from scripts
         # Read the literal arguments only. Do not execute the shell harness.
         with tempfile.TemporaryDirectory() as tmp:
+            yield from language_cases(tests, Path(tmp))
             for line in (tests / "test_basic_features.sh").read_text().splitlines():
                 if line.startswith("test_code "):
                     _, label, source, _ = shlex.split(line)
@@ -41,8 +73,15 @@ def main():
         count += 1
         source = json.dumps(path.read_text())
         try:
-            expected = run(QJS, "-e", f"print(eval({source}))")
-            actual = run(BLOODJS, "-p", path)
+            # The upstream RegExp stress case nests 10,000 groups. QuickJS
+            # needs a larger parser stack to serve as the reference for it.
+            options = ["--stack-size", "6000000"] if path.name == "test_regexp.js" else []
+            if path.suffix == ".mjs" or path.name == "hello_module.js":
+                expected = run(QJS, "-m", path)
+                actual = run(BLOODJS, "-m", path)
+            else:
+                expected = run(QJS, *options, "-e", f"print(eval({source}))")
+                actual = run(BLOODJS, "-p", path)
             if actual != expected:
                 failed += 1
                 print(f"{path.name}: QuickJS {expected!r}, BloodJS {actual!r}")

@@ -1,0 +1,120 @@
+namespace bloodjs
+
+fn JSContext.init_regex(mut ctx: JSContext) {
+    ctx.regex_ctor = ctx.store_object(Object { native_name: "RegExp", array: false, prototype: OBJECT_PROTO })
+    ctx.regex_proto = ctx.store_object(Object { array: false, prototype: OBJECT_PROTO })
+    ctx.scopes[0].vars.insert("RegExp",.Native { name: "RegExp" })
+    ctx.heap[ctx.regex_ctor].fields.insert("prototype",.Object { id: ctx.regex_proto })
+    for key in ["source","flags","global","sticky","unicode","multiline","dotAll","ignoreCase"] {
+        ctx.heap[ctx.regex_proto].fields.insert(key.clone(),.Undefined)
+    }
+    ctx.heap[ctx.regex_proto].fields.insert("constructor",.Native { name: "RegExp" })
+    ctx.heap[ctx.regex_proto].fields.insert("exec",.Native { name: "regexExec" })
+    ctx.heap[ctx.regex_proto].fields.insert("test",.Native { name: "regexTest" })
+    ctx.heap[ctx.regex_proto].fields.insert("toString",.Native { name: "regexString" })
+}
+
+fn JSContext.regex_object(mut ctx: JSContext, move pattern: Pattern) -> JSValue {
+    let obj = Object { array: false, prototype: ctx.regex_proto }
+    obj.fields.insert("lastIndex",num(0.0))
+    let _hidden = obj.hidden.insert("lastIndex")
+    obj.regex = .Some(pattern)
+    .Object { id: ctx.store_object(obj) }
+}
+
+fn JSContext.new_regex(mut ctx: JSContext, args: Vec<JSValue>, constructing: bool, at: u64) -> JSValue fails { JsError } {
+    let value = args.get_cloned(0) ?? JSValue.Undefined
+    let flags = args.get_cloned(1) ?? JSValue.Undefined
+    let source = if value is .Undefined { "" } else { JS_ToString(value) }
+    let options = if flags is .Undefined { "" } else { JS_ToString(flags) }
+    if value is .Object { id } && ctx.heap[id].regex is .Some(re) {
+        if !constructing && flags is .Undefined { return value.clone() }
+        source = re.source.clone()
+        if flags is .Undefined { options = re.flags.clone() }
+    }
+    rx_charge(mut ctx.remaining,source.len(),at)?
+    ctx.regex_object(compile_pattern(source,options,at)?)
+}
+
+fn Pattern.display_source(re: Pattern) -> str {
+    if re.source.is_empty() { return "(?:)" }
+    let result = ""
+    let mark = 0u64
+    let escaped = false
+    let in_set = false
+    for i in 0..re.source.len() {
+        let c = re.source.byte(i)
+        if !escaped && c == 91 { in_set = true }
+        if !escaped && c == 93 { in_set = false }
+        if (c == 47 && !escaped && !in_set) || c == 10 || c == 13 {
+            result.push(re.source[mark..i])
+            result.push(if c == 47 { "\\/" } else if c == 10 { "\\n" } else { "\\r" })
+            mark = i+1
+        }
+        escaped = c == 92 && !escaped
+    }
+    result.push(re.source[mark..re.source.len()])
+    result
+}
+
+fn Pattern.property(re: Pattern, key: str) -> JSValue {
+    match key {
+        "source" => string(re.display_source())
+        "flags" => string(re.flags)
+        "global" => boolean(re.flags.contains("g"))
+        "sticky" => boolean(re.flags.contains("y"))
+        "unicode" => boolean(re.flags.contains("u"))
+        "multiline" => boolean(re.multiline)
+        "dotAll" => boolean(re.dot_all)
+        "ignoreCase" => boolean(re.ignore_case)
+        _ => .Undefined
+    }
+}
+
+fn RxInput.capture(s: RxInput, span: RxSpan) -> JSValue {
+    if span.end == std.u64.MAX { return .Undefined }
+    string(s.slice(span.start,span.end))
+}
+
+fn JSContext.match_array(mut ctx: JSContext, input: RxInput, spans: Vec<RxSpan>) -> JSValue {
+    let array = ctx.allocate(true)
+    for i in 0..spans.len() {
+        let _ok = JS_SetProperty(mut ctx,array,"$i",input.capture(spans[i]))
+    }
+    let _index = JS_SetProperty(mut ctx,array,"index",num(input.units[spans[0].start].to_f64()))
+    let _input = JS_SetProperty(mut ctx,array,"input",string(input.text))
+    let _groups = JS_SetProperty(mut ctx,array,"groups",.Undefined)
+    array
+}
+
+fn RxInput.start_offset(input: RxInput, index: JSValue, unicode: bool) -> u64 {
+    let offset = std.f64.trunc(number(index))
+    let start = 0u64
+    while start < input.units.len() && input.units[start].to_f64() < offset { start += 1 }
+    if start < input.units.len() && start > 0 && unicode && input.units[start].to_f64() > offset { start -= 1 }
+    start
+}
+
+fn JSContext.regex_call(mut ctx: JSContext, receiver: JSValue, name: str, args: Vec<JSValue>, at: u64) -> JSValue fails { JsError } {
+    let id = ctx.object_id(receiver)
+    if id >= ctx.heap.len() { fail JsError { message: "Invalid RegExp receiver", offset: at } }
+    let .Some(re) = ctx.heap[id].regex else { fail JsError { message: "Expected RegExp", offset: at } }
+    if name == "regexString" { return string("/${re.display_source()}/${re.flags}") }
+    let text = ctx.describe(args.get_cloned(0) ?? JSValue.Undefined)
+    rx_charge(mut ctx.remaining,text.len(),at)?
+    let input = rx_input(text)
+    let sticky = re.flags.contains("y")
+    let indexed = sticky || re.flags.contains("g")
+    let start = 0u64
+    if indexed {
+        start = input.start_offset(JS_GetProperty(ctx,receiver,"lastIndex"),re.flags.contains("u"))
+    }
+    let hit = re.search(input,start,sticky,mut ctx.remaining,at)?
+    if indexed {
+        let end = if hit is .Some(spans) { input.units[spans[0].end] } else { 0u64 }
+        ctx.heap[id].fields.insert("lastIndex",num(end.to_f64()))
+    }
+    if name == "regexTest" { return boolean(hit.is_some()) }
+    if hit is .Some(spans) { return ctx.match_array(input,spans) }
+    .Null
+}

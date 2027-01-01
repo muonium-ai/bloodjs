@@ -1,0 +1,181 @@
+namespace bloodjs
+
+struct ImportName { name: str, local: str }
+struct Dependency {
+    path: str
+    format: str
+    names: Vec<ImportName>
+    star: bool
+    at: u64
+}
+@derive(Copy)
+struct Hoist { start: u64, end: u64 }
+struct ModuleSource {
+    code: Vec<Instruction> = []
+    requests: Vec<Dependency> = []
+    exports: Map<str,str> = Map.new<str,str>()
+    variables: Set<str> = Set.new<str>()
+    locals: Set<str> = Set.new<str>()
+    functions: Vec<Hoist> = []
+}
+
+fn module_error(at: u64, message: str) -> JsError {
+    JsError { category: "SyntaxError", message: message.clone(), offset: at }
+}
+
+fn ModuleSource.declare(mut m: ModuleSource, name: str, at: u64) fails { JsError } {
+    if !m.locals.insert(name.clone()) { fail module_error(at,"Duplicate module binding '$name'") }
+}
+
+fn ModuleSource.expose(mut m: ModuleSource, name: str, local: str, at: u64) fails { JsError } {
+    if m.exports.contains(name) { fail module_error(at,"Duplicate export '$name'") }
+    m.exports.insert(name.clone(),local.clone())
+}
+
+fn Parser.module_names(mut p: Parser) -> Vec<ImportName> fails { JsError } {
+    let names: Vec<ImportName> = []
+    p.expect("{")?
+    while !p.eat("}") {
+        let name = p.name_token()?
+        let local = if p.eat("as") { p.name_token()? } else { name.clone() }
+        names.push(ImportName { name, local })
+        if !p.eat(",") { p.expect("}")?; break }
+    }
+    names
+}
+
+fn Parser.module_request(mut p: Parser, mut m: ModuleSource, move names: Vec<ImportName>, star: bool) fails { JsError } {
+    if !p.tokens[p.pos].literal { fail p.error_at("Expected module specifier") }
+    let path = p.tokens[p.pos].text.clone()
+    let at = p.tokens[p.pos].at
+    p.pos += 1
+    let format = if path.ends_with(".json") { "json" } else { "js" }
+    if p.eat("with") {
+        p.expect("{")?
+        if !p.eat("}") {
+            p.expect("type")?
+            p.expect(":")?
+            if !p.tokens[p.pos].literal { fail p.error_at("Expected module type") }
+            format = p.tokens[p.pos].text.clone()
+            if format != "json" && format != "text" { fail p.error_at("Unsupported module type") }
+            p.pos += 1
+            let _comma = p.eat(",")
+            p.expect("}")?
+        }
+    }
+    for item in names { m.declare(item.local,at)? }
+    m.requests.push(Dependency { path, format, names, star, at })
+    p.finish()?
+}
+
+fn Parser.module_import(mut p: Parser, mut m: ModuleSource) fails { JsError } {
+    let names: Vec<ImportName> = []
+    if !p.tokens[p.pos].literal {
+        let more = true
+        if p.peek() != "*" && p.peek() != "{" {
+            names.push(ImportName { name: "default", local: p.name_token()? })
+            more = p.eat(",")
+        }
+        if more {
+            if p.eat("*") {
+                p.expect("as")?
+                names.push(ImportName { name: "*", local: p.name_token()? })
+            } else {
+                let list = p.module_names()?
+                for item in list { names.push(item.clone()) }
+            }
+        }
+        p.expect("from")?
+    }
+    p.module_request(mut m,names,false)?
+}
+
+fn Parser.module_export_list(mut p: Parser, mut m: ModuleSource) fails { JsError } {
+    let at = p.tokens[p.pos].at
+    let names: Vec<ImportName> = []
+    let star = false
+    if p.eat("*") {
+        if p.eat("as") { names.push(ImportName { name: "*", local: p.name_token()? }) }
+        else { star = true }
+        p.expect("from")?
+    } else {
+        names = p.module_names()?
+        if !p.eat("from") {
+            for item in names { m.expose(item.local,item.name,at)? }
+            p.finish()?
+            return
+        }
+    }
+    // Re-exports use an internal local name that cannot collide with JS identifiers.
+    for i in 0..names.len() {
+        let alias = "#reexport-$at-$i"
+        m.expose(names[i].local,alias,at)?
+        names[i].local = alias
+    }
+    p.module_request(mut m,names,star)?
+}
+
+fn parse_module(source: str) -> ModuleSource fails { JsError } {
+    let p = Parser { tokens: lex(source)? }
+    let m = ModuleSource {}
+    while p.peek() != "" {
+        let at = p.tokens[p.pos].at
+        if p.eat("import") { p.module_import(mut m)?; continue }
+        let exported = p.eat("export")
+        if exported && (p.peek() == "{" || p.peek() == "*") { p.module_export_list(mut m)?; continue }
+        let default_export = exported && p.eat("default")
+        let asynchronous = p.async_function()
+        if asynchronous { p.pos += 1 }
+        let t = p.peek()
+        if t == "function" || t == "class" {
+            p.pos += 1
+            let generator = t == "function" && p.eat("*")
+            let anonymous = default_export && (p.peek() == "(" || p.peek() == "{" || p.peek() == "extends")
+            let name = if anonymous { "#default" } else { p.name_token()? }
+            m.declare(name,at)?
+            if exported { m.expose(if default_export { "default" } else { name.clone() },name,at)? }
+            if t == "function" {
+                // Instantiate functions before evaluating any dependency in a cycle.
+                let skip = p.code.len()
+                p.emit(.Jump)
+                p.function_body(if asynchronous && generator { .AsyncGenerator } else if asynchronous { .AsyncFunction } else if generator { .Generator } else { .Ordinary },"")?
+                p.emit(.Define { name, fixed: false, lexical: true })
+                p.patch(skip)
+                m.functions.push(Hoist { start: skip+1, end: p.code.len() })
+            } else { p.class_body(name)? }
+        } else if default_export {
+            m.declare("#default",at)?
+            m.expose("default","#default",at)?
+            p.expr(1)?
+            p.emit(.Define { name: "#default", fixed: true, lexical: true })
+            p.finish()?
+        } else if t == "const" || t == "let" || t == "var" {
+            p.pos += 1
+            while true {
+                let name = p.name_token()?
+                m.declare(name,at)?
+                if exported { m.expose(name,name,at)? }
+                if t == "var" { let _added = m.variables.insert(name.clone()) }
+                if p.eat("=") {
+                    p.expr(1)?
+                    p.emit(.Define { name, fixed: t == "const", lexical: t != "var" })
+                } else if t == "const" { fail p.error_at("Missing initializer") }
+                else if t == "let" {
+                    p.emit(.Push { value: .Undefined })
+                    p.emit(.Define { name, fixed: false, lexical: true })
+                }
+                if !p.eat(",") { break }
+            }
+            p.finish()?
+        } else {
+            if exported { fail p.error_at("Expected export declaration") }
+            p.statement()?
+        }
+    }
+    for name in m.exports.keys_view() {
+        let local = m.exports.lookup(name) ?? ""
+        if !m.locals.contains(local) { fail module_error(0,"Unknown export '$local'") }
+    }
+    m.code = p.code
+    m
+}

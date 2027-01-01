@@ -1,0 +1,248 @@
+namespace bloodjs
+
+// Live JSValue handles keep their indices. Only slots released by a completed
+// collection may be reused, and bytecode addresses stay internal to the VM.
+fn JSContext.store_object(mut ctx: JSContext, move obj: Object) -> u64 {
+    if (try ctx.free_objects.pop()).ok() is .Some(id) {
+        ctx.heap[id] = obj
+        return id
+    }
+    ctx.heap.push(obj)
+    ctx.heap.len()-1
+}
+
+fn JSContext.store_function(mut ctx: JSContext, entry: u64, environment: u64) -> JSValue {
+    let id = (try ctx.free_functions.pop()).ok() ?? ctx.functions.len()
+    let object = ctx.store_object(Object { array: false, prototype: OBJECT_PROTO, function_id: id })
+    let closure = Closure { object, entry, environment }
+    if id == ctx.functions.len() { ctx.functions.push(closure) }
+    else { ctx.functions[id] = closure }
+    .Function { id }
+}
+
+@derive(Copy)
+pub struct GCStats {
+    objects: u64
+    functions: u64
+    scopes: u64
+    instructions: u64
+}
+
+pub fn JS_GetGCStats(ctx: JSContext) -> GCStats {
+    GCStats {
+        objects: ctx.heap.len()-ctx.free_objects.len()
+        functions: ctx.functions.len()-ctx.free_functions.len()
+        scopes: ctx.scopes.len()-ctx.free_scopes.len()
+        instructions: ctx.code.len()
+    }
+}
+
+@derive(Copy)
+enum Edge { Object { id: u64 }, Function { id: u64 }, Scope { id: u64 } }
+
+struct Marks {
+    objects: Vec<bool>
+    functions: Vec<bool>
+    scopes: Vec<bool>
+    pending: Vec<Edge> = []
+}
+
+fn Marks.visit(mut m: Marks, edge: Edge) {
+    match edge {
+        .Object { id } => {
+            if id >= m.objects.len() || m.objects[id] { return }
+            m.objects[id] = true
+        }
+        .Function { id } => {
+            if id >= m.functions.len() || m.functions[id] { return }
+            m.functions[id] = true
+        }
+        .Scope { id } => {
+            if id >= m.scopes.len() || m.scopes[id] { return }
+            m.scopes[id] = true
+        }
+    }
+    m.pending.push(edge)
+}
+
+fn Marks.value(mut m: Marks, v: JSValue) {
+    match v {
+        .Resolver { gate, .. } => m.visit(.Object { id: gate })
+        .Object { id } | .ArrayMethod { id, .. } => m.visit(.Object { id })
+        .Function { id } => m.visit(.Function { id })
+        _ => {}
+    }
+}
+
+fn Marks.properties(mut m: Marks, props: Map<str,JSValue>) {
+    for key in props.keys_view() {
+        if props.get_view(key) is .Some(v) { m.value(v) }
+    }
+}
+
+// Explicit worklist so even a long chain of objects uses bounded native stack.
+fn Marks.trace(mut m: Marks, ctx: JSContext) {
+    while (try m.pending.pop()).ok() is .Some(edge) {
+        match edge {
+            .Object { id } => {
+                m.visit(.Object { id: ctx.heap[id].prototype })
+                m.visit(.Object { id: ctx.heap[id].resolver_target })
+                if ctx.heap[id].suspended is .Some(state) { m.continuation(state) }
+                for i in ctx.heap[id].request_head..ctx.heap[id].requests.len() {
+                    m.visit(.Object { id: ctx.heap[id].requests[i].target })
+                    m.value(ctx.heap[id].requests[i].input)
+                }
+                m.value(ctx.heap[id].outcome)
+                for reaction in ctx.heap[id].reactions { m.reaction(reaction) }
+                m.visit(.Function { id: ctx.heap[id].function_id })
+                for init in ctx.heap[id].instance_fields { m.visit(.Function { id: init.function_id }) }
+                m.bindings(ctx.heap[id].bindings)
+                m.properties(ctx.heap[id].fields)
+                m.properties(ctx.heap[id].getters)
+                m.properties(ctx.heap[id].setters)
+            }
+            .Function { id } => {
+                let f = ctx.functions[id]
+                m.visit(.Object { id: f.object })
+                m.visit(.Object { id: f.home })
+                m.visit(.Object { id: f.base_ctor })
+                m.visit(.Scope { id: f.environment })
+            }
+            .Scope { id } => {
+                m.visit(.Scope { id: ctx.scopes[id].parent })
+                m.visit(.Function { id: ctx.scopes[id].function_id })
+                m.bindings(ctx.scopes[id].bindings)
+                if ctx.scopes[id].async_cursor is .Some(cursor) {
+                    m.value(cursor.source)
+                    m.value(cursor.current)
+                }
+                m.properties(ctx.scopes[id].vars)
+            }
+        }
+    }
+}
+
+// Union the live function bodies, including their nested function literals.
+// A prefix count maps every old instruction boundary to its new offset.
+// Handler offsets inside Try are relative and need no adjustment.
+fn JSContext.compact_code(mut ctx: JSContext, marks: Marks) {
+    let ends = Vec.filled<u64>(ctx.code.len(),0)
+    for i in 0..ctx.functions.len() {
+        if marks.functions[i] {
+            let entry = ctx.functions[i].entry
+            if entry != NO_OBJECT { ends[entry] = ctx.code[entry].target }
+        }
+    }
+    let offsets: Vec<u64> = []
+    let limit = 0u64
+    let kept: Vec<Instruction> = []
+    for i in 0..ctx.code.len() {
+        offsets.push(kept.len())
+        if ends[i] > limit { limit = ends[i] }
+        if i < limit { kept.push(ctx.code[i].clone()) }
+    }
+    offsets.push(kept.len())
+    for i in 0..kept.len() { kept[i].target = offsets[kept[i].target] }
+    for i in 0..ctx.functions.len() {
+        if marks.functions[i] && ctx.functions[i].entry != NO_OBJECT {
+            ctx.functions[i].entry = offsets[ctx.functions[i].entry]
+        }
+    }
+    ctx.code = kept
+}
+
+// Keep small arenas for reuse. Following a large temporary allocation,
+// return the unused tail to Blood without moving live handles.
+fn trim_arena<T: std.Clone>(mut slots: Vec<T>, live: Vec<bool>) {
+    let end = live.len()
+    while end > 0 && !live[end-1] { end -= 1 }
+    if slots.len() > 64 && end < slots.len()/2 {
+        slots = slots.slice(0,end)
+    }
+}
+
+/// Collect between evaluations. Include every host-held handle needed after
+/// this call, including any thrown values. Unrooted handles expire here.
+pub fn JS_RunGC(mut ctx: JSContext, roots: Vec<JSValue>) -> GCStats {
+    let marks = Marks {
+        objects: Vec.filled<bool>(ctx.heap.len(),false)
+        functions: Vec.filled<bool>(ctx.functions.len(),false)
+        scopes: Vec.filled<bool>(ctx.scopes.len(),false)
+    }
+    marks.visit(.Scope { id: 0 })
+    marks.visit(.Object { id: OBJECT_PROTO })
+    marks.visit(.Object { id: ARRAY_PROTO })
+    marks.visit(.Object { id: ctx.object_ctor })
+    marks.visit(.Object { id: ctx.array_ctor })
+    marks.visit(.Object { id: ctx.generator_proto })
+    marks.visit(.Object { id: ctx.promise_ctor })
+    marks.visit(.Object { id: ctx.promise_proto })
+    for id in ctx.unhandled.items_view() { marks.visit(.Object { id }) }
+    for i in ctx.job_head..ctx.jobs.len() {
+        match ctx.jobs[i] {
+            .React { source, reaction } => { marks.visit(.Object { id: source }); marks.reaction(reaction) }
+            .Assimilate { target, value, then } => {
+                marks.visit(.Object { id: target })
+                marks.value(value)
+                marks.value(then)
+            }
+        }
+    }
+    marks.visit(.Object { id: ctx.regex_ctor })
+    marks.visit(.Object { id: ctx.regex_proto })
+    for name in ctx.error_ctors.keys_view() {
+        if ctx.error_ctors.lookup(name) is .Some(id) { marks.visit(.Object { id }) }
+    }
+    for key in ctx.module_errors.keys_view() {
+        if ctx.module_errors.lookup(key) is .Some(err) && err.thrown is .Some(v) { marks.value(v) }
+    }
+    for key in ctx.modules.keys_view() {
+        if ctx.modules.lookup(key) is .Some(id) { marks.visit(.Object { id }) }
+    }
+    for v in roots { marks.value(v) }
+    marks.trace(ctx)
+    ctx.compact_code(marks)
+    trim_arena(mut ctx.heap,marks.objects)
+    trim_arena(mut ctx.scopes,marks.scopes)
+    trim_arena(mut ctx.functions,marks.functions)
+    ctx.free_objects.clear()
+    ctx.free_functions.clear()
+    ctx.free_scopes.clear()
+    for i in 0..ctx.heap.len() {
+        if !marks.objects[i] {
+            ctx.heap[i] = Object { array: false }
+            ctx.free_objects.push(i)
+        }
+    }
+    for i in 0..ctx.functions.len() {
+        if !marks.functions[i] {
+            ctx.functions[i] = Closure { object: NO_OBJECT, entry: NO_OBJECT, environment: NO_OBJECT }
+            ctx.free_functions.push(i)
+        }
+    }
+    for i in 0..ctx.scopes.len() {
+        if !marks.scopes[i] {
+            ctx.scopes[i] = Scope {}
+            ctx.free_scopes.push(i)
+        }
+    }
+    JS_GetGCStats(ctx)
+}
+
+fn Marks.bindings(mut m: Marks, links: Map<str,Binding>) {
+    for key in links.keys_view() {
+        if links.lookup(key) is .Some(b) { m.visit(.Scope { id: b.scope }) }
+    }
+}
+
+fn Marks.reaction(mut m: Marks, reaction: Reaction) {
+    m.visit(.Object { id: reaction.target })
+    match reaction.action {
+        .Then { success, failure } => { m.value(success); m.value(failure) }
+        .Finally { callback } => m.value(callback)
+        .Restore { original } => m.visit(.Object { id: original })
+        .Gather { values, .. } => m.visit(.Object { id: values })
+        .Resume { state } => m.continuation(state)
+        .WrapStep { .. } | .GeneratorResume { .. } | .Race => {}
+    }
+}

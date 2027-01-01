@@ -1,0 +1,185 @@
+namespace bloodjs
+
+// Recognize a declaration, identifier or member target without consuming
+// the initializer of an ordinary three-clause for statement.
+fn Parser.iteration_head(p: Parser) -> Option<u64> {
+    let i = p.pos
+    if p.peek() == "let" || p.peek() == "const" || p.peek() == "var" { i += 1 }
+    if !ident(byte_at(p.tokens[i].text,0)) || p.tokens[i].literal { return .None }
+    i += 1
+    let brackets = 0u64
+    while i < p.tokens.len() {
+        if !p.tokens[i].literal {
+            let word = p.tokens[i].text.clone()
+            if word == "[" { brackets += 1 }
+            else if brackets > 0 {
+                if word == "]" { brackets -= 1 }
+            } else if word == "." { i += 1 }
+            else if word == "in" || word == "of" { return .Some(i) }
+            else { return .None }
+        } else if brackets == 0 { return .None }
+        i += 1
+    }
+    .None
+}
+
+fn Parser.iteration(mut p: Parser, separator: u64, label: str, asynchronous: bool) fails { JsError } {
+    let lhs = p.pos
+    let values = p.tokens[separator].text == "of"
+    // Even an empty enumeration introduces a var binding. Redeclaring
+    // an existing binding must leave its current value intact.
+    if p.peek() == "var" { p.emit(.DeclareVar { name: p.tokens[lhs+1].text.clone() }) }
+    p.pos = separator+1
+    p.expr(1)?
+    p.expect(")")?
+    let body = p.pos
+    // The loop scope owns the iterator across both the body and the
+    // synthetic finally region, including suspended returns and throws.
+    if asynchronous && !values { fail p.error_at("Expected for await...of") }
+    if asynchronous { p.emit(.AsyncOpen) }
+    else { p.emit(.Enumerate { values }) }
+    let guard = p.code.len()
+    if asynchronous { p.emit(.Jump) }
+    let first = p.code.len()
+    p.emit(.Jump)
+    let update = p.code.len()
+    p.emit(.Leave)
+    p.patch(first)
+    if asynchronous { p.emit(.AsyncNext); p.emit(.Suspend) }
+    let done = p.code.len()
+    p.emit(if asynchronous { .AsyncRead } else { .Advance })
+    let current = if asynchronous { Op.Load { name: "#current" } } else { Op.Current }
+    p.emit(.Enter)
+    p.blocks += 1
+    p.pos = lhs
+    let t = p.peek()
+    if t == "let" || t == "const" || t == "var" {
+        p.pos += 1
+        let name = p.name_token()?
+        p.emit(current.clone())
+        p.emit(.Define { name, fixed: t == "const", lexical: t != "var" })
+    } else if separator == lhs+1 {
+        let name = p.name_token()?
+        p.emit(current.clone())
+        p.emit(.Store { name })
+        p.emit(.Drop)
+    } else {
+        p.primary()?
+        let last = p.code.len()-1
+        if !(p.code[last].op is .Get) { fail p.error_at("Invalid loop target") }
+        p.code[last].op = current.clone()
+        p.emit(.Set)
+        p.emit(.Drop)
+    }
+    if p.pos != separator { fail p.error_at("Invalid loop target") }
+    p.pos = body
+    p.loop_body(update,label)?
+    p.blocks -= 1
+    p.emit(.Leave)
+    p.patch(done)
+    if asynchronous {
+        let cleanup = p.code.len()-guard
+        p.code[guard].op = .Try { handler: Handler { catch_at: cleanup, finally_at: cleanup, binding: "", catches: false } }
+        let close = p.code.len()
+        p.emit(.AsyncClose)
+        p.emit(.Suspend)
+        p.emit(.Drop)
+        p.patch(close)
+        p.patch(guard)
+    } else { p.emit(.CloseIterator) }
+}
+
+struct Cursor {
+    scope: u64
+    source: JSValue
+    values: bool
+    keys: Vec<str> = []
+    index: u64 = 0
+    current: JSValue = .Undefined
+}
+
+fn JSContext.enumerable_keys(ctx: JSContext, obj: JSValue, inherited: bool) -> Vec<str> {
+    let keys: Vec<str> = []
+    let seen = Set.new<str>()
+    let id = ctx.object_id(obj)
+    if obj is .Text { s } {
+        let n = 0u64
+        for i in 0..s.len() {
+            if s.is_char_boundary(i) { keys.push("$n"); n += if s.byte(i) >= 240 { 2 } else { 1 } }
+        }
+    }
+    while id < ctx.heap.len() {
+        let numbers: Vec<u64> = []
+        let names: Vec<str> = []
+        for key in ctx.heap[id].fields.keys_view() {
+            if !seen.insert(key.clone()) || ctx.heap[id].hidden.contains(key) { continue }
+            if (try std.num.parse_u64(key)).ok() is .Some(index) {
+                if index < 4294967295 && "$index" == key { numbers.push(index); continue }
+            }
+            names.push(key.clone())
+        }
+        numbers.sort()
+        for n in numbers { keys.push("$n") }
+        for key in names { keys.push(key.clone()) }
+        if !inherited { break }
+        id = ctx.heap[id].prototype
+    }
+    keys
+}
+
+fn Cursor.advance(mut c: Cursor, mut ctx: JSContext, depth: u64, at: u64) -> bool fails { JsError } {
+    let id = ctx.object_id(c.source)
+    if !c.values {
+        while c.index < c.keys.len() {
+            let key = c.keys[c.index].clone()
+            c.index += 1
+            if id < ctx.heap.len() && ctx.owner(id,key) == NO_OBJECT { continue }
+            c.current = string(key)
+            return true
+        }
+        return false
+    }
+    if c.source is .Text { s } {
+        if c.index >= s.len() { return false }
+        let start = c.index
+        c.index += 1
+        while !s.is_char_boundary(c.index) { c.index += 1 }
+        c.current = string(s[start..c.index].clone())
+        return true
+    }
+    if id < ctx.heap.len() && ctx.heap[id].generator {
+        let step = ctx.generator_step(id,"next",.Undefined,depth,at)?
+        c.current = step.value.clone()
+        return !step.done
+    }
+    if id >= ctx.heap.len() || !ctx.heap[id].array { fail JsError { message: "Value is not iterable", offset: at } }
+    if c.index >= ctx.heap[id].length { return false }
+    c.current = ctx.read_member(c.source,"${c.index}",depth,at)?
+    c.index += 1
+    true
+}
+
+fn JSContext.collect_properties(mut ctx: JSContext, name: str, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
+    let source = args.get_cloned(0) ?? JSValue.Undefined
+    if source is .Null || source is .Undefined { fail JsError { message: "Expected object", offset: at } }
+    let keys = ctx.enumerable_keys(source,false)
+    let out = ctx.allocate(true)
+    let id = ctx.object_id(source)
+    let index = 0u64
+    for key in keys {
+        if id < ctx.heap.len() && !ctx.owns(id,key) { continue }
+        let value = string(key)
+        if name != "keys" {
+            value = ctx.read_member(source,key,depth,at)?
+            if name == "entries" {
+                let pair = ctx.allocate(true)
+                let _k = JS_SetProperty(mut ctx,pair,"0",string(key))
+                let _v = JS_SetProperty(mut ctx,pair,"1",value)
+                value = pair
+            }
+        }
+        let _ok = JS_SetProperty(mut ctx,out,"$index",value)
+        index += 1
+    }
+    out
+}

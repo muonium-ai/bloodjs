@@ -1,6 +1,6 @@
 namespace bloodjs
 
-struct Token { text: str, at: u64, literal: bool = false, newline: bool = false }
+struct Token { pattern: Option<Pattern> = .None, text: str, at: u64, literal: bool = false, newline: bool = false }
 
 fn digit(c: u8) -> bool { c >= 48 && c <= 57 }
 fn ident(c: u8) -> bool {
@@ -28,6 +28,27 @@ fn lex(s: str) -> Vec<Token> fails { JsError } {
             i += 2
             continue
         }
+        if c == 47 && regex_allowed(tokens) {
+            let in_set = false
+            while i < s.len() {
+                let b = s.byte(i)
+                if b == 10 || b == 13 { fail rx_error(start) }
+                if b == 47 && !in_set { break }
+                if b == 92 {
+                    i += 1
+                    if byte_at(s,i) == 10 || byte_at(s,i) == 13 { fail rx_error(start) }
+                } else if b == 91 { in_set = true }
+                else if b == 93 { in_set = false }
+                i += 1
+            }
+            if i >= s.len() { fail rx_error(start) }
+            let end = i
+            i += 1
+            while ident(byte_at(s,i)) || digit(byte_at(s,i)) { i += 1 }
+            let re = compile_pattern(s[start+1..end].clone(),s[end+1..i].clone(),start)?
+            tokens.push(Token { text: "/pattern/", pattern: .Some(re), at: start })
+            continue
+        }
         if c == 34 || c == 39 {
             let value = ""
             let mark = i
@@ -36,7 +57,21 @@ fn lex(s: str) -> Vec<Token> fails { JsError } {
                 if s.byte(i) == 92 {
                     value.push(s[mark..i])
                     i += 1
-                    let escaped = match byte_at(s,i) {
+                    let esc = byte_at(s,i)
+                    if esc == 120 || esc == 117 || esc == 98 || esc == 102 || esc == 118 || esc == 48 {
+                        let (code,end) = if esc == 120 || esc == 117 { scalar_escape(s,i,true,i)? }
+                            else { (0u32,i+1) }
+                        let u = if esc == 120 || esc == 117 { code }
+                            else if esc == 98 { 8u32 } else if esc == 102 { 12u32 }
+                            else if esc == 118 { 11u32 } else { 0u32 }
+                        let .Some(ch) = std.text.Char.check(u) else { fail JsError { message: "Invalid scalar escape", offset: i } }
+                        std.text.push_char(mut value,ch)
+                        i = end
+                        mark = i
+                        continue
+                    }
+                    let escaped = match esc {
+                        47 => "/"
                         110 => "\n"
                         114 => "\r"
                         116 => "\t"
@@ -74,7 +109,7 @@ fn lex(s: str) -> Vec<Token> fails { JsError } {
             if next > 0 && next < 128 {
                 match s[start..i+1] {
                     "==" | "!=" => { i += 1; if byte_at(s,i) == 61 { i += 1 } }
-                    "=>" | "<=" | ">=" | "&&" | "||" | "**" | "+=" | "-=" | "*=" | "/=" | "++" | "--" => { i += 1 }
+                    "=>" | "<=" | ">=" | "&&" | "||" | "**" | "+=" | "-=" | "*=" | "/=" | "%=" | "++" | "--" => { i += 1 }
                     _ => {}
                 }
             }
@@ -87,4 +122,38 @@ fn lex(s: str) -> Vec<Token> fails { JsError } {
         tokens[j].newline = span.contains("\n") || span.contains("\r")
     }
     tokens
+}
+
+// A slash after an operand is division. At the start of an expression it
+// introduces a regular expression, after comments have been recognized.
+fn regex_allowed(tokens: Vec<Token>) -> bool {
+    if tokens.is_empty() { return true }
+    let n = tokens.len()-1
+    if tokens[n].literal { return false }
+    match tokens[n].text {
+        "(" | "[" | "{" | "," | ":" | ";" | "?" | "=" | "=>" | "return" | "throw" |
+        "case" | "yield" | "await" | "default" | "typeof" | "!" | "&&" | "||" | "+" | "-" | "*" | "/" | "%" |
+        "==" | "===" | "!=" | "!==" | "<" | ">" | "<=" | ">=" | "+=" | "-=" => true
+        _ => false
+    }
+}
+
+// Decode hex escapes shared by string literals and regular expressions.
+// Adjacent UTF-16 surrogate escapes become a single Unicode scalar.
+fn scalar_escape(s: str, i: u64, braces: bool, at: u64) -> (u32,u64) fails { JsError } {
+    if s.byte(i) == 120 { return (read_hex(s,i+1,2,at)?,i+3) }
+    if braces && byte_at(s,i+1) == 123 {
+        let end = i+2
+        while end < s.len() && s.byte(end) != 125 { end += 1 }
+        if end == s.len() || end == i+2 || end > i+8 { fail rx_error(at) }
+        let n = read_hex(s,i+2,end-i-2,at)?
+        if n > 1114111 { fail rx_error(at) }
+        return (n,end+1)
+    }
+    let high = read_hex(s,i+1,4,at)?
+    if high >= 55296 && high <= 56319 && byte_at(s,i+5) == 92 && byte_at(s,i+6) == 117 && byte_at(s,i+7) != 123 {
+        let low = read_hex(s,i+7,4,at)?
+        if low >= 56320 && low <= 57343 { return (65536+(high-55296)*1024+(low-56320),i+11) }
+    }
+    (high,i+5)
 }

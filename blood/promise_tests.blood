@@ -1,0 +1,67 @@
+namespace bloodjs
+
+fn run_jobs(source: str) -> str fails { JsError } {
+    let ctx = JS_NewContext()
+    let _v = JS_Eval(mut ctx,source)?
+    JS_RunJobs(mut ctx)?
+    JS_TakeOutput(mut ctx)
+}
+
+test "promise executor is synchronous and reactions are FIFO" {
+    let ctx = JS_NewContext()
+    let _v = JS_Eval(mut ctx,"let p=new Promise(resolve=>{print(1);resolve(2)});p.then(print).then(()=>print(4));p.then(()=>print(3))")?
+    assert JS_TakeOutput(mut ctx) == "1\n"
+    assert JS_ExecutePendingJob(mut ctx)?
+    assert JS_TakeOutput(mut ctx) == "2\n"
+    let _gc = JS_RunGC(mut ctx,[])
+    JS_RunJobs(mut ctx)?
+    assert JS_TakeOutput(mut ctx) == "3\n4\n"
+    assert !JS_ExecutePendingJob(mut ctx)?
+}
+
+test "promise resolver gates settle once and adopt thenables" {
+    assert run_jobs("new Promise((yes,no)=>{yes({then(f){f(7);f(9)}});no(3);throw 1}).then(print,print)")? == "7\n"
+    assert run_jobs("Promise.resolve({get then(){throw 6}}).catch(print)")? == "6\n"
+    assert run_jobs("let p=Promise.resolve(1).then(()=>p);p.catch(e=>print(e instanceof TypeError))")? == "true\n"
+    assert run_jobs("new Promise(()=>{throw 'x'}).then().catch(e=>e+'y').then(print)")? == "xy\n"
+}
+
+test "finally awaits cleanup and preserves or replaces the result" {
+    assert run_jobs("Promise.resolve(8).finally(()=>Promise.resolve(9)).then(print)")? == "8\n"
+    assert run_jobs("Promise.reject(8).finally(()=>9).catch(print)")? == "8\n"
+    assert run_jobs("Promise.resolve(8).finally(()=>Promise.reject(7)).catch(print)")? == "7\n"
+}
+
+test "aggregate promise ordering empty inputs and rejection" {
+    assert run_jobs("Promise.all([Promise.resolve(2).then(x=>x+1),4]).then(a=>print(a.join(',')))")? == "3,4\n"
+    assert run_jobs("Promise.all([]).then(x=>print(x.length));Promise.race([]).then(print)")? == "0\n"
+    assert run_jobs("Promise.all([1,Promise.reject(4)]).catch(print)")? == "4\n"
+    assert run_jobs("Promise.allSettled([Promise.reject(7),1]).then(r=>print(r[0].reason,r[1].value))")? == "7 1\n"
+    assert run_jobs("Promise.race([2,3]).then(print)")? == "2\n"
+}
+
+test "host can collect while callbacks and thenables are pending" {
+    let ctx = JS_NewContext()
+    let _setup = JS_Eval(mut ctx,"let done;new Promise(f=>{done=f}).then(v=>print(v.x));Promise.resolve({then(f){f(2)}}).then(print)")?
+    let _gc = JS_RunGC(mut ctx,[])
+    let _finish = JS_Eval(mut ctx,"done({x:42})")?
+    let _gc2 = JS_RunGC(mut ctx,[])
+    JS_RunJobs(mut ctx)?
+    assert JS_TakeOutput(mut ctx) == "42\n2\n"
+}
+
+test "unhandled rejections survive GC and are reported once after late handlers" {
+    let ctx = JS_NewContext()
+    let _v = JS_Eval(mut ctx,"let p=Promise.reject(1); Promise.resolve().then(()=>p.catch(print)); Promise.reject({x:7}).then()")?
+    JS_RunJobs(mut ctx)?
+    let _gc = JS_RunGC(mut ctx,[])
+    let reasons = JS_TakeUnhandledRejections(mut ctx)
+    assert reasons.len() == 1
+    assert JS_ToString(JS_GetProperty(ctx,reasons[0],"x")) == "7"
+    assert JS_TakeUnhandledRejections(mut ctx).is_empty()
+    assert JS_TakeOutput(mut ctx) == "1\n"
+}
+
+test "deferred resolution survives queue compaction" {
+    assert run_jobs("let d=Promise.withResolvers();let n=0;for(let i=0;i<600;i++)d.promise.then(x=>n+=x);d.promise.then(()=>print(n));d.resolve(2);d.reject(1)")? == "1200\n"
+}

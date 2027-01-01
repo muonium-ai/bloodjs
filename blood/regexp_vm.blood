@@ -1,0 +1,216 @@
+namespace bloodjs
+
+// Matching uses scalar indices. The parallel offset tables make both UTF-8
+// slicing and JavaScript's UTF-16 index reporting constant time.
+struct RxInput {
+    text: str
+    chars: Vec<u32> = []
+    bytes: Vec<u64> = []
+    units: Vec<u64> = []
+}
+
+fn rx_input(s: str) -> RxInput {
+    let input = RxInput { text: s.clone() }
+    let i = 0u64
+    let units = 0u64
+    while i < s.len() {
+        let d = std.text.decode_char(s,i)
+        input.bytes.push(i)
+        input.units.push(units)
+        let code: u32 = d.c
+        input.chars.push(code)
+        units += if d.len == 4 { 2 } else { 1 }
+        i += d.len
+    }
+    input.bytes.push(i)
+    input.units.push(units)
+    input
+}
+
+fn RxInput.slice(s: RxInput, start: u64, end: u64) -> str {
+    s.text[s.bytes[start]..s.bytes[end]].clone()
+}
+
+fn rx_word(c: u32) -> bool {
+    (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
+}
+fn rx_line(c: u32) -> bool { c == 10 || c == 13 || c == 8232 || c == 8233 }
+fn rx_fold(c: u32) -> u32 {
+    if std.text.Char.check(c) is .Some(ch) { return std.text.fold_char(ch) }
+    c
+}
+fn rx_equal(a: u32, b: u32, fold: bool) -> bool {
+    a == b || (fold && rx_fold(a) == rx_fold(b))
+}
+
+fn rx_part_matches(part: RxPart, c: u32, fold: bool) -> bool {
+    match part {
+        .Range { low, high } => {
+            if low <= c && c <= high { return true }
+            if !fold { return false }
+            if low == high { return rx_equal(low,c,true) }
+            let .Some(ch) = std.text.Char.check(c) else { return false }
+            let upper = std.text.upper_char(ch)
+            let lower = std.text.lower_char(ch)
+            (low <= upper && upper <= high) || (low <= lower && lower <= high)
+        }
+        .Category { code } => {
+            let found = match code {
+                100 | 68 => c >= 48 && c <= 57
+                119 | 87 => rx_word(c)
+                _ => c == 65279 || (std.text.Char.check(c) is .Some(ch) && std.text.is_whitespace(ch))
+            }
+            found == (code >= 97)
+        }
+    }
+}
+
+@derive(Copy)
+struct RxSpan { start: u64 = std.u64.MAX, end: u64 = std.u64.MAX }
+@derive(Copy)
+struct RxRepeat { pc: u64, start: u64, count: u64 }
+struct RxState {
+    pc: u64
+    pos: u64
+    spans: Vec<RxSpan>
+    repeats: Vec<RxRepeat> = []
+    count: u64 = 0
+    forced: bool = false
+}
+
+fn rx_charge(mut fuel: u64, cost: u64, at: u64) fails { JsError } {
+    if cost > fuel { fail JsError { message: "RegExp work limit", offset: at, fatal: true } }
+    fuel -= cost
+}
+
+fn RxState.save(st: RxState, mut choices: Vec<RxState>, mut fuel: u64, at: u64) fails { JsError } {
+    rx_charge(mut fuel,st.spans.len()+st.repeats.len()+1,at)?
+    choices.push(st.clone())
+}
+
+// Save the lower-priority branch before taking the preferred one. Repetition
+// frames remember the previous position so empty matches cannot loop.
+fn Pattern.run(re: Pattern, s: RxInput, move st: RxState, stop: u64, level: u64, mut fuel: u64, at: u64) -> Option<RxState> fails { JsError } {
+    if level >= 64 { fail JsError { message: "RegExp lookahead limit", category: "RangeError", offset: at } }
+    let choices: Vec<RxState> = []
+    let size = s.chars.len()
+    while true {
+        let failed = false
+        while !failed {
+            rx_charge(mut fuel,1,at)?
+            if !st.repeats.is_empty() {
+                let frame = st.repeats[st.repeats.len()-1]
+                if st.pc == re.code[frame.pc].target {
+                    let _done = try st.repeats.pop()
+                    if st.pos == frame.start && frame.count >= re.code[frame.pc].min { break }
+                    st.pc = frame.pc
+                    st.count = frame.count+1
+                    continue
+                }
+            }
+            if st.pc == stop { return .Some(st) }
+            let pc = st.pc
+            let end = re.code[pc].target
+            let min = re.code[pc].min
+            let max = re.code[pc].max
+            if min != 1 || max != 1 {
+                if st.count == max { st.pc = end; st.count = 0; continue }
+                if st.count >= min && !st.forced {
+                    st.save(mut choices,mut fuel,at)?
+                    let idx = choices.len()-1
+                    if re.code[pc].lazy {
+                        choices[idx].forced = true
+                        st.pc = end
+                        st.count = 0
+                        continue
+                    }
+                    choices[idx].pc = end
+                    choices[idx].count = 0
+                }
+                st.repeats.push(RxRepeat { pc, start: st.pos, count: st.count })
+                st.count = 0
+                st.forced = false
+                for i in re.code[pc].first..re.code[pc].past { st.spans[i] = RxSpan {} }
+            }
+            st.pc += 1
+            let pos = st.pos
+            match re.code[pc].op {
+                .Choice => {
+                    if end != 0 {
+                        st.save(mut choices,mut fuel,at)?
+                        choices[choices.len()-1].pc = end
+                    }
+                }
+                .Jump => { st.pc = end }
+                .Open { capture, look } => {
+                    if capture > 0 { st.spans[capture].start = pos }
+                    if look != 0 {
+                        let inner = RxState { pc: st.pc, pos, spans: st.spans.clone() }
+                        let hit = re.run(s,inner,end-1,level+1,mut fuel,at)?
+                        failed = hit.is_some() != (look == 1)
+                        if hit is .Some(found) { st.spans = found.spans.clone() }
+                        st.pc = end
+                    }
+                }
+                .Close { capture } => { if capture > 0 { st.spans[capture].end = pos } }
+                .Start => { failed = pos != 0 && !(re.multiline && rx_line(s.chars[pos-1])) }
+                .End => { failed = pos != size && !(re.multiline && rx_line(s.chars[pos])) }
+                .Boundary { negative } => {
+                    let before = pos > 0 && rx_word(s.chars[pos-1])
+                    let after = pos < size && rx_word(s.chars[pos])
+                    failed = (before != after) == negative
+                }
+                .Char { c } => {
+                    failed = pos == size || !rx_equal(s.chars[pos],c,re.ignore_case)
+                    if !failed { st.pos += 1 }
+                }
+                .Any => {
+                    failed = pos == size || (!re.dot_all && rx_line(s.chars[pos]))
+                    if !failed { st.pos += 1 }
+                }
+                .Set { parts, negative } => {
+                    if pos == size { break }
+                    let found = for part in parts {
+                        rx_charge(mut fuel,1,at)?
+                        if rx_part_matches(part,s.chars[pos],re.ignore_case) { break true }
+                    } else { false }
+                    failed = found == negative
+                    if !failed { st.pos += 1 }
+                }
+                .Reference { index } => {
+                    if index >= st.spans.len() { break }
+                    let span = st.spans[index]
+                    if span.end != std.u64.MAX {
+                        rx_charge(mut fuel,span.end-span.start,at)?
+                        for i in span.start..span.end {
+                            if st.pos == size || !rx_equal(s.chars[i],s.chars[st.pos],re.ignore_case) {
+                                failed = true
+                                break
+                            }
+                            st.pos += 1
+                        }
+                    }
+                }
+            }
+        }
+        let .Some(retry) = (try choices.pop()).ok() else { return .None }
+        st = retry
+    }
+    .None
+}
+
+fn Pattern.search(re: Pattern, s: RxInput, from: u64, sticky: bool, mut fuel: u64, at: u64) -> Option<Vec<RxSpan>> fails { JsError } {
+    let start = from
+    while start <= s.chars.len() {
+        rx_charge(mut fuel,re.captures+1,at)?
+        let st = RxState { pc: 0, pos: start, spans: Vec.filled<RxSpan>(re.captures+1,RxSpan {}) }
+        if re.run(s,st,re.code.len(),0,mut fuel,at)? is .Some(hit) {
+            let spans = hit.spans.clone()
+            spans[0] = RxSpan { start, end: hit.pos }
+            return .Some(spans)
+        }
+        if sticky { break }
+        start += 1
+    }
+    .None
+}

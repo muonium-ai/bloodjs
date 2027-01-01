@@ -1,0 +1,116 @@
+namespace bloodjs
+
+enum Completion {
+    Normal { value: JSValue }
+    Returned { value: JSValue }
+    Transfer { target: u64, leaves: u64 }
+}
+
+fn SavedHandler.restore(saved: SavedHandler, base: u64) -> Completion fails { JsError } {
+    if saved.error is .Some(err) { fail err.clone() }
+    if saved.pending is .Transfer { target, leaves } { return .Transfer { target: target+base, leaves } }
+    saved.pending.clone()
+}
+
+fn JSContext.protected_block(mut ctx: JSContext, handler: Handler, pc: u64, end: u64, depth: u64, frame: u64, parent: u64, mut state: Continuation) -> Completion fails { JsError } {
+    if depth >= 128 { fail JsError { message: "Handler nesting limit", offset: ctx.code[pc].at, fatal: true } }
+    let catch_at = pc+handler.catch_at
+    let finally_at = pc+handler.finally_at
+    let saved = (try state.handlers.pop()).ok() ?? SavedHandler { phase: .Body, root: NO_OBJECT }
+    if saved.root == NO_OBJECT { saved.root = ctx.enter(Scope { parent }) }
+    let pending = try saved.restore(state.base)
+    if saved.phase is .Body {
+        pending = try ctx.run_region(pc+1,catch_at,depth+1,frame,saved.root,mut state)
+        if state.paused { state.handlers.push(saved); return .Normal { value: .Undefined } }
+        if pending is .Err(err) {
+            if err.fatal { fail err.clone() }
+            if handler.catches {
+                let scope = Scope { parent }
+                if !handler.binding.is_empty() {
+                    let value = if err.thrown is .Some(v) { v.clone() } else { ctx.make_error(err.category,err.message) }
+                    scope.vars.insert(handler.binding.clone(),value)
+                }
+                saved = SavedHandler { phase: .Catch, root: ctx.enter(scope) }
+            }
+        }
+    }
+    if saved.phase is .Catch {
+        pending = try ctx.run_region(catch_at,finally_at,depth+1,frame,saved.root,mut state)
+        if state.paused { state.handlers.push(saved); return .Normal { value: .Undefined } }
+    }
+    // Only an abrupt completion of finally replaces the pending completion.
+    if pending is .Err(err) && err.fatal { fail err.clone() }
+    if finally_at < end {
+        if !(saved.phase is .Finally) { saved = SavedHandler { phase: .Finally, root: ctx.enter(Scope { parent }) } }
+        let cleaned = try ctx.run_region(finally_at,end,depth+1,frame,saved.root,mut state)
+        if cleaned is .Err(err) {
+            // AsyncIteratorClose preserves a throw from the loop body.
+            if !err.fatal && ctx.code[finally_at].op is .AsyncClose && pending is .Err(original) { fail original.clone() }
+            fail err.clone()
+        }
+        let .Ok(cleanup) = cleaned else { fail JsError { message: "Invalid cleanup", fatal: true, offset: 0 } }
+        if state.paused {
+            if pending is .Err(err) { saved.error = .Some(err.clone()) }
+            if pending is .Ok(flow) {
+                saved.pending = flow.clone()
+                if flow is .Transfer { target, leaves } { saved.pending = .Transfer { target: target-state.base, leaves } }
+            }
+            state.handlers.push(saved)
+            return .Normal { value: .Undefined }
+        }
+        if !(cleanup is .Normal { .. }) { return cleanup }
+    }
+    match pending {
+        .Ok(flow) => flow.clone()
+        .Err(err) => { fail err.clone() }
+    }
+}
+
+fn JSContext.init_errors(mut ctx: JSContext) {
+    let parent = OBJECT_PROTO
+    for name in ["Error","TypeError","ReferenceError","RangeError","SyntaxError","URIError","EvalError"] {
+        let ctor = JSValue.Native { name: name.clone() }
+        let id = ctx.heap.len()
+        ctx.heap.push(Object { array: false, prototype: OBJECT_PROTO })
+        ctx.error_ctors.insert(name.clone(),id)
+        ctx.heap[id].native_name = name.clone()
+        let proto = ctx.heap.len()
+        ctx.heap.push(Object { array: false, prototype: parent })
+        ctx.heap[id].fields.insert("prototype",.Object { id: proto })
+        ctx.heap[proto].fields.insert("constructor",ctor.clone())
+        ctx.heap[proto].fields.insert("name",string(name))
+        ctx.heap[proto].fields.insert("message",string(""))
+        if name == "Error" {
+            parent = proto
+            ctx.heap[proto].fields.insert("toString",.Native { name: "errorToString" })
+        }
+        ctx.scopes[0].vars.insert(name.clone(),ctor)
+    }
+}
+
+fn JSContext.make_error(mut ctx: JSContext, name: str, message: str) -> JSValue {
+    let ctor = JSValue.Native { name: name.clone() }
+    let proto = ctx.object_id(JS_GetProperty(ctx,ctor,"prototype"))
+    let obj = ctx.with_proto(proto)
+    let _ok = JS_SetProperty(mut ctx,obj,"message",string(message))
+    let id = ctx.object_id(obj)
+    let _hidden = ctx.heap[id].hidden.insert("message")
+    obj
+}
+
+fn JSContext.is_error(ctx: JSContext, v: JSValue) -> bool {
+    if !(v is .Object { .. }) { return false }
+    JS_GetProperty(ctx,v,"toString") is .Native { name: "errorToString" }
+}
+
+fn JSContext.describe(ctx: JSContext, v: JSValue) -> str {
+    if v is .Object { id } && id < ctx.heap.len() && ctx.heap[id].regex is .Some(re) {
+        return "/${re.display_source()}/${re.flags}"
+    }
+    if !ctx.is_error(v) { return JS_ToString(v) }
+    let name = JS_ToString(JS_GetProperty(ctx,v,"name"))
+    let message = JS_ToString(JS_GetProperty(ctx,v,"message"))
+    if name.is_empty() { return message }
+    if message.is_empty() { return name }
+    "$name: $message"
+}

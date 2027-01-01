@@ -1,21 +1,69 @@
 namespace bloodjs
 
 struct Scope {
+    async_cursor: Option<Cursor> = .None
+    close_async: bool = false
+    module_scope: bool = false
+    bindings: Map<str,Binding> = Map.new<str,Binding>()
+    uninitialized: Set<str> = Set.new<str>()
+    function_id: u64 = NO_OBJECT
+    pending_this: bool = false
     parent: u64 = 0
     captured: bool = false
     vars: Map<str,JSValue> = Map.new<str,JSValue>()
     fixed: Set<str> = Set.new<str>()
 }
+struct Initializer { name: str, function_id: u64 }
+
 struct Object {
+    async_generator: bool = false
+    requests: Vec<GeneratorRequest> = []
+    request_head: u64 = 0
+    generator: bool = false
+    running: bool = false
+    suspended: Option<Continuation> = .None
+    promise: bool = false
+    settled: bool = false
+    rejected: bool = false
+    outcome: JSValue = .Undefined
+    reactions: Vec<Reaction> = []
+    pending: u64 = 0
+    resolver_target: u64 = NO_OBJECT
+    module_namespace: bool = false
+    bindings: Map<str,Binding> = Map.new<str,Binding>()
+    regex: Option<Pattern> = .None
+    instance_fields: Vec<Initializer> = []
+    static_fields: Vec<Initializer> = []
+    native_name: str = ""
+    function_id: u64 = NO_OBJECT
+    hidden: Set<str> = Set.new<str>()
+    getters: Map<str,JSValue> = Map.new<str,JSValue>()
+    setters: Map<str,JSValue> = Map.new<str,JSValue>()
+    prototype: u64 = std.u64.MAX
     fields: Map<str,JSValue> = Map.new<str,JSValue>()
     array: bool
     length: u64 = 0
 }
 
 pub struct JSContext {
+    generator_proto: u64 = 0
+    promise_ctor: u64 = 0
+    promise_proto: u64 = 0
+    unhandled: Set<u64> = Set.new<u64>()
+    jobs: Vec<Job> = []
+    job_head: u64 = 0
+    module_errors: Map<str,JsError> = Map.new<str,JsError>()
+    modules: Map<str,u64> = Map.new<str,u64>()
     scopes: Vec<Scope> = []
     free_scopes: Vec<u64> = []
     functions: Vec<Closure> = []
+    free_functions: Vec<u64> = []
+    free_objects: Vec<u64> = []
+    error_ctors: Map<str,u64> = Map.new<str,u64>()
+    object_ctor: u64 = 0
+    array_ctor: u64 = 0
+    regex_ctor: u64 = 0
+    regex_proto: u64 = 0
     heap: Vec<Object> = []
     code: Vec<Instruction> = []
     output: str = ""
@@ -31,37 +79,60 @@ pub fn JS_NewContext() -> JSContext {
     for name in ["print","Number","String","Boolean","isNaN"] {
         ctx.scopes[0].vars.insert(name.clone(), .Native { name: name.clone() })
     }
+    ctx.init_objects()
+    ctx.init_errors()
+    ctx.init_regex()
+    ctx.init_promises()
+    ctx.generator_proto = ctx.store_object(Object { array: false, prototype: OBJECT_PROTO })
+    for name in ["next","throw","return"] {
+        ctx.heap[ctx.generator_proto].fields.insert(name.clone(),.Native { name: name.clone() })
+    }
+    let json = ctx.allocate(false)
+    for name in ["parse","stringify"] {
+        let _method = JS_SetProperty(mut ctx,json,name,.Native { name: name.clone() })
+    }
+    ctx.scopes[0].vars.insert("JSON",json)
+    for i in 0..ctx.heap.len() {
+        let keys = ctx.heap[i].fields.keys_view().to_vec()
+        for key in keys { let _added = ctx.heap[i].hidden.insert(key.clone()) }
+    }
     let console = ctx.allocate(false)
-    ctx.heap[0].fields.insert("log", .Native { name: "print" })
+    let _log = JS_SetProperty(mut ctx,console,"log",.Native { name: "print" })
     ctx.scopes[0].vars.insert("console",console)
     let math = ctx.allocate(false)
-    ctx.heap[1].fields.insert("PI",num(std.f64.PI))
+    let _pi = JS_SetProperty(mut ctx,math,"PI",num(std.f64.PI))
     for name in ["abs","floor","ceil","round","sqrt","pow","min","max"] {
-        ctx.heap[1].fields.insert(name.clone(), .Native { name: name.clone() })
+        let _method = JS_SetProperty(mut ctx,math,name,.Native { name: name.clone() })
     }
     ctx.scopes[0].vars.insert("Math",math)
     ctx
 }
 
 fn JSContext.allocate(mut ctx: JSContext, array: bool) -> JSValue {
-    let id = ctx.heap.len()
-    ctx.heap.push(Object { array })
+    let id = ctx.store_object(Object { array, prototype: if array { ARRAY_PROTO } else { OBJECT_PROTO } })
     .Object { id }
 }
 
 pub fn JS_GetProperty(ctx: JSContext, obj: JSValue, key: str) -> JSValue {
-    if obj is .Object { id } {
-        if id >= ctx.heap.len() { return .Undefined }
-        if ctx.heap[id].array && key == "length" { return num(ctx.heap[id].length.to_f64()) }
-        if ctx.heap[id].fields.lookup(key) is .Some(v) { return v.clone() }
-        if ctx.heap[id].array && (key == "push" || key == "join" || key == "pop" || key == "map" || key == "filter" || key == "reduce" || key == "forEach") {
-            return .ArrayMethod { id, name: key.clone() }
+    let id = ctx.object_id(obj)
+    if id < ctx.heap.len() {
+        let owner = ctx.owner(id,key)
+        if owner >= ctx.heap.len() { return .Undefined }
+        if owner == ctx.regex_proto && ctx.heap[id].regex is .Some(re) {
+            let value = re.property(key)
+            if !(value is .Undefined) { return value }
         }
-        return .Undefined
+        if ctx.heap[owner].bindings.lookup(key) is .Some(b) {
+            return ctx.scopes[b.scope].vars.lookup(b.name) ?? JSValue.Undefined
+        }
+        if ctx.heap[owner].array && key == "length" { return num(ctx.heap[owner].length.to_f64()) }
+        if ctx.heap[owner].fields.lookup(key) is .Some(v) { return v.clone() }
+        if owner != ARRAY_PROTO { return .Undefined }
+        return .ArrayMethod { id, name: key.clone() }
     }
     if obj is .Text { s } {
         match key {
-            "charAt" | "substring" | "split" | "indexOf" | "toUpperCase" | "toLowerCase" | "trim" =>
+            "match" | "search" | "replace" | "replaceAll" | "repeat" | "charAt" | "substring" | "split" | "indexOf" | "toUpperCase" | "toLowerCase" | "trim" =>
                 { return .StringMethod { s: s.clone(), name: key.clone() } }
             _ => {}
         }
@@ -81,8 +152,8 @@ pub fn JS_GetProperty(ctx: JSContext, obj: JSValue, key: str) -> JSValue {
 }
 
 pub fn JS_SetProperty(mut ctx: JSContext, obj: JSValue, key: str, value: JSValue) -> bool {
-    let .Object { id } = obj else { return false }
-    if id >= ctx.heap.len() { return false }
+    let id = ctx.object_id(obj)
+    if id >= ctx.heap.len() || ctx.heap[id].module_namespace { return false }
     if ctx.heap[id].array {
         if key == "length" { return false }
         if (try std.num.parse_u64(key)).ok() is .Some(index) {
@@ -91,6 +162,8 @@ pub fn JS_SetProperty(mut ctx: JSContext, obj: JSValue, key: str, value: JSValue
             }
         }
     }
+    let _g = ctx.heap[id].getters.remove(key)
+    let _s = ctx.heap[id].setters.remove(key)
     ctx.heap[id].fields.insert(key.clone(),value.clone())
     true
 }
@@ -101,7 +174,7 @@ fn JSContext.native_call(mut ctx: JSContext, name: str, args: Vec<JSValue>) -> J
     if name == "print" {
         for i in 0..args.len() {
             if i > 0 { ctx.output.push(" ") }
-            ctx.output.push(JS_ToString(args[i]))
+            ctx.output.push(ctx.console_text(args[i]))
         }
         ctx.output.push("\n")
         return .Undefined
@@ -109,7 +182,7 @@ fn JSContext.native_call(mut ctx: JSContext, name: str, args: Vec<JSValue>) -> J
     let first = args.get_cloned(0) ?? JSValue.Undefined
     let x = number(first)
     match name {
-        "String" => string(if args.is_empty() { "" } else { JS_ToString(first) })
+        "String" => string(if args.is_empty() { "" } else { ctx.describe(first) })
         "Boolean" => boolean(truth(first))
         "Number" => num(if args.is_empty() { 0.0 } else { x })
         "isNaN" => boolean(x != x)
@@ -129,4 +202,41 @@ fn JSContext.native_call(mut ctx: JSContext, name: str, args: Vec<JSValue>) -> J
             num(best)
         }
     }
+}
+
+// Read stored properties without invoking user-defined getters while printing.
+fn JSContext.console_text(ctx: JSContext, value: JSValue) -> str {
+    let parents: Vec<u64> = []
+    let budget = 4096u64
+    ctx.inspect_value(value,mut parents,mut budget)
+}
+
+fn JSContext.inspect_value(ctx: JSContext, value: JSValue, mut parents: Vec<u64>, mut budget: u64) -> str {
+    if value is .Text { s } && !parents.is_empty() { return std.json.encode(s) }
+    let .Object { id } = value else { return JS_ToString(value) }
+    if ctx.heap[id].regex.is_some() || ctx.is_error(value) { return ctx.describe(value) }
+    for i in 0..parents.len() {
+        if parents[i] == id { return "[circular $i]" }
+    }
+    if parents.len() >= 16 { return "..." }
+    parents.push(id)
+    let fields: Vec<str> = []
+    for key in ctx.enumerable_keys(value,false) {
+        if budget == 0 { fields.push("..."); break }
+        budget -= 1
+        let item = JS_GetProperty(ctx,value,key)
+        let text = ctx.inspect_value(item,mut parents,mut budget)
+        if ctx.heap[id].array && digit(byte_at(key,0)) { fields.push(text) }
+        else {
+            let simple = ident(byte_at(key,0))
+            for i in 1..key.len() {
+                if !ident(key.byte(i)) && !digit(key.byte(i)) { simple = false }
+            }
+            let label = if simple { key.clone() } else { std.json.encode(key) }
+            fields.push("$label: $text")
+        }
+    }
+    let _parent = try parents.pop()
+    let body = std.text.join(fields,", ")
+    if ctx.heap[id].array { "[ $body ]" } else { "{ $body }" }
 }

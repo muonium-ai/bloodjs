@@ -1,0 +1,215 @@
+namespace bloodjs
+
+// Flat program. A group owns a sequence of ordered alternatives. The
+// explicit parser stack keeps nested groups off the native call stack.
+@derive(Copy)
+enum RxPart {
+    Range { low: u32, high: u32 }
+    Category { code: u32 }
+}
+
+enum RxOp {
+    Char { c: u32 }, Any, Set { parts: Vec<RxPart>, negative: bool },
+    Start, End, Boundary { negative: bool }, Reference { index: u64 },
+    Open { capture: u64, look: u8 }, Close { capture: u64 },
+    Choice, Jump
+}
+
+struct RxInst {
+    op: RxOp
+    target: u64 = 0
+    min: u64 = 1
+    max: u64 = 1
+    lazy: bool = false
+    first: u64 = 0
+    past: u64 = 0
+}
+
+struct Pattern {
+    source: str
+    flags: str
+    ignore_case: bool
+    multiline: bool
+    dot_all: bool
+    code: Vec<RxInst> = []
+    captures: u64 = 0
+}
+
+struct RxGroup { start: u64, choice: u64, exits: Vec<u64> = [], capture: u64 }
+struct RxParser { unicode: bool, s: str, i: u64 = 0, at: u64 }
+
+fn rx_error(at: u64) -> JsError {
+    JsError { category: "SyntaxError", message: "Invalid regular expression", offset: at }
+}
+
+fn RxParser.peek(p: RxParser) -> u8 { byte_at(p.s,p.i) }
+fn RxParser.eat(mut p: RxParser, c: u8) -> bool {
+    if p.i >= p.s.len() || p.peek() != c { return false }
+    p.i += 1
+    true
+}
+fn RxParser.take(mut p: RxParser) -> u32 fails { JsError } {
+    if p.i >= p.s.len() { fail rx_error(p.at) }
+    let d = std.text.decode_char(p.s,p.i)
+    p.i += d.len
+    d.c
+}
+fn RxParser.integer(mut p: RxParser) -> u64 {
+    let n = 0u64
+    while digit(p.peek()) {
+        n = std.num.min(1000001u64,n*10+(p.peek()-48).to_u64())
+        p.i += 1
+    }
+    n
+}
+
+fn read_hex(s: str, start: u64, count: u64, at: u64) -> u32 fails { JsError } {
+    if start+count > s.len() { fail JsError { category: "SyntaxError", message: "Incomplete escape", offset: at } }
+    let value = 0u32
+    for i in start..start+count {
+        let c = std.text.ascii_lower(s.byte(i))
+        value *= 16
+        if digit(c) { value += (c-48).to_u32() }
+        else if c >= 97 && c <= 102 { value += (c-87).to_u32() }
+        else { fail JsError { category: "SyntaxError", message: "Invalid escape", offset: at } }
+    }
+    value
+}
+
+fn rx_char(c: u32) -> RxPart { .Range { low: c, high: c } }
+
+fn RxParser.part(mut p: RxParser) -> RxPart fails { JsError } {
+    if !p.eat(92) { return rx_char(p.take()?) }
+    let c = p.take()?
+    match c {
+        100 | 68 | 119 | 87 | 115 | 83 => .Category { code: c }
+        98 => rx_char(8)
+        110 => rx_char(10)
+        114 => rx_char(13)
+        116 => rx_char(9)
+        118 => rx_char(11)
+        102 => rx_char(12)
+        48 => rx_char(0)
+        99 => {
+            if std.text.is_ascii_alpha(p.peek()) {
+                let x = p.peek().to_u32()%32
+                p.i += 1
+                return rx_char(x)
+            }
+            p.i -= 1
+            rx_char(92)
+        }
+        120 | 117 => {
+            let (value,end) = scalar_escape(p.s,p.i-1,p.unicode,p.at)?
+            p.i = end
+            rx_char(value)
+        }
+        112 | 80 => {
+            if p.unicode { fail rx_error(p.at) }
+            rx_char(c)
+        }
+        _ => rx_char(c)
+    }
+}
+
+fn RxParser.atom(mut p: RxParser) -> RxOp fails { JsError } {
+    if p.eat(94) { return .Start }
+    if p.eat(36) { return .End }
+    if p.eat(46) { return .Any }
+    if p.eat(91) {
+        let negative = p.eat(94)
+        let parts: Vec<RxPart> = []
+        while !p.eat(93) {
+            let item = p.part()?
+            if p.peek() == 45 && byte_at(p.s,p.i+1) != 93 {
+                p.i += 1
+                let .Range { low, .. } = item else { fail rx_error(p.at) }
+                let .Range { high, .. } = p.part()? else { fail rx_error(p.at) }
+                if high < low { fail rx_error(p.at) }
+                parts.push(.Range { low, high })
+            } else { parts.push(item) }
+        }
+        return .Set { parts, negative }
+    }
+    if p.peek() == 92 {
+        let c = byte_at(p.s,p.i+1)
+        if c == 98 || c == 66 { p.i += 2; return .Boundary { negative: c == 66 } }
+        if c >= 49 && c <= 57 { p.i += 1; return .Reference { index: p.integer() } }
+    }
+    if p.peek() == 42 || p.peek() == 43 || p.peek() == 63 { fail rx_error(p.at) }
+    let part = p.part()?
+    if part is .Range { low, .. } { return .Char { c: low } }
+    let parts: Vec<RxPart> = []
+    parts.push(part)
+    .Set { parts, negative: false }
+}
+
+fn RxParser.quantify(mut p: RxParser, mut item: RxInst) fails { JsError } {
+    if p.eat(42) { item.min = 0; item.max = std.u64.MAX }
+    else if p.eat(43) { item.max = std.u64.MAX }
+    else if p.eat(63) { item.min = 0 }
+    else if p.peek() == 123 && digit(byte_at(p.s,p.i+1)) {
+        p.i += 1
+        item.min = p.integer()
+        item.max = item.min
+        if p.eat(44) { item.max = if digit(p.peek()) { p.integer() } else { std.u64.MAX } }
+        if !p.eat(125) || item.max < item.min { fail rx_error(p.at) }
+    } else { return }
+    if item.op is .Start || item.op is .End || item.op is .Boundary { .. } { fail rx_error(p.at) }
+    item.lazy = p.eat(63)
+}
+
+fn compile_pattern(source: str, flags: str, at: u64) -> Pattern fails { JsError } {
+    let canonical = ""
+    for flag in ["g","i","m","s","u","y"] {
+        if flags.contains(flag) { canonical.push(flag) }
+    }
+    if canonical.len() != flags.len() { fail rx_error(at) }
+    let re = Pattern { source: source.clone(), flags: canonical, ignore_case: flags.contains("i"), multiline: flags.contains("m"), dot_all: flags.contains("s") }
+    let p = RxParser { unicode: flags.contains("u"), s: source.clone(), at }
+    let groups: Vec<RxGroup> = []
+    re.code.push(RxInst { op: .Choice })
+    groups.push(RxGroup { start: 0, choice: 0, capture: 0 })
+    while true {
+        let top = groups.len()-1
+        if p.i == source.len() || p.peek() == 41 {
+            let .Some(g) = (try groups.pop()).ok() else { fail rx_error(at) }
+            if (top == 0) != (p.i == source.len()) { fail rx_error(at) }
+            for exit in g.exits { re.code[exit].target = re.code.len() }
+            if top == 0 { break }
+            p.i += 1
+            re.code.push(RxInst { op: .Close { capture: g.capture } })
+            re.code[g.start].target = re.code.len()
+            re.code[g.start].past = re.captures+1
+            p.quantify(mut re.code[g.start])?
+        } else if p.eat(124) {
+            groups[top].exits.push(re.code.len())
+            re.code.push(RxInst { op: .Jump })
+            re.code[groups[top].choice].target = re.code.len()
+            groups[top].choice = re.code.len()
+            re.code.push(RxInst { op: .Choice })
+        } else if p.eat(40) {
+            let first = re.captures+1
+            let capture = 0u64
+            let look = 0u8
+            if p.eat(63) {
+                if p.eat(61) { look = 1 }
+                else if p.eat(33) { look = 2 }
+                else if !p.eat(58) { fail rx_error(at) }
+            } else {
+                re.captures += 1
+                if re.captures > 256 { fail rx_error(at) }
+                capture = re.captures
+            }
+            let start = re.code.len()
+            groups.push(RxGroup { start, choice: start+1, capture })
+            re.code.push(RxInst { op: .Open { capture, look }, first })
+            re.code.push(RxInst { op: .Choice })
+        } else {
+            let item = RxInst { op: p.atom()?, target: re.code.len()+1 }
+            p.quantify(mut item)?
+            re.code.push(item)
+        }
+    }
+    re
+}

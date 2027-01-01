@@ -1,0 +1,76 @@
+namespace bloodjs
+
+// Store program counters relative to the closure so GC can compact code
+// between jobs. Regions and handlers unwind inside out and resume in reverse.
+struct SavedRegion {
+    offset: u64
+    scope: u64
+    stack: Vec<JSValue>
+    cursors: Vec<Cursor>
+    result: JSValue
+}
+
+@derive(Copy)
+enum Phase { Body, Catch, Finally }
+struct SavedHandler {
+    phase: Phase
+    root: u64
+    pending: Completion = .Normal { value: .Undefined }
+    error: Option<JsError> = .None
+}
+
+struct Continuation {
+    function: u64 = NO_OBJECT
+    frame: u64 = 0
+    base: u64 = 0
+    regions: Vec<SavedRegion> = []
+    handlers: Vec<SavedHandler> = []
+    delegate_pending: bool = false
+    delegate_return: bool = false
+    delegate: Option<Cursor> = .None
+    awaiting: bool = false
+    paused: bool = false
+    value: JSValue = .Undefined
+    returning: bool = false
+    rejected: bool = false
+}
+
+fn JSContext.run_async(mut ctx: JSContext, target: u64, move state: Continuation, depth: u64) fails { JsError } {
+    let entry = ctx.functions[state.function].entry
+    let frame = state.frame
+    state.base = entry
+    state.paused = false
+    let result = try ctx.run_region(entry+1,ctx.code[entry].target,depth,frame,frame,mut state)
+    if !state.paused { let _parent = ctx.leave(frame) }
+    if result is .Err(err) { ctx.reject_error(target,err)?; return }
+    if state.paused {
+        let awaited = ctx.as_promise(state.value,depth,0)?
+        state.value = .Undefined
+        ctx.subscribe(awaited,Reaction { target, action: .Resume { state } })
+    } else if result is .Ok(flow) {
+        match flow {
+            .Returned { value } | .Normal { value } => ctx.resolve_value(target,value,depth,0)?
+            .Transfer { .. } => { fail JsError { message: "Invalid async loop exit", offset: 0, fatal: true } }
+        }
+    }
+}
+
+fn Marks.continuation(mut m: Marks, state: Continuation) {
+    m.visit(.Function { id: state.function })
+    m.visit(.Scope { id: state.frame })
+    if state.delegate is .Some(cursor) { m.value(cursor.source); m.value(cursor.current) }
+    for part in state.regions {
+        m.visit(.Scope { id: part.scope })
+        m.value(part.result)
+        for v in part.stack { m.value(v) }
+        for cursor in part.cursors { m.value(cursor.source); m.value(cursor.current) }
+    }
+    for handler in state.handlers {
+        m.visit(.Scope { id: handler.root })
+        if handler.error is .Some(err) && err.thrown is .Some(v) { m.value(v) }
+        match handler.pending {
+            .Returned { value } | .Normal { value } => m.value(value)
+            .Transfer { .. } => {}
+        }
+    }
+}

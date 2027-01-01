@@ -14,14 +14,27 @@ Use `make blood-build BLOOD=/path/to/blood` to select another compiler.
 ```sh
 make blood-release
 ./blood/bloodjs examples/hello.js
+./blood/bloodjs -m examples/hello_module.js
+./blood/bloodjs blood/tests/modules/jobs.mjs
+./blood/bloodjs blood/tests/modules/streams.mjs
+./blood/bloodjs -e 'async function twice(n) { return 2 * await n; } twice(21).then(print)'
+./blood/bloodjs -e 'function* values() { yield 1; yield* [2, 3]; } for (let n of values()) print(n)'
 ./blood/bloodjs -e 'print([2,3,4].map(x => x*x).join(", "))'
 ./blood/bloodjs -p blood/tests/functions.js
+./blood/bloodjs -e 'print("item:42".replace(/(\w+):(\d+)/, "$1=$2"))'
+./blood/bloodjs --gc-stats blood/tests/fields.js
 echo 'print(6 * 7)' | ./blood/bloodjs
 ```
 
 File, standard input and `-e` modes print explicit script output. The
 `-p file` form also prints the final evaluation value. Errors report a
 zero-based source byte offset and exit with a nonzero status.
+Use `-m file` for a module or pass a file ending in `.mjs`. The CLI drains
+Promise jobs after successful evaluation and exits with a nonzero status
+if any rejections remain unhandled. Module imports can read local files.
+The optional leading `--gc-stats` flag collects after evaluation and reports
+before and after counts on standard error. Counts refer to live slots and
+bytecode instructions, not bytes.
 
 ## Use from Blood
 
@@ -42,21 +55,76 @@ Use `JS_GetProperty` and `JS_SetProperty` with values from the same context.
 functions use native Blood types. The QuickJS C ABI is still specific to
 the C implementation.
 
+`JS_EvalModule(mut ctx, path)?` requires `std.sys.Fs` and returns a namespace
+object. The context caches modules by normalized path and format, retaining
+live bindings and remembering evaluation failures across calls.
+
+Embedding hosts control when Promise callbacks run. After evaluating a
+script or module, call `JS_RunJobs(mut ctx)?` to drain the queue or
+`JS_ExecutePendingJob(mut ctx)?` to run one job (returns false when empty).
+Jobs use the remaining instruction budget of the latest evaluation.
+After draining, `JS_TakeUnhandledRejections(mut ctx)` returns and clears
+the outstanding rejection reasons.
+
+Async functions run synchronously until the first `await`. Even awaiting
+a plain value schedules a job. Synchronous generators start on the first
+`next()` and resume without draining the Promise queue. Async generators
+return a Promise for each `next()`, `throw()` or `return()` call. Drain jobs
+to advance outstanding requests, including cleanup on early loop exits.
+
+## Manage memory in a long-lived context
+
+Call `JS_RunGC` between evaluations to collect unreachable objects, closures,
+captured scopes and bytecode. The [collector](blood/gc.blood) follows global
+bindings, built-in prototypes, cached modules, queued jobs, unreported
+rejections and every value in the host roots vector.
+It handles cycles and keeps live handles stable. Pass all host values you
+intend to keep, including any `JsError.thrown` values. An unrooted handle
+that the script no longer references expires on collection. Its slot may
+be reused.
+
+```blood
+fn collect_example() -> str fails { JsError } {
+    let ctx = JS_NewContext()
+    let roots: Vec<JSValue> = []
+    roots.push(JS_Eval(mut ctx, "({answer: 42})")?)
+    let _live = JS_RunGC(mut ctx,roots)
+    let answer = JS_ToString(JS_GetProperty(ctx,roots[0],"answer"))
+    roots.clear()
+    let _after = JS_RunGC(mut ctx,roots)
+    answer
+}
+```
+
+`JS_GetGCStats(ctx)` returns counts without collecting. The collector reuses
+free slots and shrinks large unused tails. It runs only when requested, so
+hosts should choose a collection interval appropriate for their workload.
+
 ## Check compatibility
 
 | Command | Coverage |
 | --- | --- |
 | `make blood-test` | Blood runtime tests, including errors and context reuse |
 | `make blood-compare` | Local scripts compared with the C engine |
-| `make blood-muon-test` | Also run the sibling Muon JS integration and basic feature cases |
+| `make blood-muon-test` | Also run Muon JS integration, basic feature and selected language cases |
 | `make blood-build` | Development executable at `blood/bloodjs` |
 | `make blood-release` | Optimized executable at the same path |
 
 Both comparison targets build development BloodJS and C QuickJS and use
-Python 3 to compare output and final values. Override the sibling checkout
+Python 3 to compare output and final values. Module fixtures and
+`examples/hello_module.js` run with `-m` on both engines and compare output.
+Override the sibling checkout
 with `MUON_JS=/path/to/muon-js`. The [comparison runner](blood/compare.py)
 reads literal test cases from the Rust project's shell script. It needs
-no Rust build. To compare an existing release build, run
+no Rust build. It extracts four functions from the sibling
+`tests/mquickjs/test_language.js` fixture to check updates, object
+operations, prototypes and arguments. It runs the full
+`tests/mquickjs/test_loop.js` fixture unchanged, including its eight
+exception tests, and the `test_json` and `test_regexp` functions from
+`test_builtin.js`. These include a 100-level JSON round trip and a pattern
+with 10,000 nested groups. For the latter fixture the runner gives the C
+QuickJS reference process a 6,000,000-byte stack limit. BloodJS runs with
+its usual settings. To compare an existing release build, run
 `python3 blood/compare.py ../muon-js` with both executables present.
 
 ## Port status
@@ -65,23 +133,101 @@ no Rust build. To compare an existing release build, run
   decimal numbers, quoted strings, comments, declarations, expressions,
   branches, loops, functions and arrow functions.
 - [VM](blood/vm.blood) executes stack bytecode with lexical scopes,
-  recursion, closures, short-circuit operators and loop control.
+  recursion, closures, short-circuit operators, `switch` with fallthrough,
+  `do…while` and labeled loop exits.
+- [Exception handling](blood/exceptions.blood) supports throwing arbitrary
+  values, optional catch bindings, rethrowing and `finally` during returns
+  and loop exits. Built-in error constructors include `Error`, `TypeError`,
+  `ReferenceError`, `RangeError`, `SyntaxError`, `URIError` and `EvalError`.
+  An explicit uncaught throw preserves its value in `JsError.thrown`.
+- [Iteration](blood/iteration.blood) covers `for…in` across prototype
+  chains and `for…of` over arrays, strings and generators. `Object.keys`, `Object.values`
+  and `Object.entries` enumerate own properties in numeric-index then
+  insertion order.
+- [Modules](blood/modules.blood) support static default, named, namespace
+  and side-effect imports, re-exports, live bindings and cyclic dependencies.
+  Use relative or absolute file paths. Import attributes support
+  `with { type: "json" }` and `with { type: "text" }`.
+- [Promises](blood/promises.blood) support synchronous executors, thenable
+  adoption, FIFO callbacks, `then`, `catch`, `finally`, `resolve`, `reject`,
+  `withResolvers`, `all`, `allSettled` and `race`. The combinators accept
+  arrays, strings and synchronous generators.
+- [Async functions](blood/suspension.blood) include declarations, expressions,
+  arrows and methods. Suspended calls retain operands, lexical scopes,
+  loop positions and pending `try`/`catch`/`finally` completions across jobs
+  and garbage collection.
+- [Generators](blood/generators.blood) support `function*`, generator methods,
+  `yield`, `yield*`, `next(value)`, `throw(error)` and `return(value)`.
+  Exiting a `for…of` loop early closes the generator and runs its cleanup.
+- [Async generators](blood/async_generators.blood) support `async function*`,
+  object and class methods, and module exports. Requests run in order,
+  including requests queued before the generator finishes. Both `yield*`
+  in async generators and `for await…of` in async functions and generators
+  accept arrays, strings, synchronous generators and async generators.
+  The loop waits for iterator cleanup on `break`, `return` and `throw`.
+- [JSON](blood/json.blood) uses Blood's standard JSON decoder and maps the
+  result into runtime values. `JSON.parse` accepts a reviver. `JSON.stringify`
+  supports replacer callbacks, property lists, indentation, `toJSON` and
+  cycle detection. Parsing treats `__proto__` as an ordinary data key.
+- The [regular expression compiler](blood/regexp.blood) and
+  [matcher](blood/regexp_vm.blood) implement literals, `RegExp`, `exec`,
+  `test`, `lastIndex`, and the `g`, `i`, `m`, `s`, `u`, `y` flags. Patterns
+  support character classes, anchors, word boundaries, alternation, greedy
+  and lazy quantifiers, captures, numeric backreferences, and positive and
+  negative lookahead.
+- [String matching](blood/regexp_string.blood) includes `match`, `search`,
+  `replace`, `replaceAll` and regex separators for `split`. Replacements
+  accept functions or strings with capture and context substitutions.
+- [Objects](blood/objects.blood) support constructor functions, class
+  declarations, static and instance methods, getters, setters, prototype
+  lookup, `new`, `instanceof`, `in` and property deletion. Direct method calls
+  bind `this`. Arrow functions capture the enclosing `this` and `arguments`.
+  Property updates evaluate the receiver and computed key once.
+- Classes support `extends`, implicit argument forwarding, `super(...)`,
+  inherited static members, and reading, calling, assigning and updating
+  base properties through `super`. Bases include user constructors, `Object`,
+  `Array` and the supported error constructors.
+- Public instance fields initialize per object before a base constructor
+  body or after a derived constructor calls `super()`. Static fields and
+  static initialization blocks run once in declaration order. Field names
+  currently support identifiers only.
+- Available helpers include `Object.create`, `Object.getPrototypeOf`,
+  `Object.hasOwn`, `hasOwnProperty` and `Array.isArray`.
 - [Values](blood/value.blood), [contexts](blood/context.blood) and
   [methods](blood/methods.blood) implement primitive conversions, objects,
   arrays and selected string, array, Math and console operations.
+  `String.prototype.repeat` limits the result to 16 MiB of UTF-8 text.
 
-This is a subset of JavaScript. Missing features include modules, classes,
-prototype chains, `this` binding, exceptions, regular expressions, BigInt,
-promises, generators, and most standard library and QuickJS host APIs.
+This is a subset of JavaScript. Missing features include dynamic import,
+`import.meta`, package resolution, top-level await, custom iterator protocols,
+`Promise.any`, Promise subclassing, timers, private members, `extends null`,
+BigInt and most standard library and QuickJS host APIs.
 Hoisting, automatic semicolon insertion, assignment targets, coercion,
 Unicode, number formatting and object display differ from ECMAScript.
-For example, strings keep surrogate pairs intact and arrays display as
-objects unless explicitly joined.
+For example, console output inspects arrays while general string coercion
+of arrays still uses the generic object representation. Global and detached-call `this` behavior,
+primitive wrappers, property descriptors and argument aliasing are incomplete.
+The host property helpers access data directly. Script property reads and
+writes invoke getters and setters through the VM. Custom iterators,
+destructured loop targets, general statement labels and error stack traces
+are unsupported. Property enumeration snapshots keys before iteration.
+JSON parsing is limited to 128 nested containers. Serialization and
+reviver traversal share the VM depth budget. Lone UTF-16 surrogates cannot
+be represented in Blood strings.
 
-Each evaluation has a one-million-instruction budget and nesting and
-call-depth limits of 128. Objects, closures, captured scopes and associated
-bytecode live until context disposal. There is no tracing garbage collector
-or heap limit. Use trusted scripts and short-lived contexts. The comparison
+The regex engine matches Unicode scalars and reports UTF-16 offsets.
+Without `u`, this differs from JavaScript when a match would split a
+surrogate pair. Lookbehind, named captures, Unicode property escapes and
+the `d` and `v` flags are unsupported. Literal detection uses the previous
+token and can misclassify a slash after a control statement. Patterns
+allow 256 captures and up to 64 matcher levels including lookahead.
+
+Each evaluation has a one-million-instruction budget. Regex input and
+backtracking work count against this budget. Parse nesting and
+combined call and handler depth are limited to 128. Syntax failures occur
+before execution. Instruction exhaustion bypasses script handlers and
+cleanup blocks. Collection does not run during script execution and there
+is no heap limit. Use trusted scripts. The comparison
 suite covers selected programs and does not measure Test262 conformance.
 
 The original `make`, `make qjs` and `make test` targets still build and

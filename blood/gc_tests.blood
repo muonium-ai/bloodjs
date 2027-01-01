@@ -1,0 +1,84 @@
+namespace bloodjs
+
+test "collector frees cycles and reuses slots without losing new bytecode" {
+    let ctx = JS_NewContext()
+    let baseline = JS_GetGCStats(ctx)
+    for _i in 0..30 {
+        let _v = JS_Eval(mut ctx,"{const a={}; a.self=a; a.read=()=>a; a}")?
+        let live = JS_RunGC(mut ctx,[])
+        assert live.objects == baseline.objects
+        assert live.functions == 0 && live.instructions == 0 && live.scopes == 1
+    }
+    assert ctx.heap.len() == baseline.objects+2
+    assert ctx.functions.len() == 1
+    let _new = JS_Eval(mut ctx,"const inc=x=>x+1")?
+    assert JS_ToString(JS_Eval(mut ctx,"inc(8)")?) == "9"
+}
+
+test "host roots retain objects and their descendants until released" {
+    let ctx = JS_NewContext()
+    let base = JS_GetGCStats(ctx)
+    let roots: Vec<JSValue> = []
+    roots.push(JS_Eval(mut ctx,"({nested:{answer:42}})")?)
+    let first = JS_RunGC(mut ctx,roots)
+    assert first.objects == base.objects+2
+    let nested = JS_GetProperty(ctx,roots[0],"nested")
+    assert JS_ToString(JS_GetProperty(ctx,nested,"answer")) == "42"
+    let second = JS_RunGC(mut ctx,[])
+    assert second.objects == base.objects
+}
+
+test "compaction relocates nested closures jumps and exception regions" {
+    let ctx = JS_NewContext()
+    let _dead = JS_Eval(mut ctx,"(()=>99)()")?
+    let _setup = JS_Eval(mut ctx,"function maker(n){return function(x){try{while(x>0){n++;x--}throw n}catch(e){return e}}} let f=maker(3)")?
+    let before = JS_GetGCStats(ctx)
+    let after = JS_RunGC(mut ctx,[])
+    assert after.instructions < before.instructions
+    assert JS_ToString(JS_Eval(mut ctx,"f(2)")?) == "5"
+    let _again = JS_RunGC(mut ctx,[])
+    assert JS_ToString(JS_Eval(mut ctx,"maker(7)(2)+f(1)")?) == "15"
+}
+
+test "collector traces accessors prototypes super and bound arrays" {
+    let ctx = JS_NewContext()
+    let _setup = JS_Eval(mut ctx,"class A{get x(){return 7}}class B extends A{get x(){return super.x+1}}const b=new B();const join=[2,3].join")?
+    let _live = JS_RunGC(mut ctx,[])
+    assert JS_ToString(JS_Eval(mut ctx,"b.x+join('-')")?) == "82-3"
+}
+
+test "collected class keeps deferred field code and captured arrow environments" {
+    let ctx = JS_NewContext()
+    let _setup = JS_Eval(mut ctx,"class A{static n=1;id=++A.n}class B extends A{read=()=>this.id} let a=new B()")?
+    let _first = JS_RunGC(mut ctx,[])
+    assert JS_ToString(JS_Eval(mut ctx,"new B().read()+a.read()")?) == "5"
+    let _second = JS_RunGC(mut ctx,[])
+    assert JS_ToString(JS_Eval(mut ctx,"new B().read()")?) == "4"
+}
+
+test "worklist handles deep cycles and releases large unused arena tails" {
+    let ctx = JS_NewContext()
+    let before = JS_GetGCStats(ctx)
+    let _chain = JS_Eval(mut ctx,"let head={};let tail=head;for(let i=0;i<12000;i++){head={next:head}}tail.next=head")?
+    let retained = JS_RunGC(mut ctx,[])
+    assert retained.objects == before.objects+12001
+    let _release = JS_Eval(mut ctx,"head=null;tail=null;")?
+    let after = JS_RunGC(mut ctx,[])
+    assert after.objects == before.objects
+    assert ctx.heap.len() == before.objects
+}
+
+test "host held function and thrown value survive script replacement" {
+    let ctx = JS_NewContext()
+    let roots: Vec<JSValue> = []
+    roots.push(JS_Eval(mut ctx,"(function(x){return x+2})")?)
+    let failed = try JS_Eval(mut ctx,"throw {code:40}")
+    if failed is .Err(err) && err.thrown is .Some(v) { roots.push(v.clone()) }
+    assert roots.len() == 2
+    let _live = JS_RunGC(mut ctx,roots)
+    let bridge = JS_Eval(mut ctx,"const bridge={}; bridge")?
+    assert JS_SetProperty(mut ctx,bridge,"f",roots[0])
+    assert JS_SetProperty(mut ctx,bridge,"err",roots[1])
+    let _globals = JS_RunGC(mut ctx,[])
+    assert JS_ToString(JS_Eval(mut ctx,"bridge.f(bridge.err.code)")?) == "42"
+}

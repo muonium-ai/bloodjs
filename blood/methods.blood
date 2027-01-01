@@ -5,7 +5,7 @@ fn JSContext.array_method(mut ctx: JSContext, id: u64, name: str, args: Vec<JSVa
     if name == "push" {
         for arg in args {
             let index = ctx.heap[id].length
-            if index >= 4294967295 { fail JsError { message: "Invalid array length", offset: at } }
+            if index >= 4294967295 { fail JsError { message: "Invalid array length", category: "RangeError", offset: at } }
             ctx.heap[id].fields.insert("$index",arg.clone())
             ctx.heap[id].length += 1
         }
@@ -16,9 +16,9 @@ fn JSContext.array_method(mut ctx: JSContext, id: u64, name: str, args: Vec<JSVa
         ctx.heap[id].length -= 1
         return ctx.heap[id].fields.remove("${length-1}") ?? JSValue.Undefined
     }
-    if length > ctx.remaining { fail JsError { message: "Instruction limit", offset: at } }
+    if length > ctx.remaining { fail JsError { message: "Instruction limit", fatal: true, offset: at } }
     ctx.remaining -= length
-    if name != "join" {
+    if name != "join" && name != "toString" {
         if args.is_empty() || kind(args[0]) != "function" { fail JsError { message: "Expected callback", offset: at } }
         let result = if name == "map" || name == "filter" { ctx.allocate(true) } else { JSValue.Undefined }
         let acc = args.get_cloned(1) ?? JSValue.Undefined
@@ -34,7 +34,7 @@ fn JSContext.array_method(mut ctx: JSContext, id: u64, name: str, args: Vec<JSVa
             params.push(v.clone())
             params.push(num(i.to_f64()))
             params.push(.Object { id })
-            let value = ctx.call_value(args[0],params,depth+1,at)?
+            let value = ctx.call_value(args[0],.Undefined,params,depth+1,at)?
             if name == "reduce" { acc = value }
             else if name == "map" {
                 let _ok = JS_SetProperty(mut ctx,result,"$i",value)
@@ -73,10 +73,20 @@ fn byte_position(s: str, pos: f64) -> u64 {
     i
 }
 
-fn JSContext.string_method(mut ctx: JSContext, s: str, name: str, args: Vec<JSValue>) -> JSValue {
+fn JSContext.string_method(mut ctx: JSContext, s: str, name: str, args: Vec<JSValue>, at: u64) -> JSValue fails { JsError } {
     let first = args.get_cloned(0) ?? JSValue.Undefined
     let second = args.get_cloned(1) ?? JSValue.Undefined
     match name {
+        "repeat" => {
+            let count = std.f64.trunc(number(first))
+            if count < 0.0 || std.f64.is_infinite(count) || count * s.len().to_f64() > 16777216.0 {
+                fail JsError { category: "RangeError", message: "Invalid repeat count", offset: at }
+            }
+            if s.is_empty() || std.f64.is_nan(count) { return string("") }
+            let out = ""
+            for _i in 0..count.to_u64() { out.push(s) }
+            string(out)
+        }
         "toUpperCase" => string(std.text.upper(s))
         "toLowerCase" => string(std.text.lower(s))
         "trim" => string(s.trim())

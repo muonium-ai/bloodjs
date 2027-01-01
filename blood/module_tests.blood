@@ -1,0 +1,84 @@
+namespace bloodjs
+
+test "module cache retains live exports across collection and repeat imports" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("state.js","print('init');export let n=0;export function inc(){n++}")?
+        std.sys.write_text("a.mjs","import {inc,n} from './state.js';inc();export {n};export default n")?
+        std.sys.write_text("b.mjs","import * as state from './state.js';state.inc();export default state.n")?
+        let ctx = JS_NewContext()
+        let a = JS_EvalModule(mut ctx,"a.mjs")?
+        assert JS_ToString(JS_GetProperty(ctx,a,"n")) == "1"
+        let _stats = JS_RunGC(mut ctx,[])
+        let b = JS_EvalModule(mut ctx,"b.mjs")?
+        let again = JS_EvalModule(mut ctx,"./a.mjs")?
+        assert equal(a,again,false)
+        assert JS_ToString(JS_GetProperty(ctx,b,"default")) == "2"
+        assert JS_ToString(JS_GetProperty(ctx,a,"default")) == "1"
+        assert JS_ToString(JS_GetProperty(ctx,a,"n")) == "2"
+        assert JS_TakeOutput(mut ctx) == "init\n"
+        assert !JS_SetProperty(mut ctx,a,"n",num(9.0))
+    }
+}
+
+test "link errors precede side effects and duplicate star exports are ambiguous" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("a.js","print('a');export const x=1")?
+        std.sys.write_text("b.js","print('b');export const x=2")?
+        std.sys.write_text("both.js","export * from './a.js'; export * from './b.js'")?
+        std.sys.write_text("bad.js","import {x} from './both.js'")?
+        let ctx = JS_NewContext()
+        assert (try JS_EvalModule(mut ctx,"bad.js")).is_err()
+        assert JS_TakeOutput(mut ctx) == ""
+        std.sys.write_text("bad.js","import {missing} from './a.js'")?
+        assert (try JS_EvalModule(mut ctx,"bad.js")).is_err()
+        assert JS_TakeOutput(mut ctx) == ""
+    }
+}
+
+test "cyclic imports expose function declarations and protect uninitialized exports" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("a.js","import {x} from './b.js';export function f(){return 7} export const n=x")?
+        std.sys.write_text("b.js","import {f,n} from './a.js';try{print(n)}catch(e){print(e.name)}export const x=f()")?
+        let ctx = JS_NewContext()
+        let a = JS_EvalModule(mut ctx,"a.js")?
+        assert JS_ToString(JS_GetProperty(ctx,a,"n")) == "7"
+        assert JS_TakeOutput(mut ctx) == "ReferenceError\n"
+    }
+}
+
+test "module scopes isolate bindings and prevent accidental globals" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("x.js","let hidden=4; export default function(){return hidden}")?
+        std.sys.write_text("y.js","import f from './x.js'; const hidden=8; export default f()+hidden")?
+        std.sys.write_text("bad.js","function f(){leaked=3} f()")?
+        let ctx = JS_NewContext()
+        let result = JS_EvalModule(mut ctx,"y.js")?
+        assert JS_ToString(JS_GetProperty(ctx,result,"default")) == "12"
+        assert (try JS_EvalModule(mut ctx,"bad.js")).is_err()
+        assert JS_ToString(JS_Eval(mut ctx,"typeof hidden + typeof leaked")?) == "undefinedundefined"
+    }
+}
+
+test "module declarations validate exported names and import attributes" {
+    for source in ["export {unknown}", "export const a=1;export {a}", "import {a} from './x'; let a=1", "import './x' with {type:'binary'}"] {
+        assert (try parse_module(source)).is_err()
+    }
+}
+
+test "a cached module failure survives collection and is not executed twice" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("fail.js","print('once');throw {code:7}")?
+        std.sys.write_text("entry.js","import './fail.js'")?
+        let ctx = JS_NewContext()
+        let first = try JS_EvalModule(mut ctx,"entry.js")
+        let .Err(err) = first else { assert false; return }
+        assert err.message.contains("fail.js")
+        let _gc = JS_RunGC(mut ctx,[])
+        let second = try JS_EvalModule(mut ctx,"fail.js")
+        let .Err(again) = second else { assert false; return }
+        let thrown = again.thrown ?? JSValue.Undefined
+        assert equal(err.thrown ?? JSValue.Undefined,thrown,false)
+        assert JS_ToString(JS_GetProperty(ctx,thrown,"code")) == "7"
+        assert JS_TakeOutput(mut ctx) == "once\n"
+    }
+}

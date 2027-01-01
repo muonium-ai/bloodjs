@@ -1,0 +1,282 @@
+namespace bloodjs
+
+// Bootstrap the roots before allocating ordinary objects. A missing link
+// represents a null prototype and terminates all property lookups.
+const OBJECT_PROTO: u64 = 0
+const ARRAY_PROTO: u64 = 1
+const NO_OBJECT: u64 = std.u64.MAX
+
+fn JSContext.init_objects(mut ctx: JSContext) {
+    ctx.heap.push(Object { array: false })
+    ctx.heap.push(Object { array: true, prototype: OBJECT_PROTO })
+    ctx.object_ctor = ctx.heap.len()
+    ctx.heap.push(Object { array: false, prototype: OBJECT_PROTO })
+    ctx.array_ctor = ctx.heap.len()
+    ctx.heap.push(Object { array: false, prototype: OBJECT_PROTO })
+    for name in ["Object","Array"] {
+        let ctor = JSValue.Native { name: name.clone() }
+        let root = if name == "Array" { ARRAY_PROTO } else { OBJECT_PROTO }
+        let id = ctx.object_id(ctor)
+        ctx.heap[id].native_name = name.clone()
+        ctx.heap[id].fields.insert("prototype",.Object { id: root })
+        ctx.heap[root].fields.insert("constructor",ctor.clone())
+        ctx.scopes[0].vars.insert(name.clone(),ctor)
+    }
+    for key in ["create","getPrototypeOf","hasOwn","keys","values","entries"] {
+        ctx.heap[ctx.object_ctor].fields.insert(key.clone(),.Native { name: key.clone() })
+    }
+    ctx.heap[ctx.array_ctor].fields.insert("isArray",.Native { name: "isArray" })
+    ctx.heap[OBJECT_PROTO].fields.insert("hasOwnProperty",.Native { name: "hasOwnProperty" })
+}
+
+fn JSContext.object_id(ctx: JSContext, value: JSValue) -> u64 {
+    match value {
+        .Object { id } => id
+        .Function { id } => if id < ctx.functions.len() { ctx.functions[id].object } else { NO_OBJECT }
+        .Native { name: "Promise" } => ctx.promise_ctor
+        .Native { name: "RegExp" } => ctx.regex_ctor
+        .Native { name: "Object" } => ctx.object_ctor
+        .Native { name: "Array" } => ctx.array_ctor
+        .Native { name } => ctx.error_ctors.lookup(name) ?? NO_OBJECT
+        _ => NO_OBJECT
+    }
+}
+
+fn JSContext.owns(ctx: JSContext, id: u64, key: str) -> bool {
+    if id >= ctx.heap.len() { return false }
+    if ctx.heap[id].getters.contains(key) || ctx.heap[id].setters.contains(key) { return true }
+    if ctx.heap[id].fields.contains(key) || (ctx.heap[id].array && key == "length") { return true }
+    if id != ARRAY_PROTO { return false }
+    match key {
+        "push" | "pop" | "toString" | "join" | "map" | "reduce" | "filter" | "forEach" => true
+        _ => false
+    }
+}
+
+fn JSContext.owner(ctx: JSContext, id: u64, key: str) -> u64 {
+    let i = id
+    while i < ctx.heap.len() && !ctx.owns(i,key) { i = ctx.heap[i].prototype }
+    i
+}
+
+fn JSContext.with_proto(mut ctx: JSContext, proto: u64) -> JSValue {
+    let id = ctx.store_object(Object { array: false, prototype: proto })
+    .Object { id }
+}
+
+fn JSContext.instance_of(ctx: JSContext, value: JSValue, ctor: JSValue, at: u64) -> bool fails { JsError } {
+    if kind(ctor) != "function" { fail JsError { message: "Expected constructor", offset: at } }
+    let i = ctx.object_id(value)
+    if i >= ctx.heap.len() { return false }
+    if ctor is .Native { name: "String" | "Number" | "Boolean" } { return false }
+    let proto = ctx.object_id(JS_GetProperty(ctx,ctor,"prototype"))
+    if proto >= ctx.heap.len() { fail JsError { message: "Invalid prototype", offset: at } }
+    while i < ctx.heap.len() {
+        i = ctx.heap[i].prototype
+        if i == proto { return true }
+    }
+    false
+}
+
+fn JSContext.object_call(mut ctx: JSContext, name: str, receiver: JSValue, args: Vec<JSValue>, at: u64) -> JSValue fails { JsError } {
+    let first = args.get_cloned(0) ?? JSValue.Undefined
+    let id = ctx.object_id(first)
+    match name {
+        "Object" => if id < ctx.heap.len() { first.clone() } else { ctx.allocate(false) }
+        "Array" => {
+            let array = ctx.allocate(true)
+            if args.len() == 1 && first is .Number { n } {
+                if !(n >= 0.0 && n <= 4294967295.0 && n == std.f64.trunc(n)) {
+                    fail JsError { message: "Invalid array length", category: "RangeError", offset: at }
+                }
+                let index = ctx.object_id(array)
+                ctx.heap[index].length = n.to_u64()
+            } else {
+                for i in 0..args.len() { let _ok = JS_SetProperty(mut ctx,array,"$i",args[i]) }
+            }
+            array
+        }
+        "isArray" => boolean(id < ctx.heap.len() && ctx.heap[id].array)
+        "create" => {
+            if id >= ctx.heap.len() && !(first is .Null) { fail JsError { message: "Invalid prototype", offset: at } }
+            ctx.with_proto(id)
+        }
+        "getPrototypeOf" => {
+            if id >= ctx.heap.len() { fail JsError { message: "Expected object", offset: at } }
+            let proto = ctx.heap[id].prototype
+            if proto == NO_OBJECT { return .Null }
+            if !ctx.heap[proto].native_name.is_empty() { return .Native { name: ctx.heap[proto].native_name.clone() } }
+            if ctx.heap[proto].function_id != NO_OBJECT { return .Function { id: ctx.heap[proto].function_id } }
+            .Object { id: proto }
+        }
+        "hasOwn" => boolean(ctx.owns(id,JS_ToString(args.get_cloned(1) ?? JSValue.Undefined)))
+        _ => boolean(ctx.owns(ctx.object_id(receiver),JS_ToString(first)))
+    }
+}
+
+fn JSContext.accessor(mut ctx: JSContext, id: u64, key: str, getter: bool, value: JSValue) {
+    ctx.heap[id].fields.insert(key.clone(),.Undefined)
+    if getter { ctx.heap[id].getters.insert(key.clone(),value.clone()) }
+    else { ctx.heap[id].setters.insert(key.clone(),value.clone()) }
+}
+
+fn JSContext.read_member(mut ctx: JSContext, obj: JSValue, key: str, depth: u64, at: u64) -> JSValue fails { JsError } {
+    let base = ctx.object_id(obj)
+    ctx.read_from(base,obj,key,depth,at)?
+}
+
+fn JSContext.read_from(mut ctx: JSContext, base: u64, obj: JSValue, key: str, depth: u64, at: u64) -> JSValue fails { JsError } {
+    let id = ctx.owner(base,key)
+    if id < ctx.heap.len() {
+        if ctx.heap[id].bindings.lookup(key) is .Some(b) && ctx.scopes[b.scope].uninitialized.contains(b.name) {
+            fail uninitialized_export(key,at)
+        }
+        if ctx.heap[id].getters.lookup(key) is .Some(f) { return ctx.call_value(f,obj,[],depth,at)? }
+        if ctx.heap[id].setters.contains(key) { return .Undefined }
+    }
+    if base == ctx.object_id(obj) { return JS_GetProperty(ctx,obj,key) }
+    JS_GetProperty(ctx,.Object { id: base },key)
+}
+
+fn JSContext.write_member(mut ctx: JSContext, obj: JSValue, key: str, v: JSValue, depth: u64, at: u64) fails { JsError } {
+    let base = ctx.object_id(obj)
+    ctx.write_from(base,obj,key,v,depth,at)?
+}
+
+fn JSContext.write_from(mut ctx: JSContext, base: u64, obj: JSValue, key: str, v: JSValue, depth: u64, at: u64) fails { JsError } {
+    let id = ctx.owner(base,key)
+    if id < ctx.heap.len() {
+        if ctx.heap[id].setters.lookup(key) is .Some(f) {
+            let args: Vec<JSValue> = []
+            args.push(v.clone())
+            let _result = ctx.call_value(f,obj,args,depth,at)?
+            return
+        }
+        if ctx.heap[id].getters.contains(key) { fail JsError { message: "Read-only property", offset: at } }
+    }
+    if !JS_SetProperty(mut ctx,obj,key,v) { fail JsError { message: "Cannot set property", offset: at } }
+}
+
+fn JSContext.link_class(mut ctx: JSContext, mut stack: Vec<JSValue>, members: Vec<Member>, ctor: u64, parent: JSValue, implicit: bool, at: u64) fails { JsError } {
+    let base = stack.len()-members.len()
+    let constructor = stack[base+ctor].clone()
+    let proto = JS_GetProperty(ctx,constructor,"prototype")
+    let class_id = ctx.object_id(constructor)
+    let proto_id = ctx.object_id(proto)
+    let base_ctor = NO_OBJECT
+    if !(parent is .Undefined) {
+        base_ctor = ctx.object_id(parent)
+        let valid = match parent {
+            .Function { id } => ctx.is_constructor(id)
+            .Native { .. } => base_ctor < ctx.heap.len() && base_ctor != ctx.promise_ctor
+            _ => false
+        }
+        let parent_proto = ctx.object_id(JS_GetProperty(ctx,parent,"prototype"))
+        if parent_proto >= ctx.heap.len() || !valid {
+            fail JsError { message: "Invalid base class", offset: at }
+        }
+        ctx.heap[proto_id].prototype = parent_proto
+        ctx.heap[class_id].prototype = base_ctor
+    }
+    for i in 0..members.len() {
+        let f = stack[base+i].clone()
+        if f is .Function { id } {
+            if members[i].field {
+                let field = Initializer { name: members[i].key.clone(), function_id: id }
+                if members[i].shared { ctx.heap[class_id].static_fields.push(field) }
+                else { ctx.heap[class_id].instance_fields.push(field) }
+            }
+            ctx.functions[id].class_ctor = i == ctor
+            ctx.functions[id].home = if members[i].shared { class_id } else { proto_id }
+            if i == ctor {
+                ctx.functions[id].base_ctor = base_ctor
+                ctx.functions[id].forward = implicit && base_ctor != NO_OBJECT
+            }
+        }
+        if i == ctor || members[i].field { continue }
+        let target = if members[i].shared { constructor } else { proto }
+        let target_id = ctx.object_id(target)
+        let _hidden = ctx.heap[target_id].hidden.insert(members[i].key.clone())
+        if members[i].accessor.is_empty() {
+            let _ok = JS_SetProperty(mut ctx,target,members[i].key,f)
+        } else {
+            let owner = ctx.object_id(target)
+            ctx.accessor(owner,members[i].key,members[i].accessor == "get",f)
+        }
+    }
+    while stack.len() > base { let _old = pop_value(mut stack)? }
+    if base_ctor != NO_OBJECT { let _parent = pop_value(mut stack)? }
+    stack.push(constructor)
+}
+
+fn JSContext.is_constructor(ctx: JSContext, id: u64) -> bool {
+    if id >= ctx.functions.len() { return false }
+    ctx.functions[id].class_ctor || ctx.code[ctx.functions[id].entry].op is .Function { form: .Ordinary, .. }
+}
+
+fn uninitialized_this(at: u64) -> JsError {
+    JsError { category: "ReferenceError", message: "Must call super before accessing this", offset: at }
+}
+
+// Super starts its lookup above the defining class, even when this points
+// at an instance of a more derived class. Arrows share their owner's frame.
+fn JSContext.super_base(ctx: JSContext, owner: u64, at: u64) -> u64 fails { JsError } {
+    let id = ctx.scopes[owner].function_id
+    if id >= ctx.functions.len() || ctx.functions[id].home == NO_OBJECT {
+        fail JsError { message: "Missing super binding", offset: at }
+    }
+    ctx.heap[ctx.functions[id].home].prototype
+}
+
+fn JSContext.call_super(mut ctx: JSContext, owner: u64, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
+    if !ctx.scopes[owner].pending_this {
+        fail JsError { category: "ReferenceError", message: "Super already called", offset: at }
+    }
+    let id = ctx.scopes[owner].function_id
+    let base = ctx.functions[id].base_ctor
+    let receiver = ctx.scopes[owner].vars.lookup("this") ?? JSValue.Undefined
+    let result = ctx.invoke_base(base,receiver,args,depth,at)?
+    if result is .Object { .. } || kind(result) == "function" {
+        ctx.scopes[owner].vars.insert("this",result.clone())
+    }
+    ctx.scopes[owner].pending_this = false
+    let instance = ctx.scopes[owner].vars.lookup("this") ?? JSValue.Undefined
+    ctx.initialize_fields(ctx.functions[id].object,instance,false,depth,at)?
+    instance
+}
+
+// Built-ins allocate their own internal data (for example an array length).
+// Keep that data but use the prototype chosen by the most derived constructor.
+fn JSContext.invoke_base(mut ctx: JSContext, base: u64, receiver: JSValue, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
+    let id = ctx.heap[base].function_id
+    if id != NO_OBJECT {
+        return ctx.invoke(.Function { id },receiver,args,depth,at,true)?
+    }
+    let name = ctx.heap[base].native_name.clone()
+    if name == "Object" { return receiver.clone() }
+    let result = ctx.invoke(.Native { name },receiver,args,depth,at,true)?
+    if result is .Object { id: obj } && receiver is .Object { id: initial } {
+        ctx.heap[obj].prototype = ctx.heap[initial].prototype
+    }
+    result
+}
+
+// Field definitions create own data properties, bypassing inherited setters.
+// The initializer can allocate objects or invoke arbitrary user code, so
+// never keep a view into the heap across the call.
+fn JSContext.initialize_fields(mut ctx: JSContext, class_id: u64, receiver: JSValue, shared: bool, depth: u64, at: u64) fails { JsError } {
+    let count = if shared { ctx.heap[class_id].static_fields.len() } else { ctx.heap[class_id].instance_fields.len() }
+    for i in 0..count {
+        let field = if shared { ctx.heap[class_id].static_fields[i].clone() }
+            else { ctx.heap[class_id].instance_fields[i].clone() }
+        let value = ctx.call_value(.Function { id: field.function_id },receiver,[],depth+1,at)?
+        if !field.name.is_empty() {
+            if !JS_SetProperty(mut ctx,receiver,field.name,value) {
+                fail JsError { message: "Cannot define class field", offset: at }
+            }
+            let target = ctx.object_id(receiver)
+            let _visible = ctx.heap[target].hidden.remove(field.name)
+        }
+    }
+    if shared { ctx.heap[class_id].static_fields.clear() }
+}

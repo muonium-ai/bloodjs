@@ -1,0 +1,231 @@
+namespace bloodjs
+
+// A live export points to a lexical binding, never a snapshot of its value.
+struct Binding { scope: u64, name: str }
+struct ModuleNode {
+    key: str
+    namespace_id: u64
+    scope: u64
+    source: ModuleSource
+    dependencies: Vec<u64> = []
+    cached: bool = false
+    base: u64 = 0
+}
+struct ModuleGraph {
+    ids: Map<str,u64> = Map.new<str,u64>()
+    nodes: Vec<ModuleNode> = []
+    order: Vec<u64> = []
+}
+
+fn module_key(path: str, format: str) -> str { "$format:$path" }
+
+fn ModuleGraph.load(mut graph: ModuleGraph, mut ctx: JSContext, path: str, format: str, depth: u64) -> u64 needs { std.sys.Fs } fails { JsError } {
+    let key = module_key(path,format)
+    if graph.ids.lookup(key) is .Some(id) { return id }
+    if depth >= 128 { fail module_error(0,"Module dependency depth exceeded") }
+    let id = graph.nodes.len()
+    graph.ids.insert(key.clone(),id)
+    if ctx.module_errors.lookup(key) is .Some(err) { fail err.clone() }
+    if ctx.modules.lookup(key) is .Some(ns) {
+        graph.nodes.push(ModuleNode { key, namespace_id: ns, scope: 0, source: ModuleSource {}, cached: true })
+        return id
+    }
+    let .Some(text) = (try std.sys.Fs.read_text(path)).ok() else { fail module_error(0,"Cannot read module '$path'") }
+    let scope = ctx.enter(Scope { captured: true, module_scope: true })
+    ctx.scopes[scope].vars.insert("this",.Undefined)
+    let ns = ctx.store_object(Object { array: false, module_namespace: true })
+    let source = ModuleSource {}
+    if format == "js" {
+        let parsed = try parse_module(text)
+        if parsed is .Err(err) { fail module_failure(key,err) }
+        if parsed is .Ok(compiled) { source = compiled.clone() }
+    } else {
+        let value = string(text)
+        if format == "json" {
+            let args: Vec<JSValue> = []
+            args.push(string(text))
+            let parsed = try ctx.parse_json(args,0,0)
+            if parsed is .Err(err) { fail module_failure(key,err) }
+            if parsed is .Ok(data) { value = data.clone() }
+        }
+        ctx.scopes[scope].vars.insert("#default",value)
+        source.exports.insert("default","#default")
+    }
+    // Register the node before descending so back edges refer to the same scope.
+    graph.nodes.push(ModuleNode { key, namespace_id: ns, scope, source })
+    let directory = (try std.path.parent(path)).ok() ?? "."
+    for i in 0..graph.nodes[id].source.requests.len() {
+        let request = graph.nodes[id].source.requests[i].clone()
+        if !request.path.starts_with("./") && !request.path.starts_with("../") && !std.path.is_abs(request.path) {
+            fail module_error(request.at,"Expected a local module path, got '${request.path}'")
+        }
+        let child = if std.path.is_abs(request.path) { std.path.normalize(request.path) }
+            else { std.path.normalize(std.path.join(directory,request.path)) }
+        let dependency = graph.load(mut ctx,child,request.format,depth+1)?
+        graph.nodes[id].dependencies.push(dependency)
+    }
+    graph.order.push(id)
+    id
+}
+
+fn ModuleGraph.export_names(graph: ModuleGraph, ctx: JSContext, id: u64, mut seen: Set<u64>, mut names: Set<str>) {
+    if !seen.insert(id) { return }
+    if graph.nodes[id].cached {
+        let ns = graph.nodes[id].namespace_id
+        for key in ctx.heap[ns].bindings.keys_view() { let _new = names.insert(key.clone()) }
+        return
+    }
+    for key in graph.nodes[id].source.exports.keys_view() { let _new = names.insert(key.clone()) }
+    for i in 0..graph.nodes[id].dependencies.len() {
+        if graph.nodes[id].source.requests[i].star {
+            graph.export_names(ctx,graph.nodes[id].dependencies[i],mut seen,mut names)
+        }
+    }
+}
+
+enum Resolution { Missing, Ambiguous, Found { binding: Binding } }
+
+// Follow explicit forwarding first. A star never forwards default and two
+// stars are ambiguous only when they reach different original bindings.
+fn ModuleGraph.resolve_export(graph: ModuleGraph, ctx: JSContext, id: u64, name: str, mut path: Set<str>) -> Resolution fails { JsError } {
+    let token = "$id:$name"
+    if !path.insert(token.clone()) { return .Missing }
+    // A repeated (module, name) pair cannot contribute a different binding.
+    if path.len() > 256 { fail module_error(0,"Export resolution depth exceeded") }
+    if graph.nodes[id].cached {
+        let ns = graph.nodes[id].namespace_id
+        if ctx.heap[ns].bindings.lookup(name) is .Some(b) { return .Found { binding: b.clone() } }
+        return .Missing
+    }
+    if graph.nodes[id].source.exports.lookup(name) is .Some(local) {
+        for i in 0..graph.nodes[id].dependencies.len() {
+            for item in graph.nodes[id].source.requests[i].names {
+                if item.local == local && item.name != "*" {
+                    return graph.resolve_export(ctx,graph.nodes[id].dependencies[i],item.name,mut path)?
+                }
+            }
+        }
+        return .Found { binding: Binding { scope: graph.nodes[id].scope, name: local.clone() } }
+    }
+    if name == "default" { return .Missing }
+    let answer = Resolution.Missing
+    for i in 0..graph.nodes[id].dependencies.len() {
+        if !graph.nodes[id].source.requests[i].star { continue }
+        let candidate = graph.resolve_export(ctx,graph.nodes[id].dependencies[i],name,mut path)?
+        if candidate is .Ambiguous { return .Ambiguous }
+        if candidate is .Found { binding } {
+            if answer is .Found { binding: old } && (old.scope != binding.scope || old.name != binding.name) {
+                return .Ambiguous
+            }
+            answer = candidate
+        }
+    }
+    answer
+}
+
+fn ModuleGraph.link(graph: ModuleGraph, mut ctx: JSContext) fails { JsError } {
+    for id in graph.order {
+        let ns = graph.nodes[id].namespace_id
+        let keys = Set.new<str>()
+        let seen = Set.new<u64>()
+        graph.export_names(ctx,id,mut seen,mut keys)
+        let names = keys.items_view().to_vec()
+        names.sort()
+        for name in names {
+            let path = Set.new<str>()
+            let found = graph.resolve_export(ctx,id,name,mut path)?
+            if found is .Found { binding } {
+                ctx.heap[ns].bindings.insert(name.clone(),binding.clone())
+                ctx.heap[ns].fields.insert(name.clone(),.Undefined)
+            } else if graph.nodes[id].source.exports.contains(name) {
+                fail module_error(0,"Unresolved export '$name'")
+            }
+        }
+    }
+    for id in graph.order {
+        let scope = graph.nodes[id].scope
+        for name in graph.nodes[id].source.locals.items_view() {
+            ctx.scopes[scope].vars.insert(name.clone(),.Undefined)
+            if !graph.nodes[id].source.variables.contains(name) {
+                let _new = ctx.scopes[scope].uninitialized.insert(name.clone())
+            }
+        }
+        for i in 0..graph.nodes[id].dependencies.len() {
+            let dependency = graph.nodes[id].dependencies[i]
+            let ns = graph.nodes[dependency].namespace_id
+            for item in graph.nodes[id].source.requests[i].names {
+                if item.name == "*" {
+                    ctx.scopes[scope].vars.insert(item.local.clone(),.Object { id: ns })
+                } else {
+                    let .Some(binding) = ctx.heap[ns].bindings.lookup(item.name) else {
+                        fail module_error(graph.nodes[id].source.requests[i].at,"Missing or ambiguous export '${item.name}' from '${graph.nodes[dependency].key}'")
+                    }
+                    ctx.scopes[scope].bindings.insert(item.local.clone(),binding.clone())
+                }
+                let _ready = ctx.scopes[scope].uninitialized.remove(item.local)
+                let _fixed = ctx.scopes[scope].fixed.insert(item.local.clone())
+            }
+        }
+    }
+}
+
+pub fn JS_EvalModule(mut ctx: JSContext, path: str) -> JSValue needs { std.sys.Fs } fails { JsError } {
+    let graph = ModuleGraph {}
+    ctx.remaining = 1000000
+    let entry = graph.load(mut ctx,std.path.normalize(path),"js",0)?
+    graph.link(mut ctx)?
+    for id in graph.order {
+        let scope = graph.nodes[id].scope
+        let base = ctx.install_code(graph.nodes[id].source.code)
+        graph.nodes[id].base = base
+        for fn_range in graph.nodes[id].source.functions {
+            let _hoist = ctx.region(base+fn_range.start,base+fn_range.end,0,scope,scope)?
+        }
+    }
+    for id in graph.order {
+        let node = graph.nodes[id]
+        let result = try ctx.region(node.base,node.base+node.source.code.len(),0,node.scope,node.scope)
+        if result is .Err(err) {
+            let failure = module_failure(node.key,err)
+            graph.remember_failure(mut ctx,id,failure)
+            fail failure
+        }
+        ctx.modules.insert(node.key.clone(),node.namespace_id)
+    }
+    .Object { id: graph.nodes[entry].namespace_id }
+}
+
+fn uninitialized_export(name: str, at: u64) -> JsError {
+    JsError { message: "Cannot access '$name' before initialization", category: "ReferenceError", offset: at }
+}
+
+fn JSContext.in_module(ctx: JSContext, scope: u64) -> bool {
+    let i = scope
+    while i != 0 {
+        if ctx.scopes[i].module_scope { return true }
+        i = ctx.scopes[i].parent
+    }
+    false
+}
+
+fn module_failure(key: str, err: JsError) -> JsError {
+    let failure = err.clone()
+    failure.message = "In $key — ${err.message}"
+    failure
+}
+
+// An evaluation failure is shared by its importers, including already
+// visited members of a cycle. Unrelated dependencies stay usable.
+fn ModuleGraph.remember_failure(graph: ModuleGraph, mut ctx: JSContext, failed: u64, err: JsError) {
+    let pending: Vec<u64> = []
+    pending.push(failed)
+    while (try pending.pop()).ok() is .Some(id) {
+        let key = graph.nodes[id].key.clone()
+        if ctx.module_errors.contains(key) { continue }
+        let _old = ctx.modules.remove(key)
+        ctx.module_errors.insert(key,err.clone())
+        for importer in graph.order {
+            if graph.nodes[importer].dependencies.contains(id) { pending.push(importer) }
+        }
+    }
+}

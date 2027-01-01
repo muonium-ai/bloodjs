@@ -1,0 +1,74 @@
+namespace bloodjs
+
+struct Step { value: JSValue, done: bool, awaiting: bool = false }
+
+fn JSContext.generator_step(mut ctx: JSContext, id: u64, method: str, input: JSValue, depth: u64, at: u64) -> Step fails { JsError } {
+    if id >= ctx.heap.len() || (!ctx.heap[id].generator && !ctx.heap[id].async_generator) { fail JsError { message: "Expected generator", offset: at } }
+    if ctx.heap[id].running { fail JsError { message: "Generator is already running", offset: at } }
+    if depth >= 128 { fail JsError { message: "Call depth limit", category: "RangeError", offset: at } }
+    let suspended = std.mem.replace(mut ctx.heap[id].suspended,.None)
+    if suspended is .Some(saved) {
+        if method == "next" || saved.paused {
+            let state = saved.clone()
+            state.paused = false
+            state.awaiting = false
+            state.returning = method == "return"
+            state.rejected = method == "throw"
+            state.value = input.clone()
+            let frame = state.frame
+            let entry = ctx.functions[state.function].entry
+            state.base = entry
+            ctx.heap[id].running = true
+            defer {
+                ctx.heap[id].running = false
+                if ctx.heap[id].suspended.is_none() { let _parent = ctx.leave(frame) }
+            }
+            let flow = ctx.run_region(entry+1,ctx.code[entry].target,depth+1,frame,frame,mut state)?
+            if state.paused {
+                let value = std.mem.replace(mut state.value,.Undefined)
+                let awaiting = state.awaiting
+                ctx.heap[id].suspended = .Some(state)
+                return Step { value, done: false, awaiting }
+            }
+            match flow {
+                .Returned { value } | .Normal { value } => { return Step { value: value.clone(), done: true } }
+                .Transfer { .. } => { fail JsError { message: "Invalid generator loop exit", offset: at, fatal: true } }
+            }
+        }
+        let _parent = ctx.leave(saved.frame)
+    }
+    if method == "throw" { fail JsError { message: ctx.describe(input), thrown: .Some(input.clone()), offset: at } }
+    Step { value: if method == "return" { input.clone() } else { .Undefined }, done: true }
+}
+
+fn Cursor.close(c: Cursor, mut ctx: JSContext, depth: u64, at: u64) fails { JsError } {
+    if c.values && c.source is .Object { id } && ctx.heap[id].generator && ctx.heap[id].suspended.is_some() {
+        let _step = ctx.generator_step(id,"return",.Undefined,depth,at)?
+    }
+}
+
+// yield* forwards control to the delegated iterator. Arrays and strings
+// only implement next, so return completes directly and throw is invalid.
+fn JSContext.delegate_step(mut ctx: JSContext, mut state: Continuation, asynchronous: bool, depth: u64, at: u64) -> Step fails { JsError } {
+    let .Some(cursor) = std.mem.replace(mut state.delegate,.None) else {
+        fail JsError { message: "Missing delegated iterator", fatal: true, offset: at }
+    }
+    let method = if state.returning { "return" } else if state.rejected { "throw" } else { "next" }
+    let step = Step { value: .Undefined, done: true }
+    if !asynchronous {
+        step = cursor.sync_step(mut ctx,method,state.value,depth,at)?
+    } else if state.delegate_pending {
+        state.delegate_pending = false
+        if state.rejected { fail JsError { message: ctx.describe(state.value), thrown: .Some(state.value.clone()), offset: at } }
+        state.returning = state.delegate_return
+        step.done = truth(JS_GetProperty(ctx,state.value,"done"))
+        step.value = JS_GetProperty(ctx,state.value,"value")
+    } else {
+        let promise = cursor.async_step(mut ctx,method,state.value,depth,at)?
+        state.delegate_pending = true
+        state.delegate_return = state.returning
+        step = Step { value: promise, done: false, awaiting: true }
+    }
+    if !step.done { state.delegate = .Some(cursor) }
+    step
+}
