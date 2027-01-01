@@ -1,0 +1,66 @@
+namespace bloodjs
+
+// Compare UTF-16 code units. In UTF-8, non-BMP scalars sort after all
+// BMP scalars, whereas the UTF-16 surrogate range precedes U+E000.
+fn array_string_after(a: str, b: str) -> bool {
+    let limit = std.num.min(a.len(),b.len())
+    for i in 0..limit {
+        let x = a.byte(i)
+        let y = b.byte(i)
+        if x == y { continue }
+        if x >= 240 && (y == 238 || y == 239) { return false }
+        if y >= 240 && (x == 238 || x == 239) { return true }
+        return x > y
+    }
+    a.len() > b.len()
+}
+
+fn JSContext.array_after(mut ctx: JSContext, a: JSValue, b: JSValue, compare: JSValue, depth: u64, at: u64) -> bool fails { JsError } {
+    ctx.job_step(at)?
+    if compare is .Undefined { return array_string_after(JS_ToString(a),JS_ToString(b)) }
+    let result = ctx.call_value(compare,.Undefined,[a.clone(),b.clone()],depth+1,at)?
+    number(result) > 0.0
+}
+
+// Sort a snapshot by merging adjacent runs. Taking the left item on a
+// tie preserves input order. Undefined entries precede holes at the end.
+fn JSContext.array_sort(mut ctx: JSContext, id: u64, compare: JSValue, depth: u64, at: u64) -> JSValue fails { JsError } {
+    if !(compare is .Undefined) && kind(compare) != "function" { fail JsError { message: "Expected comparator", offset: at } }
+    let length = ctx.heap[id].length
+    let items: Vec<JSValue> = []
+    let missing = 0u64
+    for i in 0..length {
+        ctx.job_step(at)?
+        if ctx.array_item(id,i,depth,at)? is .Some(v) {
+            if v is .Undefined { missing += 1 } else { items.push(v.clone()) }
+        }
+    }
+    let width = 1u64
+    while width < items.len() {
+        let merged: Vec<JSValue> = []
+        let start = 0u64
+        while start < items.len() {
+            let mid = std.num.min(start+width,items.len())
+            let end = std.num.min(mid+width,items.len())
+            let left = start
+            let right = mid
+            while left < mid || right < end {
+                if left == mid || (right < end && ctx.array_after(items[left],items[right],compare,depth,at)?) {
+                    merged.push(items[right].clone())
+                    right += 1
+                } else {
+                    merged.push(items[left].clone())
+                    left += 1
+                }
+            }
+            start = end
+        }
+        items = merged
+        width *= 2
+    }
+    let obj = JSValue.Object { id }
+    for i in 0..items.len() { ctx.write_member(obj,"$i",items[i],depth,at)? }
+    for i in items.len()..items.len()+missing { ctx.write_member(obj,"$i",.Undefined,depth,at)? }
+    for i in items.len()+missing..length { let _old = ctx.heap[id].fields.remove("$i") }
+    obj
+}

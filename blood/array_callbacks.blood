@@ -1,0 +1,98 @@
+namespace bloodjs
+
+fn JSContext.array_callback(mut ctx: JSContext, id: u64, name: str, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
+    if args.is_empty() || kind(args[0]) != "function" { fail JsError { message: "Expected callback", offset: at } }
+    let length = ctx.heap[id].length
+    let reduce = name == "reduce" || name == "reduceRight"
+    let find = name.starts_with("find")
+    let by_index = name.ends_with("Index")
+    let backwards = name == "reduceRight" || name.starts_with("findLast")
+    let result = if name == "map" || name == "filter" || name == "flatMap" { ctx.allocate(true) } else { JSValue.Undefined }
+    let receiver = if reduce { JSValue.Undefined } else { args.get_cloned(1) ?? JSValue.Undefined }
+    let acc = args.get_cloned(1) ?? JSValue.Undefined
+    let initialized = args.len() >= 2
+    // Length is captured once, but callbacks can change subsequent elements.
+    for k in 0..length {
+        ctx.job_step(at)?
+        let i = if backwards { length-k-1 } else { k }
+        let item = ctx.array_item(id,i,depth,at)?
+        if !find && item.is_none() { continue }
+        let v = item ?? JSValue.Undefined
+        let params: Vec<JSValue> = []
+        if reduce {
+            if !initialized { acc = v.clone(); initialized = true; continue }
+            params.push(acc.clone())
+        }
+        params.push(v.clone())
+        params.push(num(i.to_f64()))
+        params.push(.Object { id })
+        let value = ctx.call_value(args[0],receiver,params,depth+1,at)?
+        if reduce { acc = value }
+        else if name == "map" { let _ok = JS_SetProperty(mut ctx,result,"$i",value) }
+        else if name == "flatMap" { ctx.flatten_into(result,value,1.0,depth,at)? }
+        else if name == "filter" && truth(value) { ctx.append_item(result,v,at)? }
+        else if name == "every" && !truth(value) { return boolean(false) }
+        else if name == "some" && truth(value) { return boolean(true) }
+        else if find && truth(value) { return if by_index { num(i.to_f64()) } else { v } }
+    }
+    if reduce {
+        if !initialized { fail JsError { message: "Empty reduce", offset: at } }
+        return acc
+    }
+    if name == "every" || name == "some" { return boolean(name == "every") }
+    if by_index { return num(-1.0) }
+    if result is .Object { id: dest } && name == "map" { ctx.heap[dest].length = length }
+    result
+}
+
+fn JSContext.flatten_into(mut ctx: JSContext, out: JSValue, item: JSValue, levels: f64, depth: u64, at: u64) fails { JsError } {
+    if item is .Object { id } && ctx.heap[id].array && levels > 0.0 {
+        if depth >= 128 { fail JsError { category: "RangeError", message: "Array nesting limit", offset: at } }
+        let length = ctx.heap[id].length
+        for i in 0..length {
+            ctx.job_step(at)?
+            if ctx.array_item(id,i,depth,at)? is .Some(v) { ctx.flatten_into(out,v,levels-1.0,depth+1,at)? }
+        }
+    } else { ctx.append_item(out,item,at)? }
+}
+
+fn JSContext.array_factory(mut ctx: JSContext, name: str, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
+    let out = ctx.allocate(true)
+    if name == "of" {
+        for value in args { ctx.append_item(out,value,at)? }
+        return out
+    }
+    let source = args.get_cloned(0) ?? JSValue.Undefined
+    let mapper = args.get_cloned(1) ?? JSValue.Undefined
+    let receiver = args.get_cloned(2) ?? JSValue.Undefined
+    if !(mapper is .Undefined) && kind(mapper) != "function" { fail JsError { message: "Expected callback", offset: at } }
+    if source is .Null || source is .Undefined { fail JsError { message: "Expected array source", offset: at } }
+    let id = ctx.object_id(source)
+    let iterable = source is .Text { .. } || (id < ctx.heap.len() && (ctx.heap[id].array || ctx.heap[id].generator))
+    let length = if iterable { 0.0 } else { integer(ctx.read_member(source,"length",depth,at)?) }
+    if length > 4294967295.0 { fail array_length_error(at) }
+    let cursor = Cursor { source: source.clone(), values: true, scope: 0 }
+    let index = 0u64
+    while iterable || index.to_f64() < length {
+        ctx.job_step(at)?
+        let value = JSValue.Undefined
+        if iterable {
+            if !cursor.advance(mut ctx,depth,at)? { break }
+            value = cursor.current.clone()
+        } else { value = ctx.read_member(source,"$index",depth,at)? }
+        if !(mapper is .Undefined) {
+            let mapped = try ctx.call_value(mapper,receiver,[value.clone(),num(index.to_f64())],depth+1,at)
+            if mapped is .Err(err) {
+                if !err.fatal {
+                    let closed = try cursor.close(mut ctx,depth,at)
+                    if closed is .Err(cleanup) && cleanup.fatal { fail cleanup.clone() }
+                }
+                fail err.clone()
+            }
+            if mapped is .Ok(v) { value = v.clone() }
+        }
+        ctx.append_item(out,value,at)?
+        index += 1
+    }
+    out
+}

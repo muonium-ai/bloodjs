@@ -181,6 +181,7 @@ pub fn JS_RunGC(mut ctx: JSContext, roots: Vec<JSValue>) -> GCStats {
     for i in ctx.job_head..ctx.jobs.len() {
         match ctx.jobs[i] {
             .React { source, reaction } => { marks.visit(.Object { id: source }); marks.reaction(reaction) }
+            .Import { target, .. } => marks.visit(.Object { id: target })
             .Assimilate { target, value, then } => {
                 marks.visit(.Object { id: target })
                 marks.value(value)
@@ -192,6 +193,9 @@ pub fn JS_RunGC(mut ctx: JSContext, roots: Vec<JSValue>) -> GCStats {
     marks.visit(.Object { id: ctx.regex_proto })
     for name in ctx.error_ctors.keys_view() {
         if ctx.error_ctors.lookup(name) is .Some(id) { marks.visit(.Object { id }) }
+    }
+    for key in ctx.module_pending.keys_view() {
+        if ctx.module_pending.lookup(key) is .Some(id) { marks.visit(.Object { id }) }
     }
     for key in ctx.module_errors.keys_view() {
         if ctx.module_errors.lookup(key) is .Some(err) && err.thrown is .Some(v) { marks.value(v) }
@@ -242,7 +246,7 @@ fn Marks.reaction(mut m: Marks, reaction: Reaction) {
         .Finally { callback } => m.value(callback)
         .Restore { original } => m.visit(.Object { id: original })
         .Gather { values, .. } => m.visit(.Object { id: values })
-        .Resume { state } => m.continuation(state)
-        .WrapStep { .. } | .GeneratorResume { .. } | .Race => {}
+        .Resume { state } | .ModuleResume { state, .. } => m.continuation(state)
+        .ImportReady | .WrapStep { .. } | .GeneratorResume { .. } | .Race => {}
     }
 }

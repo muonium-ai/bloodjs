@@ -1,0 +1,67 @@
+namespace bloodjs
+
+// Start independent siblings immediately. Only dependencies that actually
+// suspended delay an importer. DFS back edges have no active task yet.
+fn JSContext.start_module(mut ctx: JSContext, node: ModuleNode, waiting: Vec<u64>) fails { JsError } {
+    let entry = node.base-1
+    let state = Continuation { base: entry, frame: node.scope }
+    if waiting.is_empty() {
+        let _body = ctx.run_region(node.base,ctx.code[entry].target,0,node.scope,node.scope,mut state)?
+        if !state.paused { return }
+    }
+    let .Function { id } = ctx.store_function(entry,node.scope) else {
+        fail JsError { message: "Invalid module body", offset: 0, fatal: true }
+    }
+    state.function = id
+    let target = ctx.pending_promise()
+    ctx.module_pending.insert(node.key.clone(),target)
+    if state.paused { ctx.await_module(target,node.key,state)? }
+    else {
+        ctx.heap[target].pending = waiting.len()
+        for source in waiting {
+            ctx.subscribe(source,Reaction { target, action: .ModuleResume { key: node.key.clone(), state: state.clone() } })
+        }
+    }
+}
+
+fn JSContext.await_module(mut ctx: JSContext, target: u64, key: str, move state: Continuation) fails { JsError } {
+    let source = ctx.as_promise(state.value,0,0)?
+    state.value = .Undefined
+    ctx.subscribe(source,Reaction { target, action: .ModuleResume { key: key.clone(), state } })
+}
+
+fn JSContext.fail_module(mut ctx: JSContext, target: u64, key: str, err: JsError) fails { JsError } {
+    let _pending = ctx.module_pending.remove(key)
+    let _namespace = ctx.modules.remove(key)
+    let failure = ctx.evaluation_failure(key,err)
+    ctx.module_errors.insert(key.clone(),failure.clone())
+    ctx.reject_error(target,failure)?
+    // The internal completion is observed by JS_EvalModule or an import
+    // promise. Only the latter can be an unhandled script rejection.
+    let _observed = ctx.unhandled.remove(target)
+}
+
+fn JSContext.resume_module(mut ctx: JSContext, target: u64, key: str, saved: Continuation, value: JSValue, rejected: bool) fails { JsError } {
+    if ctx.heap[target].settled { return }
+    let state = saved.clone()
+    if state.regions.is_empty() {
+        if rejected {
+            ctx.fail_module(target,key,JsError { message: ctx.describe(value), thrown: .Some(value.clone()), offset: 0 })?
+            return
+        }
+        ctx.heap[target].pending -= 1
+        if ctx.heap[target].pending != 0 { return }
+    } else {
+        state.value = value.clone()
+        state.rejected = rejected
+    }
+    let entry = ctx.functions[state.function].entry
+    let scope = state.frame
+    state.base = entry
+    state.paused = false
+    let result = try ctx.run_region(entry+1,ctx.code[entry].target,0,scope,scope,mut state)
+    if result is .Err(err) { ctx.fail_module(target,key,err)?; return }
+    if state.paused { ctx.await_module(target,key,state)?; return }
+    let _pending = ctx.module_pending.remove(key)
+    if ctx.modules.lookup(key) is .Some(id) { ctx.settle(target,.Object { id },false) }
+}

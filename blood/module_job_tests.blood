@@ -1,0 +1,107 @@
+namespace bloodjs
+
+test "dynamic imports use the defining file and resolve once across collection" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("state.js","print('init');export let n=await 7;export function inc(){return ++n}")?
+        let ctx = JS_NewContext()
+        let _dead = JS_Eval(mut ctx,"(()=>1)")?
+        let _setup = JS_EvalScript(mut ctx,"function load(){return import('./state.js')}","app.js")?
+        let _start = JS_EvalScript(mut ctx,"let a=load();let b=load();a.then(x=>b.then(y=>print(x===y,x.inc(),y.n)));print('sync')","other/start.js")?
+        assert JS_TakeOutput(mut ctx) == "sync\n"
+        let _gc = JS_RunGC(mut ctx,[])
+        while JS_ExecuteModuleJob(mut ctx)? { let _step = JS_RunGC(mut ctx,[]) }
+        assert JS_TakeOutput(mut ctx) == "init\ntrue 8 8\n"
+        assert JS_TakeUnhandledRejections(mut ctx).is_empty()
+    }
+}
+
+test "suspended module graph retains waiting importers and pending finally through GC" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("data.js","export const x=await 4;try{print(await x)}finally{print(await 5)}")?
+        std.sys.write_text("entry.js","import {x} from './data.js';export const y=x+await 3")?
+        let ctx = JS_NewContext()
+        let _dead = JS_Eval(mut ctx,"(()=>0)")?
+        let _start = JS_Eval(mut ctx,"import('./entry.js').then(m=>print(m.y))")?
+        while JS_ExecuteModuleJob(mut ctx)? { let _step = JS_RunGC(mut ctx,[]) }
+        assert JS_TakeOutput(mut ctx) == "4\n5\n7\n"
+        assert JS_TakeUnhandledRejections(mut ctx).is_empty()
+    }
+}
+
+test "top level await starts sibling dependencies and waits for both" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("a.js","print('a');export let a=await 1;print(a)")?
+        std.sys.write_text("b.js","print('b');export let b=await 2;print(b)")?
+        std.sys.write_text("m.js","import {a} from './a.js';import {b} from './b.js';print(a+b);export default await (a+b)")?
+        let ctx = JS_NewContext()
+        let ns = JS_EvalModule(mut ctx,"m.js")?
+        assert JS_ToString(JS_GetProperty(ctx,ns,"default")) == "3"
+        assert JS_TakeOutput(mut ctx) == "a\nb\n1\n2\n3\n"
+    }
+}
+
+test "metadata is scoped to each module and forbidden in scripts" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("dep.js","export const metadata=import.meta")?
+        std.sys.write_text("m.js","import {metadata} from './dep.js';print(import.meta.main,metadata.main,import.meta===metadata);print(import.meta.url,metadata.url)")?
+        let ctx = JS_NewContext()
+        assert (try JS_Eval(mut ctx,"import.meta")).is_err()
+        let _ns = JS_EvalModule(mut ctx,"m.js")?
+        assert JS_TakeOutput(mut ctx) == "true false false\nfile://m.js file://dep.js\n"
+    }
+}
+
+test "rejected dependencies prevent parent evaluation and preserve the reason" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("bad.js","print('start');await Promise.reject({code:9})")?
+        std.sys.write_text("entry.js","import './bad.js';print('unexpected')")?
+        let ctx = JS_NewContext()
+        let first = try JS_EvalModule(mut ctx,"entry.js")
+        let .Err(err) = first else { assert false; return }
+        let _gc = JS_RunGC(mut ctx,[])
+        let again = try JS_EvalModule(mut ctx,"entry.js")
+        let .Err(repeated) = again else { assert false; return }
+        assert equal(err.thrown ?? JSValue.Undefined,repeated.thrown ?? JSValue.Undefined,false)
+        assert JS_TakeOutput(mut ctx) == "start\n"
+        assert JS_TakeUnhandledRejections(mut ctx).is_empty()
+    }
+}
+
+test "host can resume a stalled module without starting it twice" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("entry.js","print('start');export const x=await gate.promise")?
+        let ctx = JS_NewContext()
+        let _setup = JS_Eval(mut ctx,"let gate=Promise.withResolvers()")?
+        let stalled = try JS_EvalModule(mut ctx,"entry.js")
+        let .Err(err) = stalled else { assert false; return }
+        assert err.message.contains("Unsettled")
+        let _gc = JS_RunGC(mut ctx,[])
+        let _resolve = JS_Eval(mut ctx,"gate.resolve(42)")?
+        let ns = JS_EvalModule(mut ctx,"entry.js")?
+        assert JS_ToString(JS_GetProperty(ctx,ns,"x")) == "42"
+        assert JS_TakeOutput(mut ctx) == "start\n"
+    }
+}
+
+test "dynamic imports reject invalid options and missing filesystem access" {
+    let ctx = JS_NewContext()
+    let _start = JS_Eval(mut ctx,"import('./x.js',{with:{type:'binary'}}).catch(e=>print(e.name));import('./x.js').catch(e=>print(e.name))")?
+    JS_RunJobs(mut ctx)?
+    assert JS_TakeOutput(mut ctx) == "TypeError\nTypeError\n"
+    assert JS_TakeUnhandledRejections(mut ctx).is_empty()
+}
+
+test "string prefix suffix and containment methods observe positions" {
+    assert run_jobs("print('abc'.startsWith('b',1),'abc'.endsWith('b',2),'abc'.includes('a',1));try{'foo'.includes(/o/)}catch(e){print(e.name)}")? == "true true false\nTypeError\n"
+}
+
+test "dynamic import distinguishes syntax lookup and cached execution errors" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("invalid.js","let n = ;")?
+        std.sys.write_text("failed.js","await 0; missing()")?
+        std.sys.write_text("entry.js","let reason;for(let name of ['./invalid.js','./absent.js','./failed.js','./failed.js']){try{await import(name)}catch(e){print(e.name,reason===e);reason=e}}")?
+        let ctx = JS_NewContext()
+        let _entry = JS_EvalModule(mut ctx,"entry.js")?
+        assert JS_TakeOutput(mut ctx) == "SyntaxError false\nReferenceError false\nReferenceError false\nReferenceError true\n"
+    }
+}

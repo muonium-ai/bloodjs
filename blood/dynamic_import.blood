@@ -1,0 +1,65 @@
+namespace bloodjs
+
+fn module_path(origin: str, specifier: str, at: u64) -> str fails { JsError } {
+    if std.path.is_abs(specifier) { return std.path.normalize(specifier) }
+    if !specifier.starts_with("./") && !specifier.starts_with("../") {
+        fail JsError { category: "ReferenceError", offset: at, message: "Expected a local module path, got '$specifier'" }
+    }
+    let directory = (try std.path.parent(origin)).ok() ?? "."
+    std.path.normalize(std.path.join(directory,specifier))
+}
+
+fn JSContext.import_format(mut ctx: JSContext, path: str, options: JSValue, depth: u64, at: u64) -> str fails { JsError } {
+    if !(options is .Undefined) {
+        if ctx.object_id(options) >= ctx.heap.len() { fail JsError { message: "Invalid import options", offset: at } }
+        let attrs = ctx.read_member(options,"with",depth,at)?
+        if !(attrs is .Undefined) {
+            if ctx.object_id(attrs) >= ctx.heap.len() { fail JsError { message: "Invalid import attributes", offset: at } }
+            let keys = ctx.enumerable_keys(attrs,false)
+            if keys.len() > 1 { fail JsError { message: "Unsupported import attribute", offset: at } }
+            for key in keys {
+                if key != "type" { fail JsError { message: "Unsupported import attribute", offset: at } }
+                let value = ctx.read_member(attrs,key,depth,at)?
+                if value is .Text { s } && (s == "text" || s == "json") { return s.clone() }
+                fail JsError { message: "Unsupported module type", offset: at }
+            }
+        }
+    }
+    if path.ends_with(".json") { "json" } else { "js" }
+}
+
+fn JSContext.queue_import(mut ctx: JSContext, mut stack: Vec<JSValue>, origin: str, depth: u64, at: u64) fails { JsError } {
+    let options = pop_value(mut stack)?
+    let specifier = JS_ToString(pop_value(mut stack)?)
+    let target = ctx.pending_promise()
+    stack.push(.Object { id: target })
+    let format = try ctx.import_format(specifier,options,depth,at)
+    if format is .Err(err) { ctx.reject_error(target,err)?; return }
+    let path = try module_path(origin,specifier,at)
+    if path is .Err(err) { ctx.reject_error(target,err)?; return }
+    if path is .Ok(file) && format is .Ok(kind) {
+        ctx.jobs.push(.Import { target, path: file.clone(), format: kind.clone() })
+    }
+}
+
+pub fn JS_ExecuteModuleJob(mut ctx: JSContext) -> bool needs { std.sys.Fs } fails { JsError } {
+    if ctx.job_head == ctx.jobs.len() { return false }
+    if !(ctx.jobs[ctx.job_head] is .Import { .. }) { return JS_ExecutePendingJob(mut ctx)? }
+    if ctx.take_job()? is .Import { target, path, format } {
+        let result = try ctx.begin_module(path,format,false)
+        if result is .Err(err) { ctx.reject_error(target,err)? }
+        if result is .Ok(ns) {
+            if ctx.module_pending.lookup(module_key(path,format)) is .Some(pending) {
+                ctx.subscribe(pending,Reaction { target, action: .ImportReady })
+            } else { ctx.resolve_value(target,ns,0,0)? }
+        }
+    }
+    true
+}
+
+pub fn JS_RunModuleJobs(mut ctx: JSContext) needs { std.sys.Fs } fails { JsError } {
+    while ctx.job_head < ctx.jobs.len() {
+        JS_RunJobs(mut ctx,true)?
+        let _ran = JS_ExecuteModuleJob(mut ctx)?
+    }
+}

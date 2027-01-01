@@ -46,12 +46,14 @@ struct Object {
 }
 
 pub struct JSContext {
+    module_directory: str = ""
     generator_proto: u64 = 0
     promise_ctor: u64 = 0
     promise_proto: u64 = 0
     unhandled: Set<u64> = Set.new<u64>()
     jobs: Vec<Job> = []
     job_head: u64 = 0
+    module_pending: Map<str,u64> = Map.new<str,u64>()
     module_errors: Map<str,JsError> = Map.new<str,JsError>()
     modules: Map<str,u64> = Map.new<str,u64>()
     scopes: Vec<Scope> = []
@@ -126,13 +128,15 @@ pub fn JS_GetProperty(ctx: JSContext, obj: JSValue, key: str) -> JSValue {
             return ctx.scopes[b.scope].vars.lookup(b.name) ?? JSValue.Undefined
         }
         if ctx.heap[owner].array && key == "length" { return num(ctx.heap[owner].length.to_f64()) }
-        if ctx.heap[owner].fields.lookup(key) is .Some(v) { return v.clone() }
-        if owner != ARRAY_PROTO { return .Undefined }
-        return .ArrayMethod { id, name: key.clone() }
+        if ctx.heap[owner].fields.lookup(key) is .Some(v) {
+            if owner == ARRAY_PROTO && v is .ArrayMethod { name, .. } { return .ArrayMethod { id, name: name.clone() } }
+            return v.clone()
+        }
+        return .Undefined
     }
     if obj is .Text { s } {
         match key {
-            "match" | "search" | "replace" | "replaceAll" | "repeat" | "charAt" | "substring" | "split" | "indexOf" | "toUpperCase" | "toLowerCase" | "trim" =>
+            "match" | "search" | "replace" | "replaceAll" | "repeat" | "charAt" | "substring" | "split" | "indexOf" | "startsWith" | "endsWith" | "includes" | "toUpperCase" | "toLowerCase" | "trim" =>
                 { return .StringMethod { s: s.clone(), name: key.clone() } }
             _ => {}
         }
@@ -155,7 +159,7 @@ pub fn JS_SetProperty(mut ctx: JSContext, obj: JSValue, key: str, value: JSValue
     let id = ctx.object_id(obj)
     if id >= ctx.heap.len() || ctx.heap[id].module_namespace { return false }
     if ctx.heap[id].array {
-        if key == "length" { return false }
+        if key == "length" { return ctx.resize_array(id,number(value)) }
         if (try std.num.parse_u64(key)).ok() is .Some(index) {
             if index < 4294967295 && "$index" == key && index >= ctx.heap[id].length {
                 ctx.heap[id].length = index+1

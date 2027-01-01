@@ -17,6 +17,9 @@ make blood-release
 ./blood/bloodjs -m examples/hello_module.js
 ./blood/bloodjs blood/tests/modules/jobs.mjs
 ./blood/bloodjs blood/tests/modules/streams.mjs
+./blood/bloodjs blood/tests/modules/await.mjs
+./blood/bloodjs -e 'const a = [10, 2, 1]; print(a.toSorted((x,y) => x-y), a)'
+./blood/bloodjs -e 'import("./blood/tests/modules/counter.js").then(m => print(m.increment()))'
 ./blood/bloodjs -e 'async function twice(n) { return 2 * await n; } twice(21).then(print)'
 ./blood/bloodjs -e 'function* values() { yield 1; yield* [2, 3]; } for (let n of values()) print(n)'
 ./blood/bloodjs -e 'print([2,3,4].map(x => x*x).join(", "))'
@@ -31,7 +34,8 @@ File, standard input and `-e` modes print explicit script output. The
 zero-based source byte offset and exit with a nonzero status.
 Use `-m file` for a module or pass a file ending in `.mjs`. The CLI drains
 Promise jobs after successful evaluation and exits with a nonzero status
-if any rejections remain unhandled. Module imports can read local files.
+if any rejections remain unhandled. Both scripts and modules can read
+local files using dynamic imports. Run trusted code only.
 The optional leading `--gc-stats` flag collects after evaluation and reports
 before and after counts on standard error. Counts refer to live slots and
 bytecode instructions, not bytes.
@@ -58,10 +62,23 @@ the C implementation.
 `JS_EvalModule(mut ctx, path)?` requires `std.sys.Fs` and returns a namespace
 object. The context caches modules by normalized path and format, retaining
 live bindings and remembering evaluation failures across calls.
+The call processes jobs until top-level evaluation finishes. If the queue
+empties while evaluation is suspended, the host receives an unsettled
+top-level await error. After resolving the awaited Promise, the host can
+call `JS_EvalModule` again to resume the same evaluation.
+
+For a script loaded from a file, use `JS_EvalScript(mut ctx, source, path)?`
+so relative imports resolve from that file. `JS_Eval` resolves them from the
+working directory. To enable local file loading, use
+`JS_RunModuleJobs(mut ctx)?` or `JS_ExecuteModuleJob(mut ctx)?`. Both require
+`std.sys.Fs` and service the same FIFO queue as ordinary Promise jobs.
 
 Embedding hosts control when Promise callbacks run. After evaluating a
 script or module, call `JS_RunJobs(mut ctx)?` to drain the queue or
 `JS_ExecutePendingJob(mut ctx)?` to run one job (returns false when empty).
+These filesystem-free runners reject dynamic imports by default.
+`JS_RunJobs(mut ctx, true)?` stops before an import so a filesystem-enabled
+runner can take over.
 Jobs use the remaining instruction budget of the latest evaluation.
 After draining, `JS_TakeUnhandledRejections(mut ctx)` returns and clears
 the outstanding rejection reasons.
@@ -120,8 +137,9 @@ no Rust build. It extracts four functions from the sibling
 `tests/mquickjs/test_language.js` fixture to check updates, object
 operations, prototypes and arguments. It runs the full
 `tests/mquickjs/test_loop.js` fixture unchanged, including its eight
-exception tests, and the `test_json` and `test_regexp` functions from
-`test_builtin.js`. These include a 100-level JSON round trip and a pattern
+exception tests, and the `test_array`, `test_json` and `test_regexp` functions
+from `test_builtin.js`. These cover array mutation and stable sorting,
+a 100-level JSON round trip and a pattern
 with 10,000 nested groups. For the latter fixture the runner gives the C
 QuickJS reference process a 6,000,000-byte stack limit. BloodJS runs with
 its usual settings. To compare an existing release build, run
@@ -144,10 +162,31 @@ its usual settings. To compare an existing release build, run
   chains and `for…of` over arrays, strings and generators. `Object.keys`, `Object.values`
   and `Object.entries` enumerate own properties in numeric-index then
   insertion order.
+- [Arrays](blood/arrays.blood) support sparse literals, writable `length`,
+  `at`, `includes`, `indexOf`, `lastIndexOf`, `push`, `pop` and nested joins.
+  `includes` treats holes as `undefined` and can find `NaN`. Index searches
+  skip holes. Joining an array limits the result to 16 MiB of UTF-8 text.
+- [Array callbacks and factories](blood/array_callbacks.blood) include
+  `Array.from`, `Array.of`, `map`, `filter`, `forEach`, `every`, `some`,
+  `reduce`, `reduceRight`, `flat`, `flatMap` and the four `find` variants.
+  `Array.from` accepts synchronous generators, strings and array-like objects.
+- [Range operations](blood/array_ranges.blood) include `slice`, `splice`,
+  `shift`, `unshift`, `reverse`, `concat`, `fill` and `copyWithin`.
+  `toReversed`, `toSpliced`, `toSorted` and `with` produce dense copies.
+  [Stable sorting](blood/array_sort.blood) supports comparator functions
+  and orders explicit `undefined` entries before holes.
 - [Modules](blood/modules.blood) support static default, named, namespace
   and side-effect imports, re-exports, live bindings and cyclic dependencies.
   Use relative or absolute file paths. Import attributes support
   `with { type: "json" }` and `with { type: "text" }`.
+- [Dynamic imports](blood/dynamic_import.blood) return Promises and accept
+  an options object such as `{ with: { type: "json" } }`. Concurrent imports
+  share evaluation and namespace identity. Each module has its own
+  `import.meta` with `main` and `url`. The CLI uses `PWD` for relative file
+  URLs. Embedded hosts can pass absolute paths for absolute URLs.
+- [Top-level await](blood/module_jobs.blood) and top-level `for await…of`
+  run in modules. Independent dependencies can start while another
+  dependency is suspended. Importers wait for their dependencies.
 - [Promises](blood/promises.blood) support synchronous executors, thenable
   adoption, FIFO callbacks, `then`, `catch`, `finally`, `resolve`, `reject`,
   `withResolvers`, `all`, `allSettled` and `race`. The combinators accept
@@ -198,8 +237,8 @@ its usual settings. To compare an existing release build, run
   arrays and selected string, array, Math and console operations.
   `String.prototype.repeat` limits the result to 16 MiB of UTF-8 text.
 
-This is a subset of JavaScript. Missing features include dynamic import,
-`import.meta`, package resolution, top-level await, custom iterator protocols,
+This is a subset of JavaScript. Missing features include package resolution,
+network imports, `import.meta.resolve`, custom iterator protocols,
 `Promise.any`, Promise subclassing, timers, private members, `extends null`,
 BigInt and most standard library and QuickJS host APIs.
 Hoisting, automatic semicolon insertion, assignment targets, coercion,

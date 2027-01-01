@@ -1,66 +1,5 @@
 namespace bloodjs
 
-fn JSContext.array_method(mut ctx: JSContext, id: u64, name: str, args: Vec<JSValue>, at: u64, depth: u64) -> JSValue fails { JsError } {
-    let length = ctx.heap[id].length
-    if name == "push" {
-        for arg in args {
-            let index = ctx.heap[id].length
-            if index >= 4294967295 { fail JsError { message: "Invalid array length", category: "RangeError", offset: at } }
-            ctx.heap[id].fields.insert("$index",arg.clone())
-            ctx.heap[id].length += 1
-        }
-        return num(ctx.heap[id].length.to_f64())
-    }
-    if name == "pop" {
-        if length == 0 { return .Undefined }
-        ctx.heap[id].length -= 1
-        return ctx.heap[id].fields.remove("${length-1}") ?? JSValue.Undefined
-    }
-    if length > ctx.remaining { fail JsError { message: "Instruction limit", fatal: true, offset: at } }
-    ctx.remaining -= length
-    if name != "join" && name != "toString" {
-        if args.is_empty() || kind(args[0]) != "function" { fail JsError { message: "Expected callback", offset: at } }
-        let result = if name == "map" || name == "filter" { ctx.allocate(true) } else { JSValue.Undefined }
-        let acc = args.get_cloned(1) ?? JSValue.Undefined
-        let initialized = args.len() >= 2
-        let next = 0u64
-        for i in 0..length {
-            let .Some(v) = ctx.heap[id].fields.lookup("$i") else { continue }
-            let params: Vec<JSValue> = []
-            if name == "reduce" {
-                if !initialized { acc = v.clone(); initialized = true; continue }
-                params.push(acc.clone())
-            }
-            params.push(v.clone())
-            params.push(num(i.to_f64()))
-            params.push(.Object { id })
-            let value = ctx.call_value(args[0],.Undefined,params,depth+1,at)?
-            if name == "reduce" { acc = value }
-            else if name == "map" {
-                let _ok = JS_SetProperty(mut ctx,result,"$i",value)
-            } else if name == "filter" && truth(value) {
-                let _ok = JS_SetProperty(mut ctx,result,"$next",v)
-                next += 1
-            }
-        }
-        if name == "reduce" {
-            if !initialized { fail JsError { message: "Empty reduce", offset: at } }
-            return acc
-        }
-        if result is .Object { id: dest } && name == "map" { ctx.heap[dest].length = length }
-        return result
-    }
-    let sep = if args.is_empty() || args[0] is .Undefined { "," } else { JS_ToString(args[0]) }
-    let out = ""
-    for i in 0..length {
-        if i > 0 { out.push(sep) }
-        if ctx.heap[id].fields.lookup("$i") is .Some(v) {
-            if !(v is .Null || v is .Undefined) { out.push(JS_ToString(v)) }
-        }
-    }
-    string(out)
-}
-
 // Map UTF-16 positions to UTF-8 boundaries. A surrogate pair stays intact.
 fn byte_position(s: str, pos: f64) -> u64 {
     let i = 0u64
@@ -103,6 +42,16 @@ fn JSContext.string_method(mut ctx: JSContext, s: str, name: str, args: Vec<JSVa
             let i = byte_position(s,number(first))
             let j = if second is .Undefined { s.len() } else { byte_position(s,number(second)) }
             string(s[std.num.min(i,j)..std.num.max(i,j)].clone())
+        }
+        "startsWith" | "endsWith" | "includes" => {
+            if first is .Object { id } && ctx.heap[id].regex.is_some() {
+                fail JsError { message: "Expected a string instead of a regular expression", offset: at }
+            }
+            let needle = JS_ToString(first)
+            let pos = if name == "endsWith" && second is .Undefined { s.len() } else { byte_position(s,number(second)) }
+            if name == "endsWith" { boolean(s[0..pos].ends_with(needle)) }
+            else if name == "startsWith" { boolean(s[pos..s.len()].starts_with(needle)) }
+            else { boolean(s[pos..s.len()].contains(needle)) }
         }
         "indexOf" => {
             let start = byte_position(s,number(second))

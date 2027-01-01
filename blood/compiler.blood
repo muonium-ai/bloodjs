@@ -21,6 +21,7 @@ fn is_generator(form: FunctionKind) -> bool {
 }
 
 enum Op {
+    Import { origin: str },
     Suspend, Yield, Delegate, AsyncDelegate, AsyncOpen, AsyncNext, AsyncRead, AsyncClose,
     Regex { pattern: Pattern },
     DeclareVar { name: str }, Enumerate { values: bool }, Advance, Current, CloseIterator,
@@ -42,6 +43,8 @@ struct Loop {
     exits: Vec<u64> = []
 }
 struct Parser {
+    origin: str = ""
+    module: bool = false
     loops: Vec<Loop> = []
     blocks: u64 = 0
     loop_base: u64 = 0
@@ -111,6 +114,22 @@ fn Parser.primary(mut p: Parser) fails { JsError } {
         let compiled = pattern.clone()
         p.pos += 1
         p.emit(.Regex { pattern: compiled })
+    } else if p.eat("import") {
+        if construct { fail p.error_at("Cannot construct import") }
+        if p.eat(".") {
+            if !p.module { fail p.error_at("import.meta requires a module") }
+            p.expect("meta")?
+            p.emit(.Load { name: "#meta" })
+        } else {
+            p.expect("(")?
+            p.expr(1)?
+            if p.eat(",") && p.peek() != ")" {
+                p.expr(1)?
+                let _trailing = p.eat(",")
+            } else { p.emit(.Push { value: .Undefined }) }
+            p.expect(")")?
+            p.emit(.Import { origin: p.origin.clone() })
+        }
     } else if p.eat("super") {
         if construct || p.enclosing is .Ordinary || p.enclosing is .AsyncFunction || p.enclosing is .Generator || p.enclosing is .AsyncGenerator { fail p.error_at("Invalid super") }
         if p.peek() == "(" {
@@ -159,7 +178,7 @@ fn Parser.primary(mut p: Parser) fails { JsError } {
             if p.code[p.code.len()-1].op is .Get { p.code[p.code.len()-1].op = .Delete }
             else { fail p.error_at("Expected property after delete") }
         } else { p.update(start,t,true)? }
-    } else if t == "+" || t == "-" || t == "!" || t == "typeof" {
+    } else if t == "+" || t == "-" || t == "!" || t == "void" || t == "typeof" {
         p.pos += 1
         p.expr(10)?
         p.emit(.Unary { op: t })
@@ -170,6 +189,19 @@ fn Parser.primary(mut p: Parser) fails { JsError } {
         p.emit(.New { array })
         let index = 0u64
         while !p.eat(end) {
+            if array && p.eat(",") {
+                index += 1
+                // An elision has no property. Only a trailing hole needs
+                // an explicit length, as a later element grows the array.
+                if p.peek() == "]" {
+                    p.emit(.Dup)
+                    p.emit(.Push { value: string("length") })
+                    p.emit(.Push { value: num(index.to_f64()) })
+                    p.emit(.LiteralSet)
+                    p.emit(.Drop)
+                }
+                continue
+            }
             p.emit(.Dup)
             let key = "$index"
             let accessor = ""

@@ -14,11 +14,16 @@ pub fn main() fails { std.sys.IoError, std.Malformed, JsError } {
             else if args.is_empty() { std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()? }
             else { fail JsError { message: "Usage: bloodjs [--gc-stats] [-e script | -p file | -m module | file]", offset: 0 } }
         let ctx = JS_NewContext()
-        let result = if module { try JS_EvalModule(mut ctx,source) } else { try JS_Eval(mut ctx,source) }
+        let path = if module || show || args.len() == 1 { args[args.len()-1].clone() } else { "<eval>" }
+        ctx.module_directory = std.sys.Env.var("PWD") ?? ""
+        let origin = std.path.normalize(path)
+        let result = if module { try JS_EvalModule(mut ctx,origin) }
+            else if show || args.len() == 1 { try JS_EvalScript(mut ctx,source,origin) }
+            else { try JS_Eval(mut ctx,source) }
         std.sys.Stdio.write_out(JS_TakeOutput(mut ctx))?
         if show && result is .Ok(v) { std.sys.Stdio.write_out("${JS_ToString(v)}\n")? }
         if result.is_ok() {
-            let drained = try JS_RunJobs(mut ctx)
+            let drained = try JS_RunModuleJobs(mut ctx)
             std.sys.Stdio.write_out(JS_TakeOutput(mut ctx))?
             if drained is .Err(err) { result = .Err(err.clone()) }
             else {

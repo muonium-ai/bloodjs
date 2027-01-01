@@ -1,0 +1,149 @@
+namespace bloodjs
+
+// Read in reverse when the destination overlaps a source to its left.
+// Moving a missing property deletes the corresponding destination index.
+fn JSContext.array_copy(mut ctx: JSContext, src: u64, start: u64, dst: u64, target: u64, count: u64, depth: u64, at: u64) fails { JsError } {
+    let backwards = src == dst && start < target && target < start+count
+    for k in 0..count {
+        ctx.job_step(at)?
+        let offset = if backwards { count-k-1 } else { k }
+        let item = ctx.array_item(src,start+offset,depth,at)?
+        ctx.put_item(dst,target+offset,item,depth,at)?
+    }
+}
+
+fn JSContext.array_slice(mut ctx: JSContext, id: u64, start: u64, count: u64, depth: u64, at: u64) -> JSValue fails { JsError } {
+    let result = ctx.allocate(true)
+    let dst = ctx.object_id(result)
+    ctx.array_copy(id,start,dst,0,count,depth,at)?
+    ctx.heap[dst].length = count
+    result
+}
+
+fn JSContext.array_range(mut ctx: JSContext, id: u64, name: str, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
+    let length = ctx.heap[id].length
+    let obj = JSValue.Object { id }
+    if name == "concat" {
+        let result = ctx.array_slice(id,0,length,depth,at)?
+        let dst = ctx.object_id(result)
+        for item in args {
+            if item is .Object { id: src } && ctx.heap[src].array {
+                let target = ctx.heap[dst].length
+                let n = ctx.heap[src].length
+                if target+n > 4294967295 { fail array_length_error(at) }
+                ctx.array_copy(src,0,dst,target,n,depth,at)?
+                ctx.heap[dst].length = target+n
+            } else { ctx.append_item(result,item,at)? }
+        }
+        return result
+    }
+    if name == "reverse" {
+        for i in 0..length/2 {
+            ctx.job_step(at)?
+            let j = length-i-1
+            let a = ctx.array_item(id,i,depth,at)?
+            let b = ctx.array_item(id,j,depth,at)?
+            ctx.put_item(id,i,b,depth,at)?
+            ctx.put_item(id,j,a,depth,at)?
+        }
+        return obj
+    }
+    let offset = if name == "slice" { 0u64 } else { 1u64 }
+    let start = array_position(args.get_cloned(offset) ?? JSValue.Undefined,length)
+    let end = args.get_cloned(offset+1) ?? JSValue.Undefined
+    let stop = if end is .Undefined { length } else { array_position(end,length) }
+    let count = std.num.max(start,stop)-start
+    if name == "slice" { return ctx.array_slice(id,start,count,depth,at)? }
+    let first = args.get_cloned(0) ?? JSValue.Undefined
+    if name == "fill" {
+        for i in start..start+count {
+            ctx.job_step(at)?
+            ctx.write_member(obj,"$i",first,depth,at)?
+        }
+    } else {
+        let target = array_position(first,length)
+        ctx.array_copy(id,start,id,target,std.num.min(count,length-target),depth,at)?
+    }
+    obj
+}
+
+@derive(Copy)
+struct SpliceRange { start: u64, count: u64, skip: u64, added: u64, size: u64 }
+
+fn splice_range(length: u64, name: str, args: Vec<JSValue>, at: u64) -> SpliceRange fails { JsError } {
+    let start = 0u64
+    let count = 0u64
+    let skip = args.len()
+    if name == "unshift" { skip = 0 }
+    else if name == "shift" { count = std.num.min(1u64,length) }
+    else if !args.is_empty() {
+        start = array_position(args[0],length)
+        count = length-start
+        if args.len() > 1 {
+            let requested = integer(args[1])
+            if requested <= 0.0 { count = 0 }
+            else if requested < count.to_f64() { count = requested.to_u64() }
+            skip = 2
+        }
+    }
+    let added = args.len()-skip
+    let size = length-count+added
+    if size > 4294967295 { fail array_length_error(at) }
+    SpliceRange { start, count, skip, added, size }
+}
+
+fn JSContext.array_splice(mut ctx: JSContext, id: u64, name: str, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
+    let length = ctx.heap[id].length
+    let range = splice_range(length,name,args,at)?
+    let start = range.start
+    let count = range.count
+    let added = range.added
+    let skip = range.skip
+    let size = range.size
+    let removed = ctx.array_slice(id,start,count,depth,at)?
+    if added != count {
+        ctx.array_copy(id,start+count,id,start+added,length-start-count,depth,at)?
+        if size < length {
+            for i in size..length { let _deleted = ctx.heap[id].fields.remove("$i") }
+        }
+    }
+    for i in 0..added { ctx.write_member(.Object { id },"${start+i}",args[skip+i],depth,at)? }
+    ctx.heap[id].length = size
+    if name == "shift" { return JS_GetProperty(ctx,removed,"0") }
+    if name == "unshift" { return num(size.to_f64()) }
+    removed
+}
+
+// Copying methods create a dense result. Avoid reading replaced or
+// deleted entries because those reads could invoke inherited getters.
+fn JSContext.array_copying(mut ctx: JSContext, id: u64, name: str, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
+    let length = ctx.heap[id].length
+    let first = args.get_cloned(0) ?? JSValue.Undefined
+    let range = SpliceRange { start: length, count: 0, skip: 0, added: 0, size: length }
+    if name == "toSpliced" { range = splice_range(length,name,args,at)? }
+    if name == "with" {
+        let pos = integer(first)
+        if pos < -length.to_f64() || pos >= length.to_f64() {
+            fail JsError { category: "RangeError", message: "Array index out of range", offset: at }
+        }
+        range = SpliceRange { start: array_position(first,length), count: 1, skip: 1, added: 1, size: length }
+    }
+    if name == "toSorted" && !(first is .Undefined) && kind(first) != "function" {
+        fail JsError { message: "Expected comparator", offset: at }
+    }
+    let out = ctx.allocate(true)
+    for i in 0..range.size {
+        ctx.job_step(at)?
+        if i >= range.start && i < range.start+range.added {
+            let value = args.get_cloned(range.skip+i-range.start) ?? JSValue.Undefined
+            ctx.append_item(out,value,at)?
+        } else {
+            let source = if name == "toReversed" { length-i-1 }
+                else if i < range.start { i } else { i+range.count-range.added }
+            let value = ctx.read_member(.Object { id },"$source",depth,at)?
+            ctx.append_item(out,value,at)?
+        }
+    }
+    if name == "toSorted" { return ctx.array_sort(ctx.object_id(out),first,depth,at)? }
+    out
+}

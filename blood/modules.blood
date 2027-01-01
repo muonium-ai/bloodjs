@@ -12,6 +12,7 @@ struct ModuleNode {
     base: u64 = 0
 }
 struct ModuleGraph {
+    main: bool = false
     ids: Map<str,u64> = Map.new<str,u64>()
     nodes: Vec<ModuleNode> = []
     order: Vec<u64> = []
@@ -30,14 +31,24 @@ fn ModuleGraph.load(mut graph: ModuleGraph, mut ctx: JSContext, path: str, forma
         graph.nodes.push(ModuleNode { key, namespace_id: ns, scope: 0, source: ModuleSource {}, cached: true })
         return id
     }
-    let .Some(text) = (try std.sys.Fs.read_text(path)).ok() else { fail module_error(0,"Cannot read module '$path'") }
+    let .Some(text) = (try std.sys.Fs.read_text(path)).ok() else { fail JsError { category: "ReferenceError", offset: 0, message: "Cannot read module '$path'" } }
     let scope = ctx.enter(Scope { captured: true, module_scope: true })
     ctx.scopes[scope].vars.insert("this",.Undefined)
     let ns = ctx.store_object(Object { array: false, module_namespace: true })
     let source = ModuleSource {}
     if format == "js" {
-        let parsed = try parse_module(text)
-        if parsed is .Err(err) { fail module_failure(key,err) }
+        let meta = ctx.with_proto(NO_OBJECT)
+        let file = if std.path.is_abs(path) || ctx.module_directory.is_empty() { path.clone() } else { std.path.normalize(std.path.join(ctx.module_directory,path)) }
+        let _url = JS_SetProperty(mut ctx,meta,"url",string("file://$file"))
+        let _main = JS_SetProperty(mut ctx,meta,"main",boolean(graph.main && id == 0))
+        ctx.scopes[scope].vars.insert("#meta",meta)
+        let _fixed = ctx.scopes[scope].fixed.insert("#meta")
+        let parsed = try parse_module(text,path)
+        if parsed is .Err(err) {
+            let failure = module_failure(key,err)
+            failure.category = "SyntaxError"
+            fail failure
+        }
         if parsed is .Ok(compiled) { source = compiled.clone() }
     } else {
         let value = string(text)
@@ -53,14 +64,9 @@ fn ModuleGraph.load(mut graph: ModuleGraph, mut ctx: JSContext, path: str, forma
     }
     // Register the node before descending so back edges refer to the same scope.
     graph.nodes.push(ModuleNode { key, namespace_id: ns, scope, source })
-    let directory = (try std.path.parent(path)).ok() ?? "."
     for i in 0..graph.nodes[id].source.requests.len() {
         let request = graph.nodes[id].source.requests[i].clone()
-        if !request.path.starts_with("./") && !request.path.starts_with("../") && !std.path.is_abs(request.path) {
-            fail module_error(request.at,"Expected a local module path, got '${request.path}'")
-        }
-        let child = if std.path.is_abs(request.path) { std.path.normalize(request.path) }
-            else { std.path.normalize(std.path.join(directory,request.path)) }
+        let child = module_path(path,request.path,request.at)?
         let dependency = graph.load(mut ctx,child,request.format,depth+1)?
         graph.nodes[id].dependencies.push(dependency)
     }
@@ -170,12 +176,28 @@ fn ModuleGraph.link(graph: ModuleGraph, mut ctx: JSContext) fails { JsError } {
 }
 
 pub fn JS_EvalModule(mut ctx: JSContext, path: str) -> JSValue needs { std.sys.Fs } fails { JsError } {
-    let graph = ModuleGraph {}
     ctx.remaining = 1000000
-    let entry = graph.load(mut ctx,std.path.normalize(path),"js",0)?
+    let file = std.path.normalize(path)
+    let key = module_key(file,"js")
+    let ns = ctx.begin_module(file,"js",true)?
+    while ctx.module_pending.contains(key) {
+        if !JS_ExecuteModuleJob(mut ctx)? {
+            fail JsError { message: "Unsettled top-level await in $file", offset: 0 }
+        }
+    }
+    if ctx.module_errors.lookup(key) is .Some(err) { fail err.clone() }
+    ns
+}
+
+fn JSContext.begin_module(mut ctx: JSContext, path: str, format: str, main: bool) -> JSValue needs { std.sys.Fs } fails { JsError } {
+    let graph = ModuleGraph { main }
+    let entry = graph.load(mut ctx,path,format,0)?
     graph.link(mut ctx)?
     for id in graph.order {
         let scope = graph.nodes[id].scope
+        // A suspended body uses the same relocatable code range as a closure.
+        let end = ctx.code.len()+1+graph.nodes[id].source.code.len()
+        ctx.code.push(Instruction { op: .Jump, at: 0, target: end })
         let base = ctx.install_code(graph.nodes[id].source.code)
         graph.nodes[id].base = base
         for fn_range in graph.nodes[id].source.functions {
@@ -184,9 +206,15 @@ pub fn JS_EvalModule(mut ctx: JSContext, path: str) -> JSValue needs { std.sys.F
     }
     for id in graph.order {
         let node = graph.nodes[id]
-        let result = try ctx.region(node.base,node.base+node.source.code.len(),0,node.scope,node.scope)
+        let waiting: Vec<u64> = []
+        for child in node.dependencies {
+            if ctx.module_pending.lookup(graph.nodes[child].key) is .Some(target) {
+                waiting.push(target)
+            }
+        }
+        let result = try ctx.start_module(node,waiting)
         if result is .Err(err) {
-            let failure = module_failure(node.key,err)
+            let failure = ctx.evaluation_failure(node.key,err)
             graph.remember_failure(mut ctx,id,failure)
             fail failure
         }
@@ -206,6 +234,13 @@ fn JSContext.in_module(ctx: JSContext, scope: u64) -> bool {
         i = ctx.scopes[i].parent
     }
     false
+}
+
+// Materialize built-in errors once so subsequent imports see the same object.
+fn JSContext.evaluation_failure(mut ctx: JSContext, key: str, err: JsError) -> JsError {
+    let failure = module_failure(key,err)
+    if !err.fatal && err.thrown.is_none() { failure.thrown = .Some(ctx.make_error(err.category,err.message)) }
+    failure
 }
 
 fn module_failure(key: str, err: JsError) -> JsError {

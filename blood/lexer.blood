@@ -132,7 +132,7 @@ fn regex_allowed(tokens: Vec<Token>) -> bool {
     if tokens[n].literal { return false }
     match tokens[n].text {
         "(" | "[" | "{" | "," | ":" | ";" | "?" | "=" | "=>" | "return" | "throw" |
-        "case" | "yield" | "await" | "default" | "typeof" | "!" | "&&" | "||" | "+" | "-" | "*" | "/" | "%" |
+        "case" | "yield" | "await" | "default" | "typeof" | "void" | "!" | "&&" | "||" | "+" | "-" | "*" | "/" | "%" |
         "==" | "===" | "!=" | "!==" | "<" | ">" | "<=" | ">=" | "+=" | "-=" => true
         _ => false
     }

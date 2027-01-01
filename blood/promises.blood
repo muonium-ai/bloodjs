@@ -1,6 +1,8 @@
 namespace bloodjs
 
 enum Action {
+    ImportReady
+    ModuleResume { key: str, state: Continuation }
     WrapStep { done: bool }
     GeneratorResume { returning: bool }
     Resume { state: Continuation }
@@ -13,6 +15,7 @@ enum Action {
 
 struct Reaction { target: u64, action: Action }
 enum Job {
+    Import { target: u64, path: str, format: str }
     React { source: u64, reaction: Reaction }
     Assimilate { target: u64, value: JSValue, then: JSValue }
 }
@@ -170,11 +173,16 @@ fn JSContext.react(mut ctx: JSContext, source: u64, reaction: Reaction) fails { 
             let method = if rejected { "throw" } else if returning { "return" } else { "next" }
             ctx.pump_generator(target,method,value,0,0)?
         }
+        .ModuleResume { key, state } => ctx.resume_module(target,key,state,value,rejected)?
         .Resume { state } => {
             let saved = state.clone()
             saved.rejected = rejected
             saved.value = value
             ctx.run_async(target,saved,0)?
+        }
+        .ImportReady => {
+            if rejected { ctx.settle(target,value,true) }
+            else { ctx.resolve_value(target,value,0,0)? }
         }
         .Race => ctx.settle(target,value,rejected)
         .Gather { values, index, settled } => {
@@ -228,6 +236,16 @@ fn JSContext.job_step(mut ctx: JSContext, at: u64) fails { JsError } {
 
 pub fn JS_ExecutePendingJob(mut ctx: JSContext) -> bool fails { JsError } {
     if ctx.job_head == ctx.jobs.len() { return false }
+    let job = ctx.take_job()?
+    match job {
+        .React { source, reaction } => ctx.react(source,reaction)?
+        .Assimilate { target, value, then } => ctx.run_executor(target,then,value,0,0)?
+        .Import { target, .. } => ctx.reject_error(target,JsError { message: "Dynamic import requires a module job runner", offset: 0 })?
+    }
+    true
+}
+
+fn JSContext.take_job(mut ctx: JSContext) -> Job fails { JsError } {
     ctx.job_step(0)?
     let job = ctx.jobs[ctx.job_head].clone()
     ctx.job_head += 1
@@ -236,15 +254,14 @@ pub fn JS_ExecutePendingJob(mut ctx: JSContext) -> bool fails { JsError } {
         ctx.jobs = ctx.jobs.slice(ctx.job_head,ctx.jobs.len())
         ctx.job_head = 0
     }
-    match job {
-        .React { source, reaction } => ctx.react(source,reaction)?
-        .Assimilate { target, value, then } => ctx.run_executor(target,then,value,0,0)?
-    }
-    true
+    job
 }
 
-pub fn JS_RunJobs(mut ctx: JSContext) fails { JsError } {
-    while JS_ExecutePendingJob(mut ctx)? {}
+pub fn JS_RunJobs(mut ctx: JSContext, defer_imports: bool = false) fails { JsError } {
+    while ctx.job_head < ctx.jobs.len() {
+        if defer_imports && ctx.jobs[ctx.job_head] is .Import { .. } { return }
+        let _ran = JS_ExecutePendingJob(mut ctx)?
+    }
 }
 
 // Hosts check after draining jobs so later reactions can still handle a rejection.

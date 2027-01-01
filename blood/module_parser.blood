@@ -115,12 +115,17 @@ fn Parser.module_export_list(mut p: Parser, mut m: ModuleSource) fails { JsError
     p.module_request(mut m,names,star)?
 }
 
-fn parse_module(source: str) -> ModuleSource fails { JsError } {
-    let p = Parser { tokens: lex(source)? }
+fn parse_module(source: str, path: str = "") -> ModuleSource fails { JsError } {
+    let p = Parser { tokens: lex(source)?, origin: path.clone(), module: true, in_async: true }
     let m = ModuleSource {}
     while p.peek() != "" {
         let at = p.tokens[p.pos].at
-        if p.eat("import") { p.module_import(mut m)?; continue }
+        if p.peek() == "import" && (p.tokens[p.pos+1].literal ||
+            (p.tokens[p.pos+1].text != "(" && p.tokens[p.pos+1].text != ".")) {
+            p.pos += 1
+            p.module_import(mut m)?
+            continue
+        }
         let exported = p.eat("export")
         if exported && (p.peek() == "{" || p.peek() == "*") { p.module_export_list(mut m)?; continue }
         let default_export = exported && p.eat("default")

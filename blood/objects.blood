@@ -25,7 +25,18 @@ fn JSContext.init_objects(mut ctx: JSContext) {
     for key in ["create","getPrototypeOf","hasOwn","keys","values","entries"] {
         ctx.heap[ctx.object_ctor].fields.insert(key.clone(),.Native { name: key.clone() })
     }
-    ctx.heap[ctx.array_ctor].fields.insert("isArray",.Native { name: "isArray" })
+    for name in [
+        "push","pop","toString","join","map","reduce","reduceRight",
+        "filter","forEach","every","some","find","findIndex","findLast",
+        "findLastIndex","at","indexOf","lastIndexOf","includes","slice","concat",
+        "reverse","shift","unshift","splice","sort","fill","copyWithin",
+        "flat","flatMap","with","toSorted","toReversed","toSpliced"
+    ] {
+        ctx.heap[ARRAY_PROTO].fields.insert(name.clone(),.ArrayMethod { id: ARRAY_PROTO, name: name.clone() })
+    }
+    for name in ["isArray","of","from"] {
+        ctx.heap[ctx.array_ctor].fields.insert(name.clone(),.Native { name: name.clone() })
+    }
     ctx.heap[OBJECT_PROTO].fields.insert("hasOwnProperty",.Native { name: "hasOwnProperty" })
 }
 
@@ -45,12 +56,7 @@ fn JSContext.object_id(ctx: JSContext, value: JSValue) -> u64 {
 fn JSContext.owns(ctx: JSContext, id: u64, key: str) -> bool {
     if id >= ctx.heap.len() { return false }
     if ctx.heap[id].getters.contains(key) || ctx.heap[id].setters.contains(key) { return true }
-    if ctx.heap[id].fields.contains(key) || (ctx.heap[id].array && key == "length") { return true }
-    if id != ARRAY_PROTO { return false }
-    match key {
-        "push" | "pop" | "toString" | "join" | "map" | "reduce" | "filter" | "forEach" => true
-        _ => false
-    }
+    ctx.heap[id].fields.contains(key) || (ctx.heap[id].array && key == "length")
 }
 
 fn JSContext.owner(ctx: JSContext, id: u64, key: str) -> u64 {
@@ -154,7 +160,10 @@ fn JSContext.write_from(mut ctx: JSContext, base: u64, obj: JSValue, key: str, v
         }
         if ctx.heap[id].getters.contains(key) { fail JsError { message: "Read-only property", offset: at } }
     }
-    if !JS_SetProperty(mut ctx,obj,key,v) { fail JsError { message: "Cannot set property", offset: at } }
+    if !JS_SetProperty(mut ctx,obj,key,v) {
+        if key == "length" && base < ctx.heap.len() && ctx.heap[base].array { fail array_length_error(at) }
+        fail JsError { message: "Cannot set property", offset: at }
+    }
 }
 
 fn JSContext.link_class(mut ctx: JSContext, mut stack: Vec<JSValue>, members: Vec<Member>, ctor: u64, parent: JSValue, implicit: bool, at: u64) fails { JsError } {

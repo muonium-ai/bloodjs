@@ -1,0 +1,140 @@
+namespace bloodjs
+
+fn array_length_error(at: u64) -> JsError {
+    JsError { message: "Invalid array length", category: "RangeError", offset: at }
+}
+
+// Length can span the entire uint32 range. Truncate only present indices,
+// preserving named properties and noncanonical keys such as "01".
+fn JSContext.resize_array(mut ctx: JSContext, id: u64, n: f64) -> bool {
+    if !(n >= 0.0 && n <= 4294967295.0 && n == std.f64.trunc(n)) { return false }
+    let size = n.to_u64()
+    if size < ctx.heap[id].length {
+        let keys = ctx.heap[id].fields.keys_view().to_vec()
+        for key in keys {
+            if (try std.num.parse_u64(key)).ok() is .Some(i) && i >= size && i < 4294967295 && "$i" == key {
+                let _old = ctx.heap[id].fields.remove(key)
+            }
+        }
+    }
+    ctx.heap[id].length = size
+    true
+}
+
+fn integer(v: JSValue) -> f64 {
+    let n = number(v)
+    if std.f64.is_nan(n) { 0.0 } else { std.f64.trunc(n) }
+}
+
+fn array_position(v: JSValue, length: u64) -> u64 {
+    let n = integer(v)
+    if n <= -length.to_f64() { return 0 }
+    if n < 0.0 { return length-(-n).to_u64() }
+    if n >= length.to_f64() { return length }
+    n.to_u64()
+}
+
+fn JSContext.array_item(mut ctx: JSContext, id: u64, i: u64, depth: u64, at: u64) -> Option<JSValue> fails { JsError } {
+    let key = "$i"
+    if ctx.owner(id,key) == NO_OBJECT { return .None }
+    .Some(ctx.read_member(.Object { id },key,depth,at)?)
+}
+
+fn JSContext.put_item(mut ctx: JSContext, id: u64, i: u64, item: Option<JSValue>, depth: u64, at: u64) fails { JsError } {
+    if item is .Some(v) { ctx.write_member(.Object { id },"$i",v,depth,at)? }
+    else { let _removed = ctx.heap[id].fields.remove("$i") }
+}
+
+fn JSContext.append_item(mut ctx: JSContext, dest: JSValue, value: JSValue, at: u64) fails { JsError } {
+    let id = ctx.object_id(dest)
+    let i = ctx.heap[id].length
+    if i >= 4294967295 { fail array_length_error(at) }
+    let _set = JS_SetProperty(mut ctx,dest,"$i",value)
+}
+
+fn JSContext.array_method(mut ctx: JSContext, id: u64, name: str, args: Vec<JSValue>, at: u64, depth: u64) -> JSValue fails { JsError } {
+    let length = ctx.heap[id].length
+    let obj = JSValue.Object { id }
+    let first = args.get_cloned(0) ?? JSValue.Undefined
+    match name {
+        "push" => {
+            for arg in args { ctx.append_item(obj,arg,at)? }
+            num(ctx.heap[id].length.to_f64())
+        }
+        "pop" => {
+            if length == 0 { return .Undefined }
+            let v = ctx.read_member(obj,"${length-1}",depth,at)?
+            let _removed = ctx.heap[id].fields.remove("${length-1}")
+            ctx.heap[id].length = length-1
+            v
+        }
+        "join" | "toString" => {
+            let sep = if name == "toString" || first is .Undefined { "," } else { JS_ToString(first) }
+            let parents: Vec<u64> = []
+            string(ctx.array_text(id,sep,mut parents,depth,at)?)
+        }
+        "at" | "indexOf" | "lastIndexOf" | "includes" => ctx.array_search(id,name,args,depth,at)?
+        "slice" | "concat" | "fill" | "copyWithin" | "reverse" => ctx.array_range(id,name,args,depth,at)?
+        "shift" | "unshift" | "splice" => ctx.array_splice(id,name,args,depth,at)?
+        "with" | "toReversed" | "toSorted" | "toSpliced" => ctx.array_copying(id,name,args,depth,at)?
+        "sort" => ctx.array_sort(id,first,depth,at)?
+        "flat" => {
+            let out = ctx.allocate(true)
+            let levels = if first is .Undefined { 1.0 } else { integer(first) }
+            ctx.flatten_into(out,obj,std.num.max(0.0,levels)+1.0,depth,at)?
+            out
+        }
+        _ => ctx.array_callback(id,name,args,depth,at)?
+    }
+}
+
+fn JSContext.array_search(mut ctx: JSContext, id: u64, name: str, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
+    let length = ctx.heap[id].length
+    let first = args.get_cloned(0) ?? JSValue.Undefined
+    if name == "at" {
+        let pos = integer(first)
+        if pos < -length.to_f64() || pos >= length.to_f64() { return .Undefined }
+        return ctx.read_member(.Object { id },"${array_position(first,length)}",depth,at)?
+    }
+    let reverse = name == "lastIndexOf"
+    let from = args.get_cloned(1) ?? JSValue.Undefined
+    let start = array_position(from,length)
+    let count = length-start
+    if reverse {
+        count = if args.len() < 2 { length } else if integer(from) < -length.to_f64() { 0 }
+            else { std.num.min(length,start+1) }
+    }
+    for k in 0..count {
+        ctx.job_step(at)?
+        let i = if reverse { count-1-k } else { start+k }
+        let item = ctx.array_item(id,i,depth,at)?
+        if item.is_none() && name != "includes" { continue }
+        let value = item ?? JSValue.Undefined
+        let both_nan = first is .Number { n: a } && a != a && value is .Number { n: b } && b != b
+        if name == "includes" && both_nan { return boolean(true) }
+        if equal(value,first,false) {
+            if name == "includes" { return boolean(true) }
+            return num(i.to_f64())
+        }
+    }
+    if name == "includes" { boolean(false) } else { num(-1.0) }
+}
+
+fn JSContext.array_text(mut ctx: JSContext, id: u64, sep: str, mut parents: Vec<u64>, depth: u64, at: u64) -> str fails { JsError } {
+    if parents.contains(id) { return "" }
+    if depth >= 128 { fail JsError { category: "RangeError", message: "Array nesting limit", offset: at } }
+    parents.push(id)
+    let out = ""
+    let length = ctx.heap[id].length
+    for i in 0..length {
+        ctx.job_step(at)?
+        if i != 0 { out.push(sep) }
+        let value = ctx.read_member(.Object { id },"$i",depth,at)?
+        if value is .Object { id: child } && ctx.heap[child].array {
+            out.push(ctx.array_text(child,",",mut parents,depth+1,at)?)
+        } else if !(value is .Null || value is .Undefined) { out.push(JS_ToString(value)) }
+        if out.len() > 16777216 { fail JsError { category: "RangeError", message: "Array join too large", offset: at } }
+    }
+    let _last = try parents.pop()
+    out
+}

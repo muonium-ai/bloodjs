@@ -108,6 +108,7 @@ fn JSContext.dispatch(mut ctx: JSContext, start: u64, end: u64, depth: u64, fram
         ctx.remaining -= 1
         pc += 1
         match ins.op {
+            .Import { origin } => ctx.queue_import(mut stack,origin,depth,at)?
             .Regex { pattern } => {
                 rx_charge(mut ctx.remaining,pattern.code.len(),at)?
                 stack.push(ctx.regex_object(pattern.clone()))
@@ -150,15 +151,8 @@ fn JSContext.dispatch(mut ctx: JSContext, start: u64, end: u64, depth: u64, fram
             .CloseIterator => {
                 if (try cursors.pop()).ok() is .Some(cursor) { cursor.close(mut ctx,depth,at)? }
             }
-            .Enter => { scope = ctx.enter(Scope { parent: scope }) }
-            .NextIteration => {
-                // A closure created in a for body sees that iteration's let bindings.
-                if ctx.scopes[scope].captured {
-                    let next = ctx.scopes[scope].clone()
-                    next.captured = false
-                    scope = ctx.enter(next)
-                }
-            }
+            .Enter => { scope = ctx.enter_block(scope) }
+            .NextIteration => { scope = ctx.iteration_scope(scope) }
             .Leave => { scope = ctx.leave(scope) }
             .Load { name } => {
                 ctx.load_binding(mut stack,scope,name,pc,at)?
@@ -203,15 +197,7 @@ fn JSContext.dispatch(mut ctx: JSContext, start: u64, end: u64, depth: u64, fram
             .Set | .LiteralSet => {
                 ctx.set_op(ins,mut stack,depth,at)?
             }
-            .Unary { op } => {
-                let a = pop_value(mut stack)?
-                match op {
-                    "!" => stack.push(boolean(!truth(a)))
-                    "-" => stack.push(num(-number(a)))
-                    "typeof" => stack.push(string(kind(a)))
-                    _ => stack.push(num(number(a)))
-                }
-            }
+            .Unary { op } => apply_unary(mut stack,op)?
             .Binary { op } => {
                 ctx.binary_op(op,mut stack,at)?
             }
@@ -302,7 +288,11 @@ fn JSContext.dispatch(mut ctx: JSContext, start: u64, end: u64, depth: u64, fram
 }
 
 pub fn JS_Eval(mut ctx: JSContext, source: str) -> JSValue fails { JsError } {
-    let p = Parser { tokens: lex(source)? }
+    JS_EvalScript(mut ctx,source,"")?
+}
+
+pub fn JS_EvalScript(mut ctx: JSContext, source: str, path: str) -> JSValue fails { JsError } {
+    let p = Parser { tokens: lex(source)?, origin: path.clone() }
     while p.peek() != "" { p.statement()? }
     let base = ctx.install_code(p.code)
     ctx.remaining = 1000000
@@ -499,6 +489,7 @@ fn JSContext.invoke_native(mut ctx: JSContext, name: str, callee: JSValue, recei
         let step = ctx.generator_step(id,name,input,depth,at)?
         ctx.step_object(step)
     }
+    "from" | "of" => ctx.array_factory(name,args,depth,at)?
     "Promise" => { fail JsError { message: "Promise requires new", offset: at } }
     "then" | "catch" | "finally" | "resolve" | "reject" | "race" | "all" | "allSettled" | "withResolvers" =>
         ctx.promise_method(name,receiver,args,depth,at)?
@@ -636,4 +627,27 @@ fn JSContext.enter_call(mut ctx: JSContext, id: u64, receiver: JSValue, args: Ve
         }
     }
     CallFrame { scope: ctx.enter(frame), form: kind }
+}
+
+fn JSContext.enter_block(mut ctx: JSContext, parent: u64) -> u64 {
+    ctx.enter(Scope { parent })
+}
+
+// A closure created in a for body sees that iteration's let bindings.
+fn JSContext.iteration_scope(mut ctx: JSContext, scope: u64) -> u64 {
+    if !ctx.scopes[scope].captured { return scope }
+    let next = ctx.scopes[scope].clone()
+    next.captured = false
+    ctx.enter(next)
+}
+
+fn apply_unary(mut stack: Vec<JSValue>, op: str) fails { JsError } {
+    let a = pop_value(mut stack)?
+    match op {
+        "!" => stack.push(boolean(!truth(a)))
+        "-" => stack.push(num(-number(a)))
+        "void" => stack.push(.Undefined)
+        "typeof" => stack.push(string(kind(a)))
+        _ => stack.push(num(number(a)))
+    }
 }
