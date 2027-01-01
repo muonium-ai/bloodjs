@@ -333,7 +333,21 @@ budget for that isolated RegExp fixture. To compare an existing release build, r
   `Date.UTC`, `Date.parse`, local and UTC getters and setters, ISO and UTC
   formatting, and JSON serialization. The [parser](blood/date_parse.blood)
   accepts ISO dates and timestamps with numeric offsets and a subset of
-  English month formats. Locale-specific formatting is unsupported.
+  English month formats.
+- [Internationalization](blood/intl.blood) includes partial `Intl.DateTimeFormat`
+  and `Intl.ListFormat` support. Both expose `format`, `formatToParts`,
+  `resolvedOptions` and `supportedLocalesOf`. The [calendar formatter](blood/intl_date.blood)
+  handles Gregorian date styles, individual date and clock fields, Latin
+  and Arabic-Indic digits, UTC, fixed offsets and the host clock snapshot.
+  Named time zones, daylight saving rules, time styles and ranges remain
+  unsupported. List formatting accepts iterables of strings for conjunction,
+  disjunction and unit lists in long, short and narrow styles.
+  The [locale tables](blood/intl_data.blood) cover `en`, `en-US`, `en-GB`, `de`,
+  `fr`, `es`, `ja`, `zh`, `zh-Hant`, `ar`, `ru`, `pt`, `pt-BR`, `it`, `ko` and `nl`.
+  Locale matching tries the language and script or region, then the language
+  alone, with `en-US` as the default. Locale validation is partial.
+  Run `python3 blood/generate_intl.py` with the local QuickJS executable
+  to refresh the tables. The BloodJS runtime uses the checked-in data.
 - [Numeric parsing](blood/numbers.blood) supports binary, octal and
   hexadecimal literals, `parseInt`, `parseFloat`, and the Number predicates
   for finite values, NaN, integers and safe integers. Non-strict scripts

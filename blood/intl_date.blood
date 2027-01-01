@@ -1,0 +1,143 @@
+namespace bloodjs
+
+fn intl_zone_name(zone: f64) -> str {
+    if zone == 0.0 { return "UTC" }
+    let sign = if zone < 0.0 { "-" } else { "+" }
+    let minutes = std.f64.abs(zone)/60000.0
+    "$sign${date_pad(minutes/60.0,2)}:${date_pad(minutes%60.0,2)}"
+}
+
+fn intl_zone(text: str, at: u64) -> f64 fails { JsError } {
+    let upper = std.text.ascii_upper_str(text)
+    if upper == "UTC" || upper == "ETC/UTC" || upper == "GMT" || upper == "ETC/GMT" { return 0.0 }
+    if text.len() == 6 && (text.byte(0) == 43 || text.byte(0) == 45) && text.byte(3) == 58 &&
+        digit(text.byte(1)) && digit(text.byte(2)) && digit(text.byte(4)) && digit(text.byte(5)) {
+        let hours = numeric_text(text[1..3])
+        let minutes = numeric_text(text[4..6])
+        if hours < 24.0 && minutes < 60.0 {
+            return (hours*60.0+minutes)*(if text.byte(0) == 45 { -60000.0 } else { 60000.0 })
+        }
+    }
+    fail intl_range("Unsupported time zone",at)
+}
+
+fn JSContext.calendar_options(mut ctx: JSContext, mut opts: IntlOptions, input: JSValue, depth: u64, at: u64) fails { JsError } {
+    let defaults = std.text.split(intl_data(opts.locale,"defaults"),"|")
+    let calendar = ctx.intl_option(input,"calendar","gregory|iso8601","gregory",depth,at)?
+    let digits = ctx.intl_option(input,"numberingSystem","latn|arab",defaults[1],depth,at)?
+    let hour12 = if input is .Undefined { JSValue.Undefined } else { ctx.read_member(input,"hour12",depth,at)? }
+    let cycle = ctx.intl_option(input,"hourCycle","h11|h12|h23|h24",defaults[0],depth,at)?
+    if !(hour12 is .Undefined) { cycle = if truth(hour12) { "h12" } else { "h23" } }
+    let zone = if input is .Undefined { JSValue.Undefined } else { ctx.read_member(input,"timeZone",depth,at)? }
+    opts.zone = if zone is .Undefined { ctx.zone_ms } else { intl_zone(ctx.implicit_string(zone,depth,at)?,at)? }
+    opts.fields.insert("calendar",calendar)
+    opts.fields.insert("numberingSystem",digits)
+    opts.fields.insert("timeZone",intl_zone_name(opts.zone))
+    let explicit = false
+    let primary = false
+    for key in ["weekday","era","year","month","day","hour","minute","second"] {
+        let allowed = match key {
+            "weekday" | "era" => "long|short|narrow"
+            "month" => "long|short|narrow|numeric|2-digit"
+            _ => "numeric|2-digit"
+        }
+        let width = ctx.intl_option(input,key,allowed,"",depth,at)?
+        if width.is_empty() { continue }
+        explicit = true
+        if key != "era" { primary = true }
+        if key == "hour" {
+            opts.fields.insert("hourCycle",cycle.clone())
+            opts.fields.insert("hour12",if cycle == "h11" || cycle == "h12" { "true" } else { "false" })
+        }
+        opts.fields.insert(key.clone(),width)
+    }
+    let style = ctx.intl_option(input,"dateStyle","short|medium|long|full","",depth,at)?
+    if !style.is_empty() {
+        if explicit { fail JsError { message: "Cannot combine dateStyle with individual fields", offset: at } }
+        opts.fields.insert("dateStyle",style)
+    } else if !primary {
+        for key in ["year","month","day"] { opts.fields.insert(key.clone(),"numeric") }
+    }
+}
+
+// QuickJS orders individual fields separately from CLDR dateStyle patterns.
+fn IntlOptions.date_pattern(opts: IntlOptions) -> Vec<str> {
+    let style = opts.field("dateStyle")
+    if !style.is_empty() { return std.text.split(intl_data(opts.locale,style),"|") }
+    let pattern: Vec<str> = []
+    let month = opts.field("month")
+    let slash = opts.locale.starts_with("en") && (month == "numeric" || month == "2-digit")
+    let prev = ""
+    for key in ["weekday","month","day","year","era","hour","minute","second"] {
+        let width = opts.field(key)
+        if width.is_empty() { continue }
+        if !prev.is_empty() {
+            if prev == "weekday" || key == "hour" { pattern.push(":, ") }
+            else if key == "minute" || key == "second" { pattern.push(if prev == "hour" || prev == "minute" { "::" } else { ":, " }) }
+            else if key == "era" { pattern.push(": ") }
+            else if slash { pattern.push(":/") }
+            else if prev == "day" { pattern.push(":, ") }
+            else { pattern.push(": ") }
+        }
+        let pad = (key == "minute" && prev == "hour") || (key == "second" && prev == "minute") ||
+            (key == "hour" && opts.field("hour12") == "false" && opts.fields.contains("minute"))
+        if pad { pattern.push("$key.2-digit") } else { pattern.push("$key.$width") }
+        prev = key.clone()
+    }
+    if opts.field("hour12") == "true" { pattern.push(": "); pattern.push("dayPeriod.short") }
+    pattern
+}
+
+fn IntlOptions.date_field(opts: IntlOptions, v: Vec<f64>, key: str, width: str) -> str {
+    let n = 0.0
+    match key {
+        "year" => {
+            n = if v[0] > 0.0 { v[0] } else { 1.0-v[0] }
+            if width == "2-digit" { n = n%100.0 }
+        }
+        "month" => { n = v[1]+1.0 }
+        "day" => { n = v[2] }
+        "hour" => {
+            n = v[3]
+            let cycle = opts.field("hourCycle")
+            if cycle == "h11" || cycle == "h12" { n = n%12.0 }
+            if n == 0.0 && cycle == "h12" { n = 12.0 }
+            if n == 0.0 && cycle == "h24" { n = 24.0 }
+        }
+        "minute" => { n = v[4] }
+        "second" => { n = v[5] }
+        "dayPeriod" => {
+            let row = std.text.split(intl_data(opts.locale,"defaults"),"|")
+            return row[if v[3] < 12.0 { 2 } else { 3 }].clone()
+        }
+        _ => {}
+    }
+    if width == "long" || width == "short" || width == "narrow" {
+        let row = std.text.split(intl_data(opts.locale,"$key.$width"),"|")
+        let index = if key == "weekday" { v[7].to_u64() } else if key == "month" { v[1].to_u64() }
+            else if v[0] > 0.0 { 1u64 } else { 0u64 }
+        return row[index].clone()
+    }
+    let text = date_pad(n,if width == "2-digit" { 2 } else { 1 })
+    if opts.field("numberingSystem") == "arab" {
+        let digits = ["٠","١","٢","٣","٤","٥","٦","٧","٨","٩"]
+        let out = ""
+        for i in 0..text.len() { out.push(digits[(text.byte(i)-48).to_u64()]) }
+        return out
+    }
+    text
+}
+
+fn JSContext.intl_date(mut ctx: JSContext, opts: IntlOptions, v: Vec<f64>, parts: bool, at: u64) -> JSValue fails { JsError } {
+    let items: Vec<IntlPart> = []
+    for token in opts.date_pattern() {
+        if token.starts_with(":") {
+            items.push(IntlPart { label: "literal", value: string(token[1..token.len()].clone()) })
+        } else {
+            let fields = std.text.split(token,".")
+            let text = opts.date_field(v,fields[0],fields[1])
+            items.push(IntlPart { label: fields[0].clone(), value: string(text) })
+        }
+    }
+    ctx.intl_result(items,parts,at)?
+}

@@ -1,6 +1,6 @@
 # BloodJS compatibility with QuickJS
 
-BloodJS matched QuickJS on all 47 selected probes and 186 comparison
+BloodJS matched QuickJS on all 47 selected probes and 189 comparison
 scripts. **Full functional parity remains open.** The upstream
 Intl suite still fails, and Test262 coverage is unmeasured.
 
@@ -12,8 +12,8 @@ and binary size at `36d7b06`. Its timing and size measurements apply to that rev
 | Check | Result |
 | --- | --- |
 | [Selected feature probes](feature_probes.py) | 47/47 matched |
-| [Comparison scripts](compare.py), including Muon JS fixtures | 186/186 matched |
-| BloodJS internal tests | 276/276 passed in each of development, release and AddressSanitizer builds |
+| [Comparison scripts](compare.py), including Muon JS fixtures | 189/189 matched |
+| BloodJS internal tests | 279/279 passed in each of development, release and AddressSanitizer builds |
 | Complete upstream QuickJS test files exercised | 5/6 passed |
 | ECMAScript Test262 | Unmeasured |
 
@@ -40,6 +40,12 @@ pass. The [timer comparison](tests/timers.js) checks callback order, cancellatio
 and delayed promises. The runner treats stderr from either engine in `--std`
 mode as a failure so exceptions in asynchronous assertions are visible.
 
+The comparison runner uses QuickJS's `--experimental` flag for the two
+isolated Intl functions `test_dateTimeFormat()` and `test_listFormat()`.
+Both pass. The [Intl comparison](tests/intl.js) also checks 768 dates and
+864 lists across 16 locales, plus fixed offsets, parts, resolved options
+and error handling. BloodJS enables these formatters by default.
+
 The Unicode generator checks all 874 property aliases on sample text against
 QuickJS. This covers character properties. Unicode properties of strings
 such as `RGI_Emoji` remain unsupported.
@@ -57,15 +63,17 @@ JavaScript behavior that matches QuickJS.
 | [test_builtin.js](../tests/test_builtin.js) | Passed with `--std --max-steps 16000000` |
 | [test_closure.js](../tests/test_closure.js) | Passed |
 | [test_loop.js](../tests/test_loop.js) | Passed |
-| [test_intl.js](../tests/test_intl.js) | `Intl` is undefined at byte 2129 |
+| [test_intl.js](../tests/test_intl.js) | `new Intl.NumberFormat("en")` fails at byte 10280 |
 
-The Intl result identifies the first observed error. Later checks in that file
-remain unverified.
+The full Intl file stops at the first number-formatting assertion.
+The runner exercises list formatting separately since it appears later in the file.
 
 ## Roadmap
 
-1. **Pass all six upstream files.** Next implement `Intl` and rerun the
-   upstream internationalization suite.
+1. **Pass all six upstream files.** Next implement `Intl.NumberFormat` and
+   rerun the upstream internationalization suite. Other missing Intl
+   constructors include Collator, RelativeTimeFormat, PluralRules, Locale,
+   Segmenter, DisplayNames and DurationFormat.
 2. Establish a Test262 baseline. Record the suite revision, enabled features,
    passes, failures, skips and timeouts so future runs are comparable.
 3. Use failures to prioritize ECMAScript work. Known gaps include computed
@@ -87,6 +95,7 @@ make blood-release
 python3 blood/compare.py ../muon-js
 python3 -B blood/feature_probes.py
 python3 blood/generate_unicode.py --check
+python3 blood/generate_intl.py --check
 (cd blood && blood test --release && blood test --asan)
 ```
 

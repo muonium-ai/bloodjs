@@ -89,6 +89,7 @@ fn Marks.trace(mut m: Marks, ctx: JSContext) {
         match edge {
             .Object { id } => {
                 m.visit(.Object { id: ctx.heap[id].prototype })
+                m.visit(.Object { id: ctx.heap[id].intl_bound })
                 if ctx.heap[id].weak_ref.is_some() || ctx.heap[id].cleanup.is_some() { m.weak_objects.push(id) }
                 if ctx.heap[id].cleanup is .Some(callback) {
                     m.value(callback)
@@ -226,6 +227,9 @@ fn JSContext.mark_roots(ctx: JSContext, roots: Vec<JSValue>) -> Marks {
         if ctx.timer_methods.lookup(name) is .Some(id) { marks.visit(.Object { id }) }
     }
     for value in ctx.call_roots { marks.value(value) }
+    for name in ctx.intl_ctors.keys_view() {
+        if ctx.intl_ctors.lookup(name) is .Some(id) { marks.visit(.Object { id }) }
+    }
     for name in ctx.weak_ctors.keys_view() {
         if ctx.weak_ctors.lookup(name) is .Some(id) { marks.visit(.Object { id }) }
     }

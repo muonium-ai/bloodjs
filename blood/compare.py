@@ -55,7 +55,8 @@ def language_cases(tests, directory):
 def upstream_case(directory, suite, name):
     # Exercise a complete test function from this QuickJS checkout.
     source = (ROOT / f"tests/test_{suite}.js").read_text()
-    helpers = source[:source.index("function test_function()" if suite == "builtin" else "function test_op1()")]
+    first = {"builtin": "test_function", "language": "test_op1", "intl": "test_dateTimeFormat"}
+    helpers = source[:source.index(f"function {first[suite]}()")]
     dependencies = {
         "test_array": ("test_array_extension", "test_array_iterator"),
         "test_eval": ("test_eval2",),
@@ -98,6 +99,8 @@ def cases():
             "test_using", "test_await_using",
         ):
             yield upstream_case(Path(tmp), "language", name)
+        for name in ("test_dateTimeFormat", "test_listFormat"):
+            yield upstream_case(Path(tmp), "intl", name)
     for name in ("bigint", "builtin", "closure", "language", "loop"):
         yield ROOT / f"tests/test_{name}.js"
     yield ROOT / "examples/hello.js"
@@ -134,6 +137,9 @@ def main():
             if path.suffix == ".mjs" or path.name == "hello_module.js":
                 expected = run(QJS, "-m", path)
                 actual = run(BLOODJS, "-m", path)
+            elif path.name in {"test_dateTimeFormat.js", "test_listFormat.js", "intl.js"}:
+                expected = run(QJS, "--experimental", path)
+                actual = run(BLOODJS, path)
             elif path == ROOT / "tests/test_builtin.js":
                 # The rope stress case alone runs four 100,000-iteration loops.
                 expected = run(QJS, "--std", path)

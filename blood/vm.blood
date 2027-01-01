@@ -466,6 +466,7 @@ fn JSContext.construct(mut ctx: JSContext, ctor: JSValue, args: Vec<JSValue>, de
     }
     if ctor is .Native { name } && ctx.binary_ctors.contains(name) { return ctx.new_binary(name,args,depth,at)? }
     if ctor is .Native { name } && ctx.collection_ctors.contains(name) { return ctx.new_collection(name,.Undefined,args,depth,at)? }
+    if ctor is .Native { name } && ctx.intl_ctors.contains(name) { return ctx.new_intl(name,args,depth,at)? }
     if ctor is .Native { name: "Date" } { return ctx.new_date(args,depth,at)? }
     if ctor is .Native { name: "RegExp" } { return ctx.new_regex(args,true,at)? }
     if ctor is .Native { name } && (name == "Function" || name == "Object" || name == "Array" || ctx.error_ctors.contains(name)) {
@@ -606,6 +607,13 @@ fn JSContext.invoke_native(mut ctx: JSContext, name: str, receiver: JSValue, arg
         return ctx.wrapper_method(receiver,name,args,at)?
     }
     if name.starts_with("os.") { return ctx.timer_call(name,args,depth,at)? }
+    if name.starts_with("Intl.") {
+        if ctx.intl_ctors.contains(name) {
+            if !constructing && name == "Intl.ListFormat" { fail JsError { message: "ListFormat requires new", offset: at } }
+            return ctx.new_intl(name,args,depth,at)?
+        }
+        return ctx.intl_method(name,receiver,args,depth,at)?
+    }
     if name == "std.gc" { ctx.refresh_weak(receiver,at)?; return .Undefined }
     if ctx.weak_ctors.contains(name) {
         if constructing { return ctx.new_weak(name,args,at)? }

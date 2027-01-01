@@ -24,6 +24,8 @@ struct Scope {
 struct Initializer { name: str, function_id: u64, brand: u64 = NO_OBJECT }
 
 struct Object {
+    intl: Option<IntlOptions> = .None
+    intl_bound: u64 = NO_OBJECT
     weak_ref: Option<JSValue> = .None
     cleanup: Option<JSValue> = .None
     registrations: Vec<Registration> = []
@@ -91,6 +93,7 @@ pub struct JSContext {
     std_enabled: bool = false
     gc_requested: bool = false
     call_roots: Vec<JSValue> = []
+    intl_ctors: Map<str,u64> = Map.new<str,u64>()
     weak_ctors: Map<str,u64> = Map.new<str,u64>()
     stack_ctors: Map<str,u64> = Map.new<str,u64>()
     global_id: u64 = NO_OBJECT
@@ -172,6 +175,7 @@ pub fn JS_NewContext() -> JSContext {
     ctx.init_symbols()
     ctx.init_errors()
     ctx.init_date()
+    ctx.init_intl()
     ctx.init_regex()
     ctx.init_proxy()
     ctx.init_promises()

@@ -1,0 +1,23 @@
+namespace bloodjs
+
+test "Intl date formatter snapshots options and keeps its bound function through GC" {
+    let ctx = JS_NewContext()
+    let _setup = JS_Eval(mut ctx,"let opts={dateStyle:'long',timeZone:'UTC'},f=Intl.DateTimeFormat('de',opts),show=f.format;opts.dateStyle='short'")?
+    let _gc = JS_RunGC(mut ctx,[])
+    assert JS_ToString(JS_Eval(mut ctx,"show===f.format && show(0)==='1. Januar 1970'")?) == "true"
+    let _drop = JS_Eval(mut ctx,"f=null")?
+    let _again = JS_RunGC(mut ctx,[])
+    assert JS_ToString(JS_Eval(mut ctx,"show(Date.UTC(2024,1,29))")?) == "29. Februar 2024"
+}
+
+test "Intl date fields honor day boundaries at fixed offsets and Arabic digits" {
+    assert evaluate("Intl.DateTimeFormat('en',{timeZone:'-01:00',weekday:'long'}).format(0)")? == "Wednesday"
+    assert evaluate("Intl.DateTimeFormat('ar',{timeZone:'UTC',hour:'numeric',minute:'numeric',hour12:true}).format(0)")? == "١٢:٠٠ ص"
+    assert evaluate("Intl.DateTimeFormat(['xx','en-gb'],{timeZone:'UTC',dateStyle:'short'}).format(0)")? == "01/01/1970"
+}
+
+test "Intl list formatting consumes iterables and closes invalid ones" {
+    assert evaluate("new Intl.ListFormat('en-GB').format(new Set(['A','B','C']))")? == "A, B and C"
+    assert evaluate("let done=false;function* values(){try{yield 'ok';yield 2}finally{done=true}}try{new Intl.ListFormat('de').format(values())}catch(e){done && e instanceof TypeError}")? == "true"
+    assert evaluate("let f=new Intl.ListFormat('en');f.formatToParts(['a','b']).map(p=>p.type).join()")? == "element,literal,element"
+}
