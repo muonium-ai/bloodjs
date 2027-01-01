@@ -129,6 +129,9 @@ hosts should choose a collection interval appropriate for their workload.
 
 ## Check compatibility
 
+See the [compatibility results and roadmap](blood/COMPATIBILITY.md) for the
+upstream failures and the next milestones.
+
 | Command | Coverage |
 | --- | --- |
 | `make blood-test` | Blood runtime tests, including errors and context reuse |

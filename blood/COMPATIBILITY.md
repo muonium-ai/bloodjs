@@ -1,0 +1,67 @@
+# BloodJS compatibility with QuickJS
+
+At commit `71724ad`, BloodJS matched QuickJS on all 47 selected probes and
+140 comparison scripts. **Full functional parity remains open.** Five of
+the six upstream test files still fail, and Test262 coverage is unmeasured.
+
+The [earlier comparison](COMPARISON.md) records compatibility, performance
+and binary size at `36d7b06`. Its timing and size measurements apply to that revision.
+
+## Test results
+
+| Check | Result |
+| --- | --- |
+| [Selected feature probes](feature_probes.py) | 47/47 matched |
+| [Comparison scripts](compare.py), including Muon JS fixtures | 140/140 matched |
+| BloodJS internal tests | 223/223 passed in each of development, release and AddressSanitizer builds |
+| Complete upstream QuickJS test files exercised | 1/6 passed |
+| ECMAScript Test262 | Unmeasured |
+
+Each probe exercises one example. Each upstream file contains many checks
+and can stop at the first error. Neither count estimates the percentage of
+JavaScript behavior that matches QuickJS.
+
+## Upstream results and first failures
+
+| Test file | BloodJS result |
+| --- | --- |
+| [test_bigint.js](../tests/test_bigint.js) | Passed |
+| [test_language.js](../tests/test_language.js) | Invalid token at byte 14419 |
+| [test_builtin.js](../tests/test_builtin.js) | Invalid regular expression at byte 26526 |
+| [test_closure.js](../tests/test_closure.js) | Expected `;` at byte 3014 |
+| [test_loop.js](../tests/test_loop.js) | Expected `;` at byte 2831 |
+| [test_intl.js](../tests/test_intl.js) | `Intl` is undefined at byte 2129 |
+
+These are the first observed errors. Rerun each file after fixing a failure
+to uncover any remaining cases.
+
+## Roadmap
+
+1. **Pass all six upstream files.** Start with the language, closure and loop
+   parser failures, then address regular expressions, built-ins and `Intl`.
+2. Establish a Test262 baseline. Record the suite revision, enabled features,
+   passes, failures, skips and timeouts so future runs are comparable.
+3. Use failures to prioritize ECMAScript work. Known gaps include computed
+   class members, destructuring targets, iterator helpers, BigInt typed
+   arrays, shared memory, strict mode, coercion and prototype behavior.
+4. Track QuickJS-specific compatibility separately. Cover the `std` and `os`
+   host modules and the C embedding API with dedicated integration tests.
+5. Repeat the performance and binary size comparison under the same build
+   conditions and prioritize measured bottlenecks.
+
+## Reproduce the checks
+
+From the repository root with the Blood toolchain on PATH and the Muon JS
+fixtures in `../muon-js`, run the following commands.
+
+```sh
+make blood-test blood-muon-test
+make blood-release
+python3 blood/compare.py ../muon-js
+python3 -B blood/feature_probes.py
+(cd blood && blood test --release && blood test --asan)
+```
+
+Inspect the six upstream result rows even when the probe script exits
+successfully. Each row reports the QuickJS exit code, the BloodJS exit code
+and the first BloodJS diagnostic.
