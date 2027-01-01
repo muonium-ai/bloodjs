@@ -1,0 +1,56 @@
+namespace bloodjs
+
+test "symbols distinguish identity, descriptions and registry membership" {
+    assert evaluate("let a=Symbol('x'),b=Symbol('x');typeof a==='symbol'&&a!==b&&a!=b&&a===a&&!!a")? == "true"
+    assert evaluate("Symbol().description===undefined&&Symbol('').description===''&&String(Symbol())==='Symbol()'")? == "true"
+    assert evaluate("let s=Symbol.for(123);Symbol.for('123')===s&&Symbol.keyFor(s)==='123'&&Symbol.keyFor(Symbol('123'))===undefined")? == "true"
+    assert evaluate("let s=Symbol('a'),box=Object(s);box instanceof Symbol&&s==box&&box.valueOf()===s&&box.description==='a'&&Object.getPrototypeOf(s)===Symbol.prototype")? == "true"
+}
+
+test "symbol properties survive descriptors and copy without leaking into string keys" {
+    assert evaluate("let a=Symbol(),b=Symbol(),o={[a]:2,x:1,[b]:3};o[a]+=4;let copy={...o};let [x,y]=Object.getOwnPropertySymbols(copy);x===a&&y===b&&copy[x]===6&&delete copy[y]&&!(b in copy)")? == "true"
+    assert evaluate("let s=Symbol(),o={a:1,[s]:9};let out='';for(let k in o)out+=k;[out,Object.keys(o),Object.values(o),JSON.stringify(o)].join()")? == "a,a,1,{\"a\":1}"
+    assert evaluate("let s=Symbol(),o=Object.defineProperties({},{[s]:{value:2}});Object.getOwnPropertyDescriptors(o)[s].value===2&&!o.propertyIsEnumerable(s)&&!Reflect.deleteProperty(o,s)")? == "true"
+    assert evaluate("let s=Symbol(),o={[s]:1};Object.freeze(o);!Reflect.set(o,s,4)&&Object.isFrozen(o)&&o[s]===1")? == "true"
+}
+
+test "computed names convert once before values and preserve inherited accessors" {
+    assert evaluate("let s=Symbol(),n=1,o={get [s](){return n},set [s](v){n=v}};o[s]++;n")? == "2"
+    assert evaluate("let s=Symbol(),log='',key={[Symbol.toPrimitive](hint){log+=hint;return s}};let o={[key]:(log+='!')};o[s]+log")? == "string!string!"
+    assert evaluate("let p={x:1},o={['__proto__']:p},copy=Object.assign({},o);Object.hasOwn(o,'__proto__')&&Object.getPrototypeOf(copy)===p&&Object.hasOwn({...o},'__proto__')")? == "true"
+}
+
+test "symbol hooks receive hints and reject invalid conversions" {
+    assert evaluate("let o={[Symbol.toPrimitive](h){return h==='number'?7:h}};[String(o),o+1,+o].join()")? == "string,default1,7"
+    assert evaluate("let o={[Symbol.hasInstance](v){return v===2},[Symbol.toStringTag]:'Thing'};(2 instanceof o)&&Object.prototype.toString.call(o)==='[object Thing]'")? == "true"
+    for src in ["new Symbol()","Symbol(Symbol())","Symbol.keyFor(1)","Symbol.for(Symbol())","Math.abs(Symbol())","Symbol()+''","Symbol()<1","Number(Symbol())","[Symbol()].join()","String(Object(Symbol()))","new WeakSet([Symbol.for('x')])","Number({[Symbol.toPrimitive](){return {}}})"] {
+        assert evaluate("try{$src;false}catch(e){e instanceof TypeError}")? == "true"
+    }
+}
+
+test "proxy traps preserve symbol keys and enforce ownKeys invariants" {
+    assert evaluate("let s=Symbol(),p=new Proxy({[s]:2},{get(t,k){return k===s?t[k]:0},ownKeys(){return [s]}});p[s]===2&&Object.getOwnPropertySymbols(p)[0]===s&&Object.keys(p).length===0")? == "true"
+    assert evaluate("let s=Symbol();try{Reflect.ownKeys(new Proxy({},{ownKeys(){return [s,s]}}))}catch(e){e instanceof TypeError}")? == "true"
+    assert evaluate("let s=Symbol();try{Reflect.ownKeys(new Proxy(Object.freeze({[s]:1}),{ownKeys(){return []}}))}catch(e){e instanceof TypeError}")? == "true"
+}
+
+test "symbol handles are traced through property keys, wrappers and weak maps" {
+    let ctx = JS_NewContext()
+    let _setup = JS_Eval(mut ctx,"let w=new WeakMap(),o={},box=Object(Symbol('b'));{let s=Symbol('a');o[s]=1;w.set(s,{x:42})}Symbol.for('kept')")?
+    let live = JS_RunGC(mut ctx,[])
+    assert JS_ToString(JS_Eval(mut ctx,"w.get(Object.getOwnPropertySymbols(o)[0]).x+box.description+Symbol.keyFor(Symbol.for('kept'))")?) == "42bkept"
+    let _clear = JS_Eval(mut ctx,"o=null")?
+    let after = JS_RunGC(mut ctx,[])
+    assert live.objects >= after.objects+3
+    assert JS_ToString(JS_Eval(mut ctx,"w.has(Symbol('a'))")?) == "false"
+}
+
+test "host and script string keys cannot alias a symbol handle" {
+    let ctx = JS_NewContext()
+    let obj = JS_Eval(mut ctx,"let s=Symbol('id'),o={[s]:7};o")?
+    let .Symbol { id, .. } = JS_Eval(mut ctx,"s")? else { assert false; return }
+    let spelling = "@@s$id"
+    assert JS_SetProperty(mut ctx,obj,spelling,num(9.0))
+    assert JS_ToString(JS_GetProperty(ctx,obj,spelling)) == "9"
+    assert JS_ToString(JS_Eval(mut ctx,"o[s]===7&&o['$spelling']===9&&Object.keys(o)[0]==='$spelling'&&JSON.parse(JSON.stringify(o))['$spelling']===9")?) == "true"
+}

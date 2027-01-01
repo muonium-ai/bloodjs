@@ -129,7 +129,7 @@ fn JSContext.dynamic_function(mut ctx: JSContext, args: Vec<JSValue>, depth: u64
     let parameters: Vec<str> = []
     let body = ""
     for i in 0..args.len() {
-        let text = ctx.property_key(args[i],depth+1,at)?
+        let text = ctx.implicit_string(args[i],depth+1,at)?
         if i+1 == args.len() { body = text } else { parameters.push(text) }
     }
     let parsed = try dynamic_code(std.text.join(parameters,","),body)

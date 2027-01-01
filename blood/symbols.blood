@@ -1,0 +1,96 @@
+namespace bloodjs
+
+// Property maps use strings internally. Escape the entire reserved prefix
+// on input so even a string spelling an internal key has its own entry.
+fn text_key(name: str) -> str {
+    if name.starts_with("@@") { "@@t$name" } else { name.clone() }
+}
+
+fn key_text(key: str) -> str {
+    if key.starts_with("@@t") { key[3..key.len()].clone() } else { key.clone() }
+}
+
+fn symbol_key(key: str) -> bool { key.starts_with("@@s") }
+
+fn symbol_id(key: str) -> u64 {
+    (try std.num.parse_u64(key[3..key.len()])).ok() ?? NO_OBJECT
+}
+
+fn JSContext.key_value(ctx: JSContext, key: str) -> JSValue {
+    if symbol_key(key) {
+        let id = symbol_id(key)
+        if id < ctx.heap.len() { return ctx.heap[id].symbol_data.clone() ?? JSValue.Undefined }
+    }
+    string(key_text(key))
+}
+
+fn symbol_error(at: u64) -> JsError {
+    JsError { message: "Cannot implicitly convert a Symbol", offset: at }
+}
+
+fn JSContext.new_symbol(mut ctx: JSContext, description: Option<str>, registered: bool) -> JSValue {
+    // The handle owns the primitive for reverse lookup from a property key.
+    // It is traced only while the symbol, a key or a registry entry is live.
+    let id = ctx.store_object(Object { array: false })
+    let sym = JSValue.Symbol { id, description: description.clone(), registered }
+    ctx.heap[id].symbol_data = .Some(sym.clone())
+    sym
+}
+
+fn JSContext.init_symbols(mut ctx: JSContext) {
+    let id = ctx.store_object(Object { native_name: "Symbol", array: false, prototype: OBJECT_PROTO })
+    ctx.symbol_ctor = id
+    ctx.function_info(id,"Symbol",0.0)
+    ctx.scopes[0].vars.insert("Symbol",.Native { name: "Symbol" })
+    for name in ["for","keyFor"] { ctx.heap[id].fields.insert(name.clone(),.Native { name: "Symbol.$name" }) }
+    for name in ["toPrimitive","iterator","match","matchAll","replace","search","split","toStringTag",
+                 "isConcatSpreadable","hasInstance","species","unscopables","asyncIterator","dispose","asyncDispose"] {
+        let sym = ctx.new_symbol(.Some("Symbol.$name"),false)
+        if sym is .Symbol { id: handle, .. } { ctx.symbol_keys.insert(name.clone(),"@@s$handle") }
+        ctx.heap[id].fields.insert(name.clone(),sym)
+        ctx.heap[id].flags.insert(name.clone(),Attributes { writable: false, configurable: false })
+    }
+    let proto = ctx.with_proto(OBJECT_PROTO)
+    let p = ctx.object_id(proto)
+    ctx.symbol_proto = p
+    ctx.heap[id].fields.insert("prototype",proto)
+    ctx.heap[p].fields.insert("constructor",.Native { name: "Symbol" })
+    for name in ["toString","valueOf"] { ctx.heap[p].fields.insert(name.clone(),.Native { name: "Symbol.$name" }) }
+    ctx.accessor(p,"description",true,.Native { name: "Symbol.description" })
+    let convert = ctx.well_known("toPrimitive")
+    let tag = ctx.well_known("toStringTag")
+    ctx.heap[p].fields.insert(convert.clone(),.Native { name: "Symbol.valueOf" })
+    ctx.heap[p].fields.insert(tag.clone(),string("Symbol"))
+    for key in [convert,tag] { ctx.heap[p].flags.insert(key.clone(),Attributes { writable: false }) }
+}
+
+fn JSContext.well_known(ctx: JSContext, name: str) -> str {
+    ctx.symbol_keys.lookup(name) ?? ""
+}
+
+fn JSContext.symbol_call(mut ctx: JSContext, name: str, receiver: JSValue, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
+    let first = args.get_cloned(0) ?? JSValue.Undefined
+    if name == "Symbol.keyFor" {
+        let .Symbol { description, registered, .. } = first else { fail JsError { message: "Expected Symbol", offset: at } }
+        if registered { return string(description ?? "") }
+        return .Undefined
+    }
+    if name == "Symbol" || name == "Symbol.for" {
+        if name == "Symbol" && first is .Undefined { return ctx.new_symbol(.None,false) }
+        let text = ctx.implicit_string(first,depth+1,at)?
+        if name == "Symbol" { return ctx.new_symbol(.Some(text),false) }
+        if ctx.symbol_registry.lookup(text) is .Some(existing) { return existing.clone() }
+        let sym = ctx.new_symbol(.Some(text.clone()),true)
+        ctx.symbol_registry.insert(text,sym.clone())
+        return sym
+    }
+    let sym = receiver.clone()
+    if receiver is .Object { id } && ctx.heap[id].symbol_data is .Some(v) { sym = v.clone() }
+    let .Symbol { description, .. } = sym.clone() else { fail JsError { message: "Expected Symbol receiver", offset: at } }
+    if name == "Symbol.description" {
+        if description is .Some(s) { return string(s) }
+        return .Undefined
+    }
+    if name == "Symbol.toString" { return string(JS_ToString(sym)) }
+    sym
+}

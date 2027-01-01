@@ -37,6 +37,8 @@ fn JSContext.init_objects(mut ctx: JSContext) {
     for name in ["isArray","of","from"] {
         ctx.heap[ctx.array_ctor].fields.insert(name.clone(),.Native { name: name.clone() })
     }
+    ctx.accessor(OBJECT_PROTO,"__proto__",true,.Native { name: "getProto" })
+    ctx.accessor(OBJECT_PROTO,"__proto__",false,.Native { name: "setProto" })
     ctx.heap[OBJECT_PROTO].fields.insert("toString",.Native { name: "objectToString" })
     ctx.heap[OBJECT_PROTO].fields.insert("valueOf",.Native { name: "objectValueOf" })
     ctx.heap[OBJECT_PROTO].fields.insert("hasOwnProperty",.Native { name: "hasOwnProperty" })
@@ -49,6 +51,7 @@ fn JSContext.object_id(ctx: JSContext, value: JSValue) -> u64 {
         .Native { name: "Function" } => ctx.function_ctor
         .Native { name: "FunctionPrototype" } => ctx.function_proto
         .Function { id } => if id < ctx.functions.len() { ctx.functions[id].object } else { NO_OBJECT }
+        .Native { name: "Symbol" } => ctx.symbol_ctor
         .Native { name: "BigInt" } => ctx.big_ctor
         .Native { name: "Number" } => ctx.number_ctor
         .Native { name: "String" } => ctx.string_ctor
@@ -86,6 +89,10 @@ fn JSContext.with_proto(mut ctx: JSContext, proto: u64) -> JSValue {
 }
 
 fn JSContext.instance_of(mut ctx: JSContext, value: JSValue, ctor: JSValue, depth: u64, at: u64) -> bool fails { JsError } {
+    if reference_value(ctor) {
+        let hook = ctx.read_member(ctor,ctx.well_known("hasInstance"),depth+1,at)?
+        if !nullish(hook) { return truth(ctx.call_value(hook,ctor,[value.clone()],depth+1,at)?) }
+    }
     if ctor is .Bound { id } && ctx.heap[id].bound is .Some(b) {
         let target = b.target.clone()
         return ctx.instance_of(value,target,depth+1,at)?
@@ -114,7 +121,13 @@ fn JSContext.object_call(mut ctx: JSContext, name: str, args: Vec<JSValue>, at: 
     let first = args.get_cloned(0) ?? JSValue.Undefined
     let id = ctx.object_id(first)
     match name {
-        "Object" => if id < ctx.heap.len() { first.clone() } else { ctx.allocate(false) }
+        "Object" => {
+            if first is .Symbol { .. } {
+                let box_id = ctx.store_object(Object { array: false, prototype: ctx.symbol_proto, symbol_data: .Some(first) })
+                return .Object { id: box_id }
+            }
+            if id < ctx.heap.len() { first.clone() } else { ctx.allocate(false) }
+        }
         "Array" => {
             let array = ctx.allocate(true)
             if args.len() == 1 && first is .Number { n } {
@@ -134,6 +147,7 @@ fn JSContext.object_call(mut ctx: JSContext, name: str, args: Vec<JSValue>, at: 
             ctx.with_proto(id)
         }
         "getPrototypeOf" => {
+            if first is .Symbol { .. } { return .Object { id: ctx.symbol_proto } }
             if id >= ctx.heap.len() { fail JsError { message: "Expected object", offset: at } }
             let proto = ctx.heap[id].prototype
             if proto == NO_OBJECT { return .Null }
@@ -155,7 +169,8 @@ fn JSContext.accessor(mut ctx: JSContext, id: u64, key: str, getter: bool, value
 fn JSContext.read_member(mut ctx: JSContext, obj: JSValue, key: str, depth: u64, at: u64) -> JSValue fails { JsError } {
     let base = if kind(obj) == "string" && key != "length" && !digit(byte_at(key,0)) {
         ctx.string_proto
-    } else if obj is .Big { .. } { ctx.big_proto } else { ctx.object_id(obj) }
+    } else if obj is .Symbol { .. } { ctx.symbol_proto }
+    else if obj is .Big { .. } { ctx.big_proto } else { ctx.object_id(obj) }
     ctx.read_from(base,obj,key,depth,at)?
 }
 
@@ -169,8 +184,8 @@ fn JSContext.read_from(mut ctx: JSContext, base: u64, obj: JSValue, key: str, de
         if ctx.heap[id].getters.lookup(key) is .Some(f) && !(f is .Undefined) { return ctx.call_value(f,obj,[],depth,at)? }
         if ctx.heap[id].setters.contains(key) { return .Undefined }
     }
-    if base == ctx.object_id(obj) { return JS_GetProperty(ctx,obj,key) }
-    JS_GetProperty(ctx,.Object { id: base },key)
+    if base == ctx.object_id(obj) { return get_stored(ctx,obj,key) }
+    get_stored(ctx,.Object { id: base },key)
 }
 
 fn JSContext.assign_property(mut ctx: JSContext, obj: JSValue, key: str, v: JSValue, strict: bool, depth: u64, at: u64) fails { JsError } {
@@ -218,7 +233,7 @@ fn JSContext.try_write(mut ctx: JSContext, base: u64, obj: JSValue, key: str, v:
         if !(n >= 0.0 && n <= 4294967295.0 && n == std.f64.trunc(n)) { fail array_length_error(at) }
         return ctx.resize_array(dest,n)
     }
-    JS_SetProperty(mut ctx,obj,key,v)
+    set_stored(mut ctx,obj,key,v)
 }
 
 fn JSContext.link_class(mut ctx: JSContext, mut stack: Vec<JSValue>, name: str, members: Vec<Member>, ctor: u64, parent: JSValue, implicit: bool, scope: u64, at: u64) fails { JsError } {
@@ -367,7 +382,7 @@ fn JSContext.copy_properties(mut ctx: JSContext, target: JSValue, source: JSValu
         ctx.job_step(at)?
         let value = ctx.read_member(source,key,depth+1,at)?
         if assign { ctx.write_member(target,key,value,depth+1,at)? }
-        else { let _ok = JS_SetProperty(mut ctx,target,key,value) }
+        else { let _ok = set_stored(mut ctx,target,key,value) }
     }
 }
 

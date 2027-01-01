@@ -17,6 +17,7 @@ struct Scope {
 struct Initializer { name: str, function_id: u64, brand: u64 = NO_OBJECT }
 
 struct Object {
+    symbol_data: Option<JSValue> = .None
     proxy: Option<ProxyData> = .None
     revoker: Option<u64> = .None
     error: bool = false
@@ -89,6 +90,10 @@ pub struct JSContext {
     free_objects: Vec<u64> = []
     error_ctors: Map<str,u64> = Map.new<str,u64>()
     object_ctor: u64 = 0
+    symbol_ctor: u64 = 0
+    symbol_proto: u64 = 0
+    symbol_registry: Map<str,JSValue> = Map.new<str,JSValue>()
+    symbol_keys: Map<str,str> = Map.new<str,str>()
     big_ctor: u64 = 0
     big_proto: u64 = 0
     number_ctor: u64 = 0
@@ -121,6 +126,7 @@ pub fn JS_NewContext() -> JSContext {
     ctx.init_descriptors()
     ctx.init_primitives()
     ctx.init_bigint()
+    ctx.init_symbols()
     ctx.init_errors()
     ctx.init_date()
     ctx.init_regex()
@@ -160,6 +166,10 @@ fn JSContext.allocate(mut ctx: JSContext, array: bool) -> JSValue {
 }
 
 pub fn JS_GetProperty(ctx: JSContext, obj: JSValue, key: str) -> JSValue {
+    get_stored(ctx,obj,text_key(key))
+}
+
+fn get_stored(ctx: JSContext, obj: JSValue, key: str) -> JSValue {
     let id = ctx.object_id(obj)
     if id < ctx.heap.len() {
         if ctx.heap[id].width > 0 && typed_index(key) is .Some(i) { return ctx.read_element(id,i) }
@@ -186,8 +196,9 @@ pub fn JS_GetProperty(ctx: JSContext, obj: JSValue, key: str) -> JSValue {
         }
         return .Undefined
     }
-    if kind(obj) == "function" { return JS_GetProperty(ctx,.Object { id: ctx.function_proto },key) }
-    if obj is .Big { .. } { return JS_GetProperty(ctx,.Object { id: ctx.big_proto },key) }
+    if kind(obj) == "function" { return get_stored(ctx,.Object { id: ctx.function_proto },key) }
+    if obj is .Symbol { .. } { return get_stored(ctx,.Object { id: ctx.symbol_proto },key) }
+    if obj is .Big { .. } { return get_stored(ctx,.Object { id: ctx.big_proto },key) }
     if obj is .Number { n } {
         match key {
             "toFixed" | "toPrecision" | "toExponential" | "toString" | "valueOf" => { return .NumberMethod { n, name: key.clone() } }
@@ -195,7 +206,7 @@ pub fn JS_GetProperty(ctx: JSContext, obj: JSValue, key: str) -> JSValue {
         }
     }
     if kind(obj) == "string" && key != "length" && !digit(byte_at(key,0)) {
-        return JS_GetProperty(ctx,.Object { id: ctx.string_proto },key)
+        return get_stored(ctx,.Object { id: ctx.string_proto },key)
     }
     if obj is .Text { s } {
         let index = (try std.num.parse_u64(key)).ok() ?? std.u64.MAX
@@ -222,6 +233,10 @@ pub fn JS_GetProperty(ctx: JSContext, obj: JSValue, key: str) -> JSValue {
 }
 
 pub fn JS_SetProperty(mut ctx: JSContext, obj: JSValue, key: str, value: JSValue) -> bool {
+    set_stored(mut ctx,obj,text_key(key),value)
+}
+
+fn set_stored(mut ctx: JSContext, obj: JSValue, key: str, value: JSValue) -> bool {
     let id = ctx.object_id(obj)
     if id >= ctx.heap.len() || ctx.heap[id].module_namespace { return false }
     if ctx.heap[id].width > 0 && typed_index(key) is .Some(i) {
@@ -315,6 +330,7 @@ fn JSContext.console_text(ctx: JSContext, value: JSValue) -> str {
 }
 
 fn JSContext.inspect_value(ctx: JSContext, value: JSValue, mut parents: Vec<u64>, mut budget: u64) -> str {
+    if value is .Symbol { description, .. } { let text = std.json.encode(description ?? ""); return "Symbol($text)" }
     if value is .Big { .. } { return "${JS_ToString(value)}n" }
     if value is .Units { data } && !parents.is_empty() { return quote_units(data) }
     if value is .Text { s } && !parents.is_empty() { return std.json.encode(s) }
@@ -333,7 +349,7 @@ fn JSContext.inspect_value(ctx: JSContext, value: JSValue, mut parents: Vec<u64>
     for key in ctx.property_names(value,.Enumerable) {
         if budget == 0 { fields.push("..."); break }
         budget -= 1
-        let item = JS_GetProperty(ctx,value,key)
+        let item = get_stored(ctx,value,key)
         let text = ctx.inspect_value(item,mut parents,mut budget)
         if ctx.heap[id].array && digit(byte_at(key,0)) { fields.push(text) }
         else {
@@ -341,7 +357,7 @@ fn JSContext.inspect_value(ctx: JSContext, value: JSValue, mut parents: Vec<u64>
             for i in 1..key.len() {
                 if !ident(key.byte(i)) && !digit(key.byte(i)) { simple = false }
             }
-            let label = if simple { key.clone() } else { std.json.encode(key) }
+            let label = if simple { key.clone() } else { std.json.encode(key_text(key)) }
             fields.push("$label: $text")
         }
     }

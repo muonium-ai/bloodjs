@@ -102,7 +102,7 @@ fn JSContext.check_proxy_value(ctx: JSContext, target: JSValue, key: str, value:
     if ctx.heap[id].accessor_key(key) {
         let method = if write { ctx.heap[id].setters.lookup(key) } else { ctx.heap[id].getters.lookup(key) }
         if (method ?? JSValue.Undefined) is .Undefined && (write || !(value is .Undefined)) { fail proxy_error(at) }
-    } else if !ctx.heap[id].attributes(key).writable && !same_value(value,JS_GetProperty(ctx,.Object { id },key)) {
+    } else if !ctx.heap[id].attributes(key).writable && !same_value(value,get_stored(ctx,.Object { id },key)) {
         fail proxy_error(at)
     }
 }
@@ -110,7 +110,7 @@ fn JSContext.check_proxy_value(ctx: JSContext, target: JSValue, key: str, value:
 fn JSContext.proxy_get(mut ctx: JSContext, id: u64, receiver: JSValue, key: str, depth: u64, at: u64) -> JSValue fails { JsError } {
     let t = ctx.trap(id,"get",depth,at)?
     if nullish(t.method) { return ctx.read_from(ctx.object_id(t.target),receiver,key,depth+1,at)? }
-    let value = ctx.call_value(t.method,t.handler,[t.target.clone(),string(key),receiver.clone()],depth+1,at)?
+    let value = ctx.call_value(t.method,t.handler,[t.target.clone(),ctx.key_value(key),receiver.clone()],depth+1,at)?
     ctx.check_proxy_value(t.target,key,value,false,at)?
     value
 }
@@ -118,7 +118,7 @@ fn JSContext.proxy_get(mut ctx: JSContext, id: u64, receiver: JSValue, key: str,
 fn JSContext.proxy_set(mut ctx: JSContext, id: u64, receiver: JSValue, key: str, value: JSValue, depth: u64, at: u64) -> bool fails { JsError } {
     let t = ctx.trap(id,"set",depth,at)?
     if nullish(t.method) { return ctx.try_write(ctx.object_id(t.target),receiver,key,value,depth+1,at)? }
-    let ok = truth(ctx.call_value(t.method,t.handler,[t.target.clone(),string(key),value.clone(),receiver.clone()],depth+1,at)?)
+    let ok = truth(ctx.call_value(t.method,t.handler,[t.target.clone(),ctx.key_value(key),value.clone(),receiver.clone()],depth+1,at)?)
     if ok { ctx.check_proxy_value(t.target,key,value,true,at)? }
     ok
 }
@@ -136,7 +136,7 @@ fn JSContext.has_member(mut ctx: JSContext, base: u64, key: str, depth: u64, at:
     if ctx.heap[id].proxy.is_none() { return true }
     let t = ctx.trap(id,"has",depth,at)?
     if nullish(t.method) { return ctx.has_member(ctx.object_id(t.target),key,depth+1,at)? }
-    let ok = truth(ctx.call_value(t.method,t.handler,[t.target.clone(),string(key)],depth+1,at)?)
+    let ok = truth(ctx.call_value(t.method,t.handler,[t.target.clone(),ctx.key_value(key)],depth+1,at)?)
     if !ok { ctx.check_hidden(t.target,key,at)? }
     ok
 }
@@ -145,7 +145,7 @@ fn JSContext.delete_member(mut ctx: JSContext, id: u64, key: str, depth: u64, at
     if id >= ctx.heap.len() || ctx.heap[id].proxy.is_none() { return ctx.delete_property(id,key) }
     let t = ctx.trap(id,"deleteProperty",depth,at)?
     if nullish(t.method) { return ctx.delete_member(ctx.object_id(t.target),key,depth+1,at)? }
-    let ok = truth(ctx.call_value(t.method,t.handler,[t.target.clone(),string(key)],depth+1,at)?)
+    let ok = truth(ctx.call_value(t.method,t.handler,[t.target.clone(),ctx.key_value(key)],depth+1,at)?)
     if ok { ctx.check_hidden(t.target,key,at)? }
     ok
 }

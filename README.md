@@ -343,9 +343,19 @@ its usual settings. To compare an existing release build, run
 - [Collections](blood/collections.blood) include `Map` and `Set` with
   insertion order, SameValueZero keys, live iterators and `forEach`.
   Loops, destructuring, spread and `Array.from` consume them directly.
-  `WeakMap` and `WeakSet` accept object and function keys. During
+  `WeakMap` and `WeakSet` accept objects, functions and non-registered symbols. During
   `JS_RunGC`, a weak map keeps a value alive only when its key is reachable.
-  Symbols, custom iterator protocols and Set algebra methods are unsupported.
+  Set algebra methods are unsupported.
+- [Symbols](blood/symbols.blood) support unique identities, descriptions,
+  `Symbol.for` and `Symbol.keyFor` within a context, and `Object(symbol)`.
+  Computed object literal keys, descriptors, proxy traps, object spread
+  and `Object.assign` preserve symbol keys. `Reflect.ownKeys` includes them
+  after string keys on ordinary objects. `Object.getOwnPropertySymbols`
+  returns only symbols. JSON and `for...in` skip symbol keys.
+  The VM calls `Symbol.toPrimitive`, `Symbol.hasInstance` and
+  `Symbol.toStringTag` hooks. Other well-known symbols are available as
+  keys, but their protocols, including custom iteration, are unsupported.
+  Some native helpers still coerce symbols differently from ECMAScript.
 - [Property descriptors](blood/descriptors.blood) support data and accessor
   properties, `Object.defineProperty`, `Object.defineProperties`, descriptor
   inspection and `Object.getOwnPropertyNames`. Objects can be frozen, sealed
@@ -359,7 +369,7 @@ its usual settings. To compare an existing release build, run
   arrays and script functions. All 13 traps are available, including
   [descriptor, key, prototype and extensibility traps](blood/proxy_properties.blood).
   Missing traps forward to the target. Revocation releases the target and
-  handler references. Keys are strings only. Native functions without object
+  handler references. Native functions without object
   handles cannot be targets. Some native array methods and host property
   helpers bypass traps. Invariant checks on nested proxies can inspect the
   underlying target directly.
@@ -374,8 +384,8 @@ its usual settings. To compare an existing release build, run
 
 This is a subset of JavaScript. Missing features include package resolution,
 network imports, `import.meta.resolve`, custom iterator protocols,
-Promise subclassing, timers, `extends null`,
-Symbols and most standard library and QuickJS host APIs.
+Promise subclassing, timers, `extends null`
+and most standard library and QuickJS host APIs.
 Block and variable hoisting, automatic semicolon insertion, assignment targets, coercion,
 Unicode, number formatting and object display differ from ECMAScript.
 Script operators and the `String` and `Number` functions can call `valueOf`
@@ -385,7 +395,7 @@ primitive wrappers, built-in property metadata, strict mode and argument
 aliasing are incomplete.
 The host property helpers access data directly. Script property reads and
 writes invoke getters and setters through the VM. Custom iterators,
-property targets in destructuring assignments, computed binding keys, tagged templates,
+property targets in destructuring assignments, computed binding and class keys, tagged templates,
 general statement labels and error stack traces are unsupported.
 Property enumeration snapshots keys before iteration.
 JSON parsing is limited to 128 nested containers. Serialization and

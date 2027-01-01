@@ -136,6 +136,7 @@ fn JSContext.array_search(mut ctx: JSContext, id: u64, name: str, args: Vec<JSVa
 struct JoinBuffer { text: str = "", units: Vec<u32> = [] }
 
 fn JoinBuffer.add(mut buf: JoinBuffer, value: JSValue, at: u64) fails { JsError } {
+    if value is .Symbol { .. } { fail symbol_error(at) }
     if value is .Units { data } {
         append_text(mut buf.units,buf.text)
         buf.text = ""

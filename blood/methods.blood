@@ -55,11 +55,12 @@ fn JSContext.string_call(mut ctx: JSContext, receiver: JSValue, name: str, args:
     }
     if kind(value) != "string" {
         value = ctx.primitive(receiver,true,depth+1,at)?
+        if value is .Symbol { .. } { fail symbol_error(at) }
         if kind(value) != "string" { value = string(JS_ToString(value)) }
     }
     if name == "normalize" {
         let arg = args.get_cloned(0) ?? JSValue.Undefined
-        let form = if arg is .Undefined { "NFC" } else { ctx.property_key(arg,depth+1,at)? }
+        let form = if arg is .Undefined { "NFC" } else { ctx.implicit_string(arg,depth+1,at)? }
         if form != "NFC" && form != "NFD" && form != "NFKC" && form != "NFKD" {
             fail JsError { category: "RangeError", message: "Invalid normalization form", offset: at }
         }

@@ -46,7 +46,7 @@ fn JSContext.json_holder(mut ctx: JSContext, v: JSValue) -> JSValue {
 
 fn JSContext.json_callback(mut ctx: JSContext, f: JSValue, holder: JSValue, key: str, value: JSValue, depth: u64, at: u64) -> JSValue fails { JsError } {
     let args: Vec<JSValue> = []
-    args.push(string(key))
+    args.push(string(key_text(key)))
     args.push(value.clone())
     ctx.call_value(f,holder,args,depth,at)?
 }
@@ -65,7 +65,7 @@ fn JSContext.revive(mut ctx: JSContext, holder: JSValue, key: str, f: JSValue, d
             if child is .Undefined {
                 let _removed = ctx.delete_property(id,name)
             } else {
-                let _ok = JS_SetProperty(mut ctx,value,name,child)
+                let _ok = set_stored(mut ctx,value,name,child)
             }
         }
     }
@@ -101,7 +101,7 @@ fn JSContext.json_part(mut ctx: JSContext, mut w: JsonWriter, holder: JSValue, k
         let hook = ctx.read_member(v,"toJSON",depth,at)?
         if kind(hook) == "function" {
             let params: Vec<JSValue> = []
-            params.push(string(key))
+            params.push(string(key_text(key)))
             v = ctx.call_value(hook,v,params,depth,at)?
         }
     }
@@ -136,7 +136,7 @@ fn JSContext.json_part(mut ctx: JSContext, mut w: JsonWriter, holder: JSValue, k
                 if written { out.push(",") }
                 if pretty { out.push("\n"); out.push(next) }
                 if !array {
-                    out.push(std.json.encode(name))
+                    out.push(std.json.encode(key_text(name)))
                     out.push(if pretty { ": " } else { ":" })
                 }
                 out.push(part ?? "null")
@@ -163,7 +163,7 @@ fn JSContext.stringify_json(mut ctx: JSContext, args: Vec<JSValue>, depth: u64, 
             let item = ctx.read_member(filter,"$i",depth,at)?
             if item is .Text { .. } || item is .Number { .. } {
                 let key = JS_ToString(item)
-                if seen.insert(key.clone()) { writer.names.push(key) }
+                if seen.insert(key.clone()) { writer.names.push(text_key(key)) }
             }
         }
     }

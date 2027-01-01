@@ -8,7 +8,7 @@ struct Attributes {
 
 fn JSContext.init_descriptors(mut ctx: JSContext) {
     for name in ["setPrototypeOf","defineProperty","defineProperties","getOwnPropertyDescriptor","getOwnPropertyDescriptors",
-                 "getOwnPropertyNames","preventExtensions","isExtensible","freeze","seal","isFrozen","isSealed"] {
+                 "getOwnPropertyNames","getOwnPropertySymbols","preventExtensions","isExtensible","freeze","seal","isFrozen","isSealed"] {
         ctx.heap[ctx.object_ctor].fields.insert(name.clone(),.Native { name: "Object.$name" })
     }
     ctx.heap[OBJECT_PROTO].fields.insert("propertyIsEnumerable",.Native { name: "propertyIsEnumerable" })
@@ -87,7 +87,7 @@ fn JSContext.own_descriptor(mut ctx: JSContext, obj: JSValue, key: str) -> JSVal
         ctx.heap[target].fields.insert("get",getter)
         ctx.heap[target].fields.insert("set",setter)
     } else {
-        let value = JS_GetProperty(ctx,obj,key)
+        let value = get_stored(ctx,obj,key)
         ctx.heap[target].fields.insert("value",value)
         ctx.heap[target].fields.insert("writable",boolean(flags.writable))
     }
@@ -137,10 +137,10 @@ fn JSContext.define_property(mut ctx: JSContext, obj: JSValue, key: str, desc: M
         if accessor {
             if !same_value(getter,previous_get) || !same_value(setter,previous_set) { return false }
         } else if !old.writable {
-            if writable || (desc.contains("value") && !same_value(value,JS_GetProperty(ctx,obj,key))) { return false }
+            if writable || (desc.contains("value") && !same_value(value,get_stored(ctx,obj,key))) { return false }
         }
     }
-    if !desc.contains("value") && exists && !was_accessor && !accessor { value = JS_GetProperty(ctx,obj,key) }
+    if !desc.contains("value") && exists && !was_accessor && !accessor { value = get_stored(ctx,obj,key) }
     if !ctx.put_data(id,key,value) {
         if length && !writable { ctx.heap[id].flags.insert(key.clone(),Attributes { writable: false, configurable: false }) }
         return false
@@ -221,6 +221,7 @@ fn JSContext.reflect_call(mut ctx: JSContext, name: str, args: Vec<JSValue>, dep
         if op == "apply" { return ctx.call_explicit(obj,second,values,depth+1,at)? }
         return ctx.construct(obj,values,depth+1,at)?
     }
+    if !reflect && obj is .Symbol { .. } && op == "getPrototypeOf" { return ctx.object_call(op,args,at)? }
     if reflect && id >= ctx.heap.len() { fail JsError { message: "Expected object target", offset: at } }
     if id < ctx.heap.len() && ctx.heap[id].proxy.is_some() {
         match op {
@@ -257,15 +258,17 @@ fn JSContext.reflect_call(mut ctx: JSContext, name: str, args: Vec<JSValue>, dep
         ctx.define_properties(obj,second,depth,at)?
         return obj
     }
-    if op == "ownKeys" || op == "getOwnPropertyNames" || op == "getOwnPropertyDescriptors" {
+    if op == "ownKeys" || op == "getOwnPropertySymbols" || op == "getOwnPropertyNames" || op == "getOwnPropertyDescriptors" {
         let list = op != "getOwnPropertyDescriptors"
         let result = ctx.allocate(list)
         for key in ctx.script_keys(obj,.AllOwn,depth,at)? {
-            if list { ctx.append_item(result,string(key),at)? }
+            if op == "getOwnPropertyNames" && symbol_key(key) { continue }
+            if op == "getOwnPropertySymbols" && !symbol_key(key) { continue }
+            if list { ctx.append_item(result,ctx.key_value(key),at)? }
             else {
                 let desc = ctx.script_descriptor(obj,key,depth,at)?
                 if desc is .Undefined { continue }
-                let _ok = JS_SetProperty(mut ctx,result,key,desc)
+                let _ok = set_stored(mut ctx,result,key,desc)
             }
         }
         return result

@@ -58,12 +58,14 @@ fn JSContext.big_call(mut ctx: JSContext, name: str, receiver: JSValue, args: Ve
         let .Big { value } = receiver.clone() else { fail big_type(at) }
         if name == "BigInt.valueOf" { return receiver.clone() }
         let radix = ctx.primitive(first,false,depth,at)?
+        if radix is .Symbol { .. } { fail symbol_error(at) }
         if radix is .Big { .. } { fail big_type(at) }
         let base = if radix is .Undefined { 10.0 } else { integer(radix) }
         if base < 2.0 || base > 36.0 { fail JsError { category: "RangeError", message: "Invalid radix", offset: at } }
         return string(value.format(base.to_u64()))
     }
     let width = ctx.primitive(first,false,depth,at)?
+    if width is .Symbol { .. } { fail symbol_error(at) }
     if width is .Big { .. } { fail big_type(at) }
     let bits = integer(width)
     if bits < 0.0 || bits > 9007199254740991.0 { fail big_range(at) }
@@ -153,7 +155,8 @@ fn numeric_update(v: JSValue, increment: bool, at: u64) -> JSValue fails { JsErr
     num(if increment { number(v)+1.0 } else { number(v)-1.0 })
 }
 
-fn to_numeric(v: JSValue) -> JSValue {
+fn to_numeric(v: JSValue, at: u64) -> JSValue fails { JsError } {
+    if v is .Symbol { .. } { fail symbol_error(at) }
     if v is .Big { .. } { return v.clone() }
     num(number(v))
 }

@@ -58,7 +58,12 @@ fn short_circuit(mut stack: Vec<JSValue>, op: str, discard: u64) -> bool fails {
 fn nullish(v: JSValue) -> bool { v is .Null || v is .Undefined }
 fn reference_value(v: JSValue) -> bool { v is .Object { .. } || kind(v) == "function" }
 
-fn JSContext.object_tag(ctx: JSContext, v: JSValue) -> JSValue {
+fn JSContext.object_tag(mut ctx: JSContext, v: JSValue, depth: u64, at: u64) -> JSValue fails { JsError } {
+    if reference_value(v) || v is .Symbol { .. } {
+        let tag = ctx.read_member(v,ctx.well_known("toStringTag"),depth+1,at)?
+        if kind(tag) == "string" { return string("[object ${JS_ToString(tag)}]") }
+    }
+    if v is .Symbol { .. } { return string("[object Symbol]") }
     if v is .Object { id } {
         if !ctx.heap[id].format.is_empty() {
             let suffix = if ctx.heap[id].width > 0 { "Array" } else { "" }
@@ -77,11 +82,22 @@ fn JSContext.object_tag(ctx: JSContext, v: JSValue) -> JSValue {
     string(JS_ToString(v))
 }
 
+fn JSContext.primitive(mut ctx: JSContext, v: JSValue, prefer_string: bool, depth: u64, at: u64) -> JSValue fails { JsError } {
+    ctx.primitive_hint(v,if prefer_string { "string" } else { "number" },depth,at)?
+}
+
 // Read the second method only if the first did not produce a primitive.
 // Either lookup may itself run a getter or throw.
-fn JSContext.primitive(mut ctx: JSContext, v: JSValue, prefer_string: bool, depth: u64, at: u64) -> JSValue fails { JsError } {
+fn JSContext.primitive_hint(mut ctx: JSContext, v: JSValue, hint: str, depth: u64, at: u64) -> JSValue fails { JsError } {
     if !reference_value(v) { return v.clone() }
     if ctx.object_id(v) >= ctx.heap.len() { return string(JS_ToString(v)) }
+    let hook = ctx.read_member(v,ctx.well_known("toPrimitive"),depth+1,at)?
+    if !nullish(hook) {
+        let result = ctx.call_value(hook,v,[string(hint)],depth+1,at)?
+        if reference_value(result) { fail JsError { message: "Expected primitive result", offset: at } }
+        return result
+    }
+    let prefer_string = hint == "string" || (hint == "default" && v is .Object { id } && ctx.heap[id].date.is_some())
     for pass in 0..2 {
         let key = if (pass == 0) == prefer_string { "toString" } else { "valueOf" }
         let method = ctx.read_member(v,key,depth+1,at)?
@@ -92,9 +108,16 @@ fn JSContext.primitive(mut ctx: JSContext, v: JSValue, prefer_string: bool, dept
     fail JsError { message: "Cannot convert object to a primitive value", offset: at }
 }
 
+fn JSContext.implicit_string(mut ctx: JSContext, input: JSValue, depth: u64, at: u64) -> str fails { JsError } {
+    let v = ctx.primitive(input,true,depth,at)?
+    if v is .Symbol { .. } { fail symbol_error(at) }
+    JS_ToString(v)
+}
+
 fn JSContext.property_key(mut ctx: JSContext, key: JSValue, depth: u64, at: u64) -> str fails { JsError } {
-    if !reference_value(key) { return JS_ToString(key) }
-    JS_ToString(ctx.primitive(key,true,depth,at)?)
+    let v = ctx.primitive(key,true,depth,at)?
+    if v is .Symbol { id, .. } { return "@@s$id" }
+    text_key(JS_ToString(v))
 }
 
 fn JSContext.binary_op(mut ctx: JSContext, op: str, mut stack: Vec<JSValue>, depth: u64, at: u64) fails { JsError } {
@@ -111,15 +134,14 @@ fn JSContext.binary_op(mut ctx: JSContext, op: str, mut stack: Vec<JSValue>, dep
     let loose = op == "==" || op == "!="
     let convert = !loose || (!nullish(a) && !nullish(b) && reference_value(a) != reference_value(b))
     if convert && op != "===" && op != "!==" {
-        let default_hint = loose || op == "+"
-        if reference_value(a) {
-            let text = default_hint && a is .Object { id } && ctx.heap[id].date.is_some()
-            a = ctx.primitive(a,text,depth,at)?
-        }
-        if reference_value(b) {
-            let text = default_hint && b is .Object { id } && ctx.heap[id].date.is_some()
-            b = ctx.primitive(b,text,depth,at)?
-        }
+        let hint = if loose || op == "+" { "default" } else { "number" }
+        if reference_value(a) { a = ctx.primitive_hint(a,hint,depth,at)? }
+        if reference_value(b) { b = ctx.primitive_hint(b,hint,depth,at)? }
+    }
+    if a is .Symbol { .. } || b is .Symbol { .. } {
+        if !loose && op != "===" && op != "!==" { fail symbol_error(at) }
+        stack.push(binary(op,a,b))
+        return
     }
     if a is .Big { .. } || b is .Big { .. } { stack.push(big_binary(op,a,b,at)?) }
     else { stack.push(binary(op,a,b)) }

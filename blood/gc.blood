@@ -69,7 +69,7 @@ fn Marks.visit(mut m: Marks, edge: Edge) {
 fn Marks.value(mut m: Marks, v: JSValue) {
     match v {
         .Resolver { gate, .. } => m.visit(.Object { id: gate })
-        .Object { id } | .Bound { id } | .ArrayMethod { id, .. } => m.visit(.Object { id })
+        .Symbol { id, .. } | .Object { id } | .Bound { id } | .ArrayMethod { id, .. } => m.visit(.Object { id })
         .Function { id } => m.visit(.Function { id })
         _ => {}
     }
@@ -124,6 +124,10 @@ fn Marks.trace(mut m: Marks, ctx: JSContext) {
                     if ctx.heap[id].private_slots.get_view(brand) is .Some(value) { m.value(value) }
                 }
                 m.bindings(ctx.heap[id].bindings)
+                if ctx.heap[id].symbol_data is .Some(v) { m.value(v) }
+                for key in ctx.heap[id].fields.keys_view() {
+                    if symbol_key(key) { m.visit(.Object { id: symbol_id(key) }) }
+                }
                 m.properties(ctx.heap[id].fields)
                 m.properties(ctx.heap[id].getters)
                 m.properties(ctx.heap[id].setters)
@@ -202,6 +206,9 @@ pub fn JS_RunGC(mut ctx: JSContext, roots: Vec<JSValue>) -> GCStats {
     marks.visit(.Object { id: ctx.proxy_ctor })
     marks.visit(.Object { id: ctx.object_ctor })
     marks.visit(.Object { id: ctx.array_ctor })
+    marks.visit(.Object { id: ctx.symbol_ctor })
+    marks.visit(.Object { id: ctx.symbol_proto })
+    marks.properties(ctx.symbol_registry)
     marks.visit(.Object { id: ctx.big_ctor })
     marks.visit(.Object { id: ctx.big_proto })
     marks.visit(.Object { id: ctx.number_ctor })
@@ -300,7 +307,7 @@ fn Marks.reaction(mut m: Marks, reaction: Reaction) {
 
 fn Marks.key_alive(m: Marks, key: JSValue) -> bool {
     match key {
-        .Object { id } | .Bound { id } | .ArrayMethod { id, .. } => m.objects[id]
+        .Symbol { id, .. } | .Object { id } | .Bound { id } | .ArrayMethod { id, .. } => m.objects[id]
         .Function { id } => m.functions[id]
         .Resolver { gate, .. } => m.objects[gate]
         // Native and primitive method handles have no collectible identity.

@@ -21,6 +21,7 @@ struct Collection {
 // treats all NaNs alike and normalizes the two representations of zero.
 fn collection_key(key: JSValue) -> str {
     match key {
+        .Symbol { id, .. } => "symbol:$id"
         .Big { value } => "big:${value.format(16)}"
         .Undefined => "undefined"
         .Null => "null"
@@ -55,7 +56,7 @@ fn Collection.clear(mut table: Collection) {
 }
 
 fn Collection.put(mut table: Collection, key: JSValue, value: JSValue, at: u64) fails { JsError } {
-    if table.weak && !reference_value(key) { fail JsError { message: "Invalid weak key", offset: at } }
+    if table.weak && !reference_value(key) && !(key is .Symbol { registered: false, .. }) { fail JsError { message: "Invalid weak key", offset: at } }
     let hash = collection_key(key)
     if table.positions.lookup(hash) is .Some(i) {
         if table.keyed { table.entries[i].value = value.clone() }
@@ -127,7 +128,7 @@ fn JSContext.add_entry(mut ctx: JSContext, obj: JSValue, adder: JSValue, item: J
         if adder is .Undefined {
             // Object.fromEntries creates own data properties, even for __proto__.
             let property = ctx.property_key(key,depth+1,at)?
-            let _ok = JS_SetProperty(mut ctx,obj,property,value)
+            let _ok = set_stored(mut ctx,obj,property,value)
         } else {
             let _result = ctx.call_value(adder,obj,[key,value],depth+1,at)?
         }

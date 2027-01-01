@@ -117,6 +117,7 @@ fn JSContext.is_error(ctx: JSContext, v: JSValue) -> bool {
 
 fn JSContext.error_text(mut ctx: JSContext, input: JSValue, depth: u64, at: u64) -> JSValue fails { JsError } {
     let value = ctx.primitive(input,true,depth+1,at)?
+    if value is .Symbol { .. } { fail symbol_error(at) }
     if kind(value) == "string" { value } else { string(JS_ToString(value)) }
 }
 

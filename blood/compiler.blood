@@ -31,7 +31,7 @@ enum Op {
     Append { spread: bool }, Hole, SuperCall { count: u64, packed: bool }, SuperGet { method: bool }, SuperSet, SuperUpdate { increment: bool, prefix: bool },
     InitStatic, Class { name: str, members: Vec<Member>, ctor: u64, derived: bool, implicit: bool }, Accessor { getter: bool },
     Push { value: JSValue }, Load { name: str }, Define { name: str, fixed: bool, lexical: bool },
-    Store { name: str }, Get, Method, ReadForSet, Update { increment: bool, prefix: bool }, Delete, Set, LiteralSet, New { array: bool }, Enter, Leave, NextIteration, Dup, Drop, Result,
+    Store { name: str }, Get, Method, ReadForSet, Update { increment: bool, prefix: bool }, Delete, Set, LiteralSet, ComputedSet, New { array: bool }, Enter, Leave, NextIteration, Dup, Drop, Result,
     Binary { op: str }, Unary { op: str }, Jump, Unless,
     ShortCircuit { op: str, discard: u64 }, Optional { receiver: bool }, ChainEnd { deleting: bool },
     Function { params: Parameters, form: FunctionKind, arguments: bool }, Call { count: u64, packed: bool, method: bool, construct: bool }, Return
@@ -242,21 +242,27 @@ fn Parser.primary(mut p: Parser) fails { JsError } {
             if asynchronous { p.pos += 1 }
             let generator = p.eat("*")
             if !asynchronous && !generator { accessor = p.accessor_kind() }
-            if p.tokens[p.pos].literal || digit(byte_at(p.peek(),0)) {
-                key = p.property_name()?
-                p.pos += 1
-            } else { key = p.name_token()? }
+            let computed = p.eat("[")
+            if computed {
+                p.expr(1)?
+                p.expect("]")?
+                p.emit(.Unary { op: "propertyKey" })
+            } else {
+                if p.tokens[p.pos].literal || digit(byte_at(p.peek(),0)) {
+                    key = p.property_name()?
+                    p.pos += 1
+                } else { key = p.name_token()? }
+                p.emit(.Push { value: string(key) })
+            }
             if (generator || !accessor.is_empty()) && p.peek() != "(" { fail p.error_at("Expected accessor") }
             if p.peek() == "(" {
-                p.emit(.Push { value: string(key) })
                 p.function_body(if generator && asynchronous { .AsyncGeneratorMethod } else if generator { .GeneratorMethod } else if asynchronous { .AsyncMethod } else { .Method },accessor)?
             } else {
-                p.emit(.Push { value: string(key) })
                 if p.eat(":") { p.expr(1)? }
                 else if ident(byte_at(key,0)) { p.emit(.Load { name: key }) }
                 else { fail p.error_at("Expected property value") }
             }
-            if accessor.is_empty() { p.emit(.LiteralSet) }
+            if accessor.is_empty() { p.emit(if computed { .ComputedSet } else { .LiteralSet }) }
             else { p.emit(.Accessor { getter: accessor == "get" }) }
             p.emit(.Drop)
             if !p.eat(",") { p.expect(end)?; break }
@@ -787,7 +793,7 @@ fn Parser.accessor_kind(mut p: Parser) -> str {
     let word = p.peek()
     if word != "get" && word != "set" { return "" }
     let next = p.tokens[p.pos+1]
-    if next.literal || private_name(next.text) || ident(byte_at(next.text,0)) || digit(byte_at(next.text,0)) {
+    if next.text == "[" || next.literal || private_name(next.text) || ident(byte_at(next.text,0)) || digit(byte_at(next.text,0)) {
         p.pos += 1
         return word
     }

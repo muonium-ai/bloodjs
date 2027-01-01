@@ -26,7 +26,7 @@ fn JSContext.proxy_define(mut ctx: JSContext, id: u64, key: str, desc: Map<str,J
     let t = ctx.trap(id,"defineProperty",depth,at)?
     if nullish(t.method) { return ctx.define_property(t.target,key,desc,depth+1,at)? }
     let arg = ctx.descriptor_object(desc)
-    if !truth(ctx.call_value(t.method,t.handler,[t.target.clone(),string(key),arg],depth+1,at)?) { return false }
+    if !truth(ctx.call_value(t.method,t.handler,[t.target.clone(),ctx.key_value(key),arg],depth+1,at)?) { return false }
     ctx.validate_trap_descriptor(t.target,key,desc,at)?
     true
 }
@@ -49,7 +49,7 @@ fn JSContext.validate_trap_descriptor(ctx: JSContext, target: JSValue, key: str,
     } else {
         if desc.contains("get") || desc.contains("set") { fail proxy_error(at) }
         if desc.lookup("writable") is .Some(w) && truth(w) != old.writable { fail proxy_error(at) }
-        if !old.writable && desc.lookup("value") is .Some(v) && !same_value(v,JS_GetProperty(ctx,.Object { id },key)) { fail proxy_error(at) }
+        if !old.writable && desc.lookup("value") is .Some(v) && !same_value(v,get_stored(ctx,.Object { id },key)) { fail proxy_error(at) }
     }
 }
 
@@ -58,7 +58,7 @@ fn JSContext.script_descriptor(mut ctx: JSContext, obj: JSValue, key: str, depth
     if id >= ctx.heap.len() || ctx.heap[id].proxy.is_none() { return ctx.own_descriptor(obj,key) }
     let t = ctx.trap(id,"getOwnPropertyDescriptor",depth,at)?
     if nullish(t.method) { return ctx.script_descriptor(t.target,key,depth+1,at)? }
-    let result = ctx.call_value(t.method,t.handler,[t.target.clone(),string(key)],depth+1,at)?
+    let result = ctx.call_value(t.method,t.handler,[t.target.clone(),ctx.key_value(key)],depth+1,at)?
     if result is .Undefined { ctx.check_hidden(t.target,key,at)?; return .Undefined }
     let desc = ctx.read_descriptor(result,depth+1,at)?
     let accessor = desc.contains("get") || desc.contains("set")
@@ -91,8 +91,8 @@ fn JSContext.proxy_keys(mut ctx: JSContext, id: u64, depth: u64, at: u64) -> Vec
     let keys: Vec<str> = []
     let seen = Set.new<str>()
     for v in ctx.apply_args(list,depth+1,at)? {
-        if kind(v) != "string" { fail JsError { message: "Invalid proxy key", offset: at } }
-        let key = JS_ToString(v)
+        if kind(v) != "string" && !(v is .Symbol { .. }) { fail JsError { message: "Invalid proxy key", offset: at } }
+        let key = ctx.property_key(v,depth,at)?
         if !seen.insert(key.clone()) { fail JsError { message: "Duplicate proxy key", offset: at } }
         keys.push(key)
     }
@@ -112,7 +112,7 @@ fn JSContext.script_keys(mut ctx: JSContext, obj: JSValue, mode: KeyMode, depth:
     if mode is .AllOwn { return keys }
     let visible: Vec<str> = []
     for key in keys {
-        if ctx.visible_key(obj,key,true,depth+1,at)? { visible.push(key.clone()) }
+        if !symbol_key(key) && ctx.visible_key(obj,key,true,depth+1,at)? { visible.push(key.clone()) }
     }
     if mode is .Inherited {
         let parent = ctx.proxy_meta(obj,"getPrototypeOf",.Undefined,true,depth,at)?

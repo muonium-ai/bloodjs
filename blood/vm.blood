@@ -183,7 +183,7 @@ fn JSContext.dispatch(mut ctx: JSContext, start: u64, end: u64, depth: u64, fram
             }
             .Accessor { getter } => {
                 let f = pop_value(mut stack)?
-                let key = JS_ToString(pop_value(mut stack)?)
+                let key = ctx.property_key(pop_value(mut stack)?,depth,at)?
                 let obj = pop_value(mut stack)?
                 let id = ctx.object_id(obj)
                 ctx.accessor(id,key,getter,f)
@@ -194,7 +194,7 @@ fn JSContext.dispatch(mut ctx: JSContext, start: u64, end: u64, depth: u64, fram
             .Get | .Method | .ReadForSet | .Update { .. } | .Delete => {
                 ctx.property_op(ins,mut stack,depth,at)?
             }
-            .Set | .LiteralSet => {
+            .Set | .LiteralSet | .ComputedSet => {
                 ctx.set_op(ins,mut stack,depth,at)?
             }
             .Unary { op } => ctx.apply_unary(mut stack,op,depth,at)?
@@ -495,7 +495,7 @@ fn JSContext.super_member(mut ctx: JSContext, ins: Instruction, mut stack: Vec<J
     } else {
         let v = ctx.read_from(base,receiver,key,depth,at)?
         if ins.op is .SuperUpdate { increment, prefix } {
-            let old = to_numeric(ctx.primitive(v,false,depth,at)?)
+            let old = to_numeric(ctx.primitive(v,false,depth,at)?,at)?
             let next = numeric_update(old,increment,at)?
             ctx.write_from(base,receiver,key,next,depth,at)?
             stack.push(if prefix { next } else { old })
@@ -511,6 +511,7 @@ fn JSContext.invoke_native(mut ctx: JSContext, name: str, receiver: JSValue, arg
         if !constructing { fail JsError { message: "$name requires new", offset: at } }
         return ctx.new_binary(name,args,depth,at)?
     }
+    if name == "Symbol" || name.starts_with("Symbol.") { return ctx.symbol_call(name,receiver,args,depth,at)? }
     if name == "BigInt" || name.starts_with("BigInt.") { return ctx.big_call(name,receiver,args,depth,at)? }
     if name.starts_with("String.") { return ctx.string_call(receiver,name[7..name.len()],args,depth,at)? }
     if name == "Date" { return string(date_format(ctx.now_ms,ctx.zone_ms,"toString")) }
@@ -562,11 +563,21 @@ fn JSContext.invoke_native(mut ctx: JSContext, name: str, receiver: JSValue, arg
     "stringify" => ctx.stringify_json(args,depth,at)?
     "assign" | "fromEntries" | "is" => ctx.object_static(name,args,depth,at)?
     "keys" | "entries" | "values" => ctx.collect_properties(name,args,depth,at)?
-    "objectToString" => ctx.object_tag(receiver)
+    "getProto" => ctx.reflect_call("Object.getPrototypeOf",[receiver.clone()],depth,at)?
+    "setProto" => {
+        if nullish(receiver) { fail JsError { message: "Missing prototype receiver", offset: at } }
+        let proto = args.get_cloned(0) ?? JSValue.Undefined
+        if reference_value(receiver) && (proto is .Null || reference_value(proto)) {
+            let _obj = ctx.reflect_call("Object.setPrototypeOf",[receiver.clone(),proto],depth,at)?
+        }
+        .Undefined
+    }
+    "objectToString" => ctx.object_tag(receiver,depth,at)?
     "objectValueOf" => receiver.clone()
     "Number" | "String" => {
         if args.is_empty() { return if name == "Number" { num(0.0) } else { string("") } }
         let v = ctx.primitive(args[0],name == "String",depth+1,at)?
+        if v is .Symbol { .. } && (name != "String" || !(args[0] is .Symbol { .. })) { fail symbol_error(at) }
         if name == "Number" && v is .Big { value } { num(numeric_text(value.format(10))) }
         else if name == "Number" { num(number(v)) }
         else if kind(v) == "string" { v } else { string(JS_ToString(v)) }
@@ -595,6 +606,7 @@ fn JSContext.invoke_native(mut ctx: JSContext, name: str, receiver: JSValue, arg
             _ => if name.starts_with("Number.") { 0u64 } else { 1u64 }
         }
         for i in 0..std.num.min(count,args.len()) {
+            if args[i] is .Symbol { .. } { fail symbol_error(at) }
             if args[i] is .Big { .. } && (name != "parseInt" || i != 0) { fail big_type(at) }
         }
         ctx.native_call(name,args)
@@ -635,13 +647,13 @@ fn JSContext.property_op(mut ctx: JSContext, ins: Instruction, mut stack: Vec<JS
     }
     let v = ctx.read_member(obj,key,depth,at)?
     if ins.op is .Update { increment, prefix } {
-        let old = to_numeric(ctx.primitive(v,false,depth,at)?)
+        let old = to_numeric(ctx.primitive(v,false,depth,at)?,at)?
         let next = numeric_update(old,increment,at)?
         ctx.assign_property(obj,key,next,ins.strict,depth,at)?
         stack.push(if prefix { next } else { old })
     } else {
         if ins.op is .Method || ins.op is .ReadForSet { stack.push(obj) }
-        if ins.op is .ReadForSet { stack.push(string(key)) }
+        if ins.op is .ReadForSet { stack.push(ctx.key_value(key)) }
         stack.push(v)
     }
 }
@@ -657,7 +669,7 @@ fn JSContext.set_op(mut ctx: JSContext, ins: Instruction, mut stack: Vec<JSValue
             ctx.heap[id].prototype = proto
         }
     } else if ins.op is .Set { ctx.assign_property(obj,key,v,ins.strict,depth,at)? }
-    else if !JS_SetProperty(mut ctx,obj,key,v) { fail JsError { message: "Cannot set property", offset: at } }
+    else if !set_stored(mut ctx,obj,key,v) { fail JsError { message: "Cannot set property", offset: at } }
     stack.push(v)
 }
 
@@ -740,9 +752,15 @@ fn JSContext.iteration_scope(mut ctx: JSContext, scope: u64) -> u64 {
 
 fn JSContext.apply_unary(mut ctx: JSContext, mut stack: Vec<JSValue>, op: str, depth: u64, at: u64) fails { JsError } {
     let a = pop_value(mut stack)?
+    if op == "propertyKey" {
+        let key = ctx.property_key(a,depth,at)?
+        stack.push(ctx.key_value(key))
+        return
+    }
     if op == "++" || op == "--" { stack.push(numeric_update(a,op == "++",at)?); return }
     if op == "numeric" || op == "+" || op == "-" || op == "~" {
         a = ctx.primitive(a,false,depth,at)?
+        if a is .Symbol { .. } { fail symbol_error(at) }
         if a is .Big { value } {
             if op == "+" { fail big_type(at) }
             if op == "-" { stack.push(value.negated().checked(at)?) }

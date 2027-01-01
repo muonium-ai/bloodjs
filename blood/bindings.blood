@@ -94,7 +94,7 @@ fn Parser.binding_pattern(mut p: Parser, kind: str, mut names: Vec<str>) fails {
             }
             let key = p.property_name()?
             p.pos += 1
-            keys.push(key.clone())
+            keys.push(text_key(key))
             p.emit(.Dup)
             p.emit(.Push { value: string(key) })
             p.emit(.Get)
@@ -253,6 +253,7 @@ fn JSContext.binding_op(mut ctx: JSContext, ins: Instruction, mut stack: Vec<JSV
         }
         .Interpolate => {
             let value = ctx.primitive(pop_value(mut stack)?,true,depth,at)?
+            if value is .Symbol { .. } { fail symbol_error(at) }
             let prefix = pop_value(mut stack)?
             stack.push(text_concat(prefix,value))
         }

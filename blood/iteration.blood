@@ -141,8 +141,10 @@ fn JSContext.property_names(ctx: JSContext, obj: JSValue, mode: KeyMode) -> Vec<
         }
         let numbers: Vec<u64> = []
         let names: Vec<str> = []
+        let symbols: Vec<str> = []
         for key in ctx.heap[id].fields.keys_view() {
             if !seen.insert(key.clone()) || (!include_hidden && ctx.heap[id].hidden.contains(key)) { continue }
+            if symbol_key(key) { if include_hidden { symbols.push(key.clone()) }; continue }
             if (try std.num.parse_u64(key)).ok() is .Some(index) {
                 if index < 4294967295 && "$index" == key { numbers.push(index); continue }
             }
@@ -152,6 +154,7 @@ fn JSContext.property_names(ctx: JSContext, obj: JSValue, mode: KeyMode) -> Vec<
         for n in numbers { keys.push("$n") }
         if include_hidden && ctx.heap[id].array { keys.push("length") }
         for key in names { keys.push(key.clone()) }
+        for key in symbols { keys.push(key.clone()) }
         if !(mode is .Inherited) { break }
         id = ctx.heap[id].prototype
     }
@@ -165,7 +168,7 @@ fn Cursor.advance(mut c: Cursor, mut ctx: JSContext, depth: u64, at: u64) -> boo
             let key = c.keys[c.index].clone()
             c.index += 1
             if id < ctx.heap.len() && ctx.heap[id].proxy.is_none() && ctx.owner(id,key) == NO_OBJECT { continue }
-            c.current = string(key)
+            c.current = string(key_text(key))
             return true
         }
         return false
@@ -236,13 +239,14 @@ fn JSContext.collect_properties(mut ctx: JSContext, name: str, args: Vec<JSValue
     let id = ctx.object_id(source)
     let index = 0u64
     for key in keys {
+        if symbol_key(key) { continue }
         if id < ctx.heap.len() && !ctx.visible_key(source,key,true,depth,at)? { continue }
-        let value = string(key)
+        let value = string(key_text(key))
         if name != "keys" {
             value = ctx.read_member(source,key,depth,at)?
             if name == "entries" {
                 let pair = ctx.allocate(true)
-                let _k = JS_SetProperty(mut ctx,pair,"0",string(key))
+                let _k = JS_SetProperty(mut ctx,pair,"0",string(key_text(key)))
                 let _v = JS_SetProperty(mut ctx,pair,"1",value)
                 value = pair
             }

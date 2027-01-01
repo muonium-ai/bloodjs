@@ -9,6 +9,7 @@ pub struct JsError {
 }
 
 pub enum JSValue {
+    Symbol { id: u64, description: Option<str>, registered: bool },
     Big { value: BigInteger },
     Units { data: Vec<u32> },
     NumberMethod { n: f64, name: str },
@@ -23,6 +24,7 @@ fn string(s: str) -> JSValue { .Text { s: s.clone() } }
 
 pub fn JS_ToString(v: JSValue) -> str {
     match v {
+        .Symbol { description, .. } => { let text = description ?? ""; "Symbol($text)" }
         .Big { value } => value.format(10)
         .Undefined => "undefined"
         .Null => "null"
@@ -64,6 +66,7 @@ fn truth(v: JSValue) -> bool {
 fn kind(v: JSValue) -> str {
     match v {
         .Undefined => "undefined"
+        .Symbol { .. } => "symbol"
         .Big { .. } => "bigint"
         .Number { .. } => "number"
         .Bool { .. } => "boolean"
@@ -80,6 +83,7 @@ fn equal(a: JSValue, b: JSValue, loose: bool) -> bool {
     }
     if kind(a) != kind(b) { return loose && number(a) == number(b) }
     match (a, b) {
+        (.Symbol { id: x, .. }, .Symbol { id: y, .. }) => x == y
         (.Big { value: x }, .Big { value: y }) => x.order(y) == 0
         (.Resolver { gate: x, reject: a1 }, .Resolver { gate: y, reject: b1 }) => x == y && a1 == b1
         (.Object { id: x }, .Object { id: y }) => x == y
