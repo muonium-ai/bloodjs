@@ -1,0 +1,105 @@
+namespace bloodjs
+
+// Leave the evaluated reference below its value until the store. The
+// short-circuit path must drop that reference without calling the setter.
+fn Parser.assignment(mut p: Parser, start: u64, op: str) fails { JsError } {
+    let last = p.code.len()-1
+    let store = Op.Set
+    let discard = 0u64
+    match p.code[last].op.clone() {
+        .Load { name } => {
+            if last != start { fail p.error_at("Invalid assignment") }
+            if op == "=" { let _old = try p.code.pop() }
+            store = .Store { name: name.clone() }
+        }
+        .SuperGet { .. } => {
+            let _old = try p.code.pop()
+            if op != "=" {
+                p.emit(.Dup)
+                p.emit(.SuperGet { method: false })
+            }
+            discard = 1
+            store = .SuperSet
+        }
+        .Get => {
+            if op == "=" { let _old = try p.code.pop() }
+            else { p.code[last].op = .ReadForSet }
+            discard = 2
+        }
+        _ => { fail p.error_at("Invalid assignment") }
+    }
+    let branch = p.code.len()
+    let logical = op == "&&=" || op == "||=" || op == "??="
+    let operation = op[0..op.len()-1].clone()
+    if logical { p.emit(.ShortCircuit { op: operation.clone(), discard }) }
+    p.expr(1)?
+    if !logical && op != "=" { p.emit(.Binary { op: operation }) }
+    p.emit(store)
+    if logical { p.patch(branch) }
+}
+
+fn short_circuit(mut stack: Vec<JSValue>, op: str, discard: u64) -> bool fails { JsError } {
+    let value = pop_value(mut stack)?
+    let skip = if op == "??" { !nullish(value) }
+        else { truth(value) == (op == "||") }
+    if skip {
+        for _i in 0..discard { let _part = pop_value(mut stack)? }
+        stack.push(value)
+    }
+    skip
+}
+
+fn nullish(v: JSValue) -> bool { v is .Null || v is .Undefined }
+fn reference_value(v: JSValue) -> bool { v is .Object { .. } || kind(v) == "function" }
+
+fn JSContext.object_tag(ctx: JSContext, v: JSValue) -> JSValue {
+    if v is .Object { id } {
+        if ctx.heap[id].array { return string("[object Array]") }
+        if ctx.heap[id].promise { return string("[object Promise]") }
+        if ctx.heap[id].regex.is_some() { return string("[object RegExp]") }
+        if ctx.is_error(v) { return string("[object Error]") }
+        return string("[object Object]")
+    }
+    if kind(v) == "function" { return string("[object Function]") }
+    string(JS_ToString(v))
+}
+
+// Read the second method only if the first did not produce a primitive.
+// Either lookup may itself run a getter or throw.
+fn JSContext.primitive(mut ctx: JSContext, v: JSValue, prefer_string: bool, depth: u64, at: u64) -> JSValue fails { JsError } {
+    if !reference_value(v) { return v.clone() }
+    if ctx.object_id(v) >= ctx.heap.len() { return string(JS_ToString(v)) }
+    for pass in 0..2 {
+        let key = if (pass == 0) == prefer_string { "toString" } else { "valueOf" }
+        let method = ctx.read_member(v,key,depth+1,at)?
+        if kind(method) != "function" { continue }
+        let value = ctx.call_value(method,v,[],depth+1,at)?
+        if !reference_value(value) { return value }
+    }
+    fail JsError { message: "Cannot convert object to a primitive value", offset: at }
+}
+
+fn JSContext.property_key(mut ctx: JSContext, key: JSValue, depth: u64, at: u64) -> str fails { JsError } {
+    if !reference_value(key) { return JS_ToString(key) }
+    JS_ToString(ctx.primitive(key,true,depth,at)?)
+}
+
+fn JSContext.binary_op(mut ctx: JSContext, op: str, mut stack: Vec<JSValue>, depth: u64, at: u64) fails { JsError } {
+    let b = pop_value(mut stack)?
+    let a = pop_value(mut stack)?
+    if op == "instanceof" { stack.push(boolean(ctx.instance_of(a,b,at)?)); return }
+    if op == "in" {
+        let id = ctx.object_id(b)
+        if id >= ctx.heap.len() { fail JsError { message: "Expected object", offset: at } }
+        let key = ctx.property_key(a,depth,at)?
+        stack.push(boolean(ctx.owner(id,key) < ctx.heap.len()))
+        return
+    }
+    let loose = op == "==" || op == "!="
+    let convert = !loose || (!nullish(a) && !nullish(b) && reference_value(a) != reference_value(b))
+    if convert && op != "===" && op != "!==" {
+        if reference_value(a) { a = ctx.primitive(a,false,depth,at)? }
+        if reference_value(b) { b = ctx.primitive(b,false,depth,at)? }
+    }
+    stack.push(binary(op,a,b))
+}

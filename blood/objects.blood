@@ -37,6 +37,8 @@ fn JSContext.init_objects(mut ctx: JSContext) {
     for name in ["isArray","of","from"] {
         ctx.heap[ctx.array_ctor].fields.insert(name.clone(),.Native { name: name.clone() })
     }
+    ctx.heap[OBJECT_PROTO].fields.insert("toString",.Native { name: "objectToString" })
+    ctx.heap[OBJECT_PROTO].fields.insert("valueOf",.Native { name: "objectValueOf" })
     ctx.heap[OBJECT_PROTO].fields.insert("hasOwnProperty",.Native { name: "hasOwnProperty" })
 }
 

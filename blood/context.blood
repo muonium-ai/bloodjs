@@ -200,9 +200,7 @@ fn JSContext.native_call(mut ctx: JSContext, name: str, args: Vec<JSValue>) -> J
     let first = args.get_cloned(0) ?? JSValue.Undefined
     let x = number(first)
     match name {
-        "String" => if first is .Units { .. } { first.clone() } else { string(if args.is_empty() { "" } else { ctx.describe(first) }) }
         "Boolean" => boolean(truth(first))
-        "Number" => num(if args.is_empty() { 0.0 } else { x })
         "parseInt" => num(parse_integer(JS_ToString(first),args.get_cloned(1) ?? JSValue.Undefined))
         "parseFloat" => num(decimal_value(numeric_trim(JS_ToString(first)),false))
         "isNaN" => boolean(x != x)

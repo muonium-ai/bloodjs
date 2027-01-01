@@ -30,7 +30,8 @@ enum Op {
     InitStatic, Class { members: Vec<Member>, ctor: u64, derived: bool, implicit: bool }, Accessor { getter: bool },
     Push { value: JSValue }, Load { name: str }, Define { name: str, fixed: bool, lexical: bool },
     Store { name: str }, Get, Method, ReadForSet, Update { increment: bool, prefix: bool }, Delete, Set, LiteralSet, New { array: bool }, Enter, Leave, NextIteration, Dup, Drop, Result,
-    Binary { op: str }, Unary { op: str }, Jump, Unless, And, Or,
+    Binary { op: str }, Unary { op: str }, Jump, Unless,
+    ShortCircuit { op: str, discard: u64 }, Optional { receiver: bool }, ChainEnd { deleting: bool },
     Function { params: Vec<str>, form: FunctionKind, arguments: bool }, Call { count: u64, method: bool, construct: bool }, Return
 }
 
@@ -91,15 +92,20 @@ fn Parser.patch(mut p: Parser, pc: u64) { p.code[pc].target = p.code.len() }
 
 fn precedence(t: str) -> u64 {
     match t {
-        "=" | "+=" | "-=" | "*=" | "/=" | "%=" => 1
+        "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "**=" | "<<=" | ">>=" | ">>>=" |
+        "&=" | "|=" | "^=" | "&&=" | "||=" | "??=" => 1
         "?" => 2
-        "||" => 3
+        "||" | "??" => 3
         "&&" => 4
-        "==" | "===" | "!=" | "!==" => 5
-        "<" | "<=" | ">" | ">=" | "in" | "instanceof" => 6
-        "+" | "-" => 7
-        "*" | "/" | "%" => 8
-        "**" => 9
+        "|" => 5
+        "^" => 6
+        "&" => 7
+        "==" | "===" | "!=" | "!==" => 8
+        "<" | "<=" | ">" | ">=" | "in" | "instanceof" => 9
+        "<<" | ">>" | ">>>" => 10
+        "+" | "-" => 11
+        "*" | "/" | "%" => 12
+        "**" => 13
         _ => 0
     }
 }
@@ -164,7 +170,7 @@ fn Parser.primary(mut p: Parser) fails { JsError } {
         }
         return
     } else if p.in_async && p.eat("await") {
-        p.expr(10)?
+        p.expr(14)?
         p.emit(.Suspend)
     } else if t == "(" && p.arrow_params() {
         p.function_body(.Arrow,"")?
@@ -173,14 +179,20 @@ fn Parser.primary(mut p: Parser) fails { JsError } {
         p.expect(")")?
     } else if t == "++" || t == "--" || t == "delete" {
         p.pos += 1
-        p.expr(10)?
+        p.expr(14)?
         if t == "delete" {
-            if p.code[p.code.len()-1].op is .Get { p.code[p.code.len()-1].op = .Delete }
+            let last = p.code.len()-1
+            if p.code[last].op is .ChainEnd { .. } {
+                p.code[last].op = .ChainEnd { deleting: true }
+                last -= 1
+            }
+            if p.code[last].op is .Get { p.code[last].op = .Delete }
             else { fail p.error_at("Expected property after delete") }
         } else { p.update(start,t,true)? }
-    } else if t == "+" || t == "-" || t == "!" || t == "void" || t == "typeof" {
+    } else if t == "+" || t == "-" || t == "!" || t == "~" || t == "void" || t == "typeof" {
         p.pos += 1
-        p.expr(10)?
+        p.expr(14)?
+        if p.peek() == "**" { fail p.error_at("Parenthesize the unary exponentiation base") }
         p.emit(.Unary { op: t })
     } else if t == "[" || t == "{" {
         let array = t == "["
@@ -258,13 +270,25 @@ fn Parser.primary(mut p: Parser) fails { JsError } {
         }
     }
     let member = false
+    let optional: Vec<u64> = []
     while true {
+        if construct && p.peek() == "?." { fail p.error_at("Optional constructor call") }
         if construct && p.peek() != "." && p.peek() != "[" && p.peek() != "(" {
             p.emit(.Call { count: 0, method: false, construct: true })
             construct = false
             member = false
         }
-        if p.eat(".") {
+        let guarded = p.eat("?.")
+        if guarded {
+            let receiver = (member || super_member) && p.peek() == "("
+            if receiver {
+                if member { p.code[p.code.len()-1].op = .Method }
+                else { p.code[p.code.len()-1].op = .SuperGet { method: true } }
+            }
+            optional.push(p.code.len())
+            p.emit(.Optional { receiver })
+        }
+        if (guarded && p.peek() != "[" && p.peek() != "(") || (!guarded && p.eat(".")) {
             let key = p.name_token()?
             p.emit(.Push { value: string(key) })
             p.emit(.Get)
@@ -278,7 +302,7 @@ fn Parser.primary(mut p: Parser) fails { JsError } {
             member = true
         } else if p.eat("(") {
             let method = member && !construct
-            if method { p.code[p.code.len()-1].op = .Method }
+            if method && !guarded { p.code[p.code.len()-1].op = .Method }
             let count = 0u64
             if !p.eat(")") {
                 while true {
@@ -295,11 +319,16 @@ fn Parser.primary(mut p: Parser) fails { JsError } {
             construct = false
             member = false
         } else if !p.tokens[p.pos].newline && (p.peek() == "++" || p.peek() == "--") {
+            if !optional.is_empty() { fail p.error_at("Invalid optional update") }
             let op = p.peek()
             p.pos += 1
             p.update(start,op,false)?
             break
         } else { break }
+    }
+    if !optional.is_empty() {
+        for pc in optional { p.patch(pc) }
+        p.emit(.ChainEnd { deleting: false })
     }
 }
 
@@ -342,41 +371,15 @@ fn Parser.expr(mut p: Parser, min_prec: u64) fails { JsError } {
         return
     }
     p.primary()?
+    let logical = ""
     while true {
         let op = p.peek()
         let prec = precedence(op)
         if prec < min_prec { break }
         p.pos += 1
         if prec == 1 {
-            let last = p.code.len()-1
-            match p.code[last].op.clone() {
-                .Load { name } => {
-                    if last != start { fail p.error_at("Invalid assignment") }
-                    if op == "=" { let _old = (try p.code.pop()) }
-                    p.expr(1)?
-                    if op != "=" { p.emit(.Binary { op: op[0..1].clone() }) }
-                    p.emit(.Store { name })
-                }
-                .SuperGet { .. } => {
-                    let _old = try p.code.pop()
-                    if op != "=" {
-                        p.emit(.Dup)
-                        p.emit(.SuperGet { method: false })
-                    }
-                    p.expr(1)?
-                    if op != "=" { p.emit(.Binary { op: op[0..1].clone() }) }
-                    p.emit(.SuperSet)
-                }
-                .Get => {
-                    // Keep the evaluated receiver and key below the old value.
-                    if op == "=" { let _old = try p.code.pop() }
-                    else { p.code[last].op = .ReadForSet }
-                    p.expr(1)?
-                    if op != "=" { p.emit(.Binary { op: op[0..1].clone() }) }
-                    p.emit(.Set)
-                }
-                _ => { fail p.error_at("Invalid assignment") }
-            }
+            if !logical.is_empty() { fail p.error_at("Invalid assignment target") }
+            p.assignment(start,op)?
         } else if op == "?" {
             let branch = p.code.len()
             p.emit(.Unless)
@@ -387,10 +390,14 @@ fn Parser.expr(mut p: Parser, min_prec: u64) fails { JsError } {
             p.patch(branch)
             p.expr(1)?
             p.patch(done)
-        } else if op == "&&" || op == "||" {
+        } else if op == "&&" || op == "||" || op == "??" {
+            if !logical.is_empty() && (logical == "??") != (op == "??") {
+                fail p.error_at("Parenthesize mixed nullish and logical operators")
+            }
+            logical = op.clone()
             let branch = p.code.len()
-            p.emit(if op == "&&" { Op.And } else { Op.Or })
-            p.expr(prec+1)?
+            p.emit(.ShortCircuit { op: op.clone(), discard: 0 })
+            p.expr(if op == "??" { 5 } else { prec+1 })?
             p.patch(branch)
         } else {
             p.expr(if op == "**" { prec } else { prec+1 })?

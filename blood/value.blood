@@ -99,6 +99,12 @@ fn binary(op: str, a: JSValue, b: JSValue) -> JSValue {
     }
     let (x,y) = (number(a),number(b))
     match op {
+        "&" => num(int32(uint32(x) & uint32(y)))
+        "|" => num(int32(uint32(x) | uint32(y)))
+        "^" => num(int32(uint32(x) ^ uint32(y)))
+        "<<" => num(int32(uint32(x) << (uint32(y)%32)))
+        ">>" => num(std.f64.floor(int32(uint32(x))/(1u64 << (uint32(y)%32)).to_f64()))
+        ">>>" => num((uint32(x) >> (uint32(y)%32)).to_f64())
         "+" => num(x+y)
         "-" => num(x-y)
         "*" => num(x*y)

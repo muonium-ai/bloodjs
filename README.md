@@ -21,6 +21,7 @@ make blood-release
 ./blood/bloodjs -e 'const a = [10, 2, 1]; print(a.toSorted((x,y) => x-y), a)'
 ./blood/bloodjs -e 'const s = String.fromCodePoint(0x1f4a1); print(s.length, s.codePointAt(0).toString(16))'
 ./blood/bloodjs -e 'print((1.125).toFixed(2), Number.parseInt("ff", 16), Math.imul(-1, 7))'
+./blood/bloodjs -e 'const options = {}; options.flags ??= 3; print(options?.flags & 1)'
 ./blood/bloodjs -e 'import("./blood/tests/modules/counter.js").then(m => print(m.increment()))'
 ./blood/bloodjs -e 'async function twice(n) { return 2 * await n; } twice(21).then(print)'
 ./blood/bloodjs -e 'function* values() { yield 1; yield* [2, 3]; } for (let n of values()) print(n)'
@@ -135,9 +136,10 @@ Python 3 to compare output and final values. Module fixtures and
 Override the sibling checkout
 with `MUON_JS=/path/to/muon-js`. The [comparison runner](blood/compare.py)
 reads literal test cases from the Rust project's shell script. It needs
-no Rust build. It extracts four functions from the sibling
-`tests/mquickjs/test_language.js` fixture to check updates, object
-operations, prototypes and arguments. It runs the full
+no Rust build. It extracts eight functions from the sibling
+`tests/mquickjs/test_language.js` fixture to check arithmetic, bitwise
+operators, conversions, equality, updates, object operations, prototypes
+and arguments. It runs the full
 `tests/mquickjs/test_loop.js` fixture unchanged, including its eight
 exception tests, and the `test_array`, `test_string`, `test_string2`,
 `test_math`, `test_number`, `test_json` and `test_regexp` functions from
@@ -156,6 +158,12 @@ its usual settings. To compare an existing release build, run
 - [VM](blood/vm.blood) executes stack bytecode with lexical scopes,
   recursion, closures, short-circuit operators, `switch` with fallthrough,
   `do…while` and labeled loop exits.
+- [Operators](blood/operators.blood) include 32-bit bitwise operations,
+  signed and unsigned shifts, exponentiation and compound assignments.
+  Optional chaining supports property reads, computed keys, calls and
+  deletion. Nullish coalescing (`??`) preserves falsy values such as zero.
+  Logical assignments (`&&=`, `||=`, `??=`) skip the right operand and the
+  setter when the current value determines the result.
 - [Exception handling](blood/exceptions.blood) supports throwing arbitrary
   values, optional catch bindings, rethrowing and `finally` during returns
   and loop exits. Built-in error constructors include `Error`, `TypeError`,
@@ -259,8 +267,9 @@ network imports, `import.meta.resolve`, custom iterator protocols,
 BigInt and most standard library and QuickJS host APIs.
 Hoisting, automatic semicolon insertion, assignment targets, coercion,
 Unicode, number formatting and object display differ from ECMAScript.
-For example, console output inspects arrays while general string coercion
-of arrays still uses the generic object representation. Global and detached-call `this` behavior,
+Script operators and the `String` and `Number` functions can call `valueOf`
+and `toString`. The host helper `JS_ToString` uses a generic object
+representation without running script code. Global and detached-call `this` behavior,
 primitive wrappers, property descriptors and argument aliasing are incomplete.
 The host property helpers access data directly. Script property reads and
 writes invoke getters and setters through the VM. Custom iterators,

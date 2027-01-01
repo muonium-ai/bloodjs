@@ -27,7 +27,10 @@ def language_cases(tests, directory):
             raise ValueError(f"Missing language fixture {name}")
         return match.group()
 
-    for name in ("test_inc_dec", "test_op2", "test_prototype", "test_arguments"):
+    for name in (
+        "test_op1", "test_cvt", "test_eq", "test_inc_dec", "test_op2",
+        "test_prototype", "test_arguments", "test_to_primitive",
+    ):
         path = directory / f"{name}.js"
         helper = function("F") if name == "test_op2" else ""
         path.write_text(f"{function('throw_error')}\n{function('assert')}\n{helper}\n{function(name)}\n{name}();")
