@@ -106,13 +106,17 @@ fn Parser.iteration(mut p: Parser, separator: u64, label: str, asynchronous: boo
         let close = p.code.len()
         p.emit(.AsyncClose)
         p.emit(.Suspend)
-        p.emit(.Drop)
+        p.emit(.CheckClose)
         p.patch(close)
         p.patch(guard)
     } else { p.emit(.CloseIterator) }
 }
 
 struct Cursor {
+    done: bool = false
+    asynchronous: bool = false
+    missing_throw: bool = false
+    next: JSValue = .Undefined
     scope: u64
     source: JSValue
     values: bool
@@ -161,7 +165,7 @@ fn JSContext.property_names(ctx: JSContext, obj: JSValue, mode: KeyMode) -> Vec<
     keys
 }
 
-fn Cursor.advance(mut c: Cursor, mut ctx: JSContext, depth: u64, at: u64) -> bool fails { JsError } {
+fn Cursor.advance(mut c: Cursor, mut ctx: JSContext, depth: u64, at: u64, mode: StepRead = .Value) -> bool fails { JsError } {
     let id = ctx.object_id(c.source)
     if !c.values {
         while c.index < c.keys.len() {
@@ -173,58 +177,17 @@ fn Cursor.advance(mut c: Cursor, mut ctx: JSContext, depth: u64, at: u64) -> boo
         }
         return false
     }
-    if c.source is .Units { data } {
-        if c.index >= data.len() { return false }
-        let start = c.index
-        c.index += if point_at(data,start) >= 65536 { 2 } else { 1 }
-        c.current = unit_string(data.slice(start,c.index))
-        return true
-    }
-    if c.source is .Text { s } {
-        if c.index >= s.len() { return false }
-        let start = c.index
-        c.index += 1
-        while !s.is_char_boundary(c.index) { c.index += 1 }
-        c.current = string(s[start..c.index].clone())
-        return true
-    }
-    if id < ctx.heap.len() && (ctx.heap[id].table != NO_OBJECT || !ctx.heap[id].iter_kind.is_empty()) {
-        let (step,index) = ctx.collection_step(id,c.index,at)?
-        c.current = step.value.clone()
-        c.index = index
-        return !step.done
-    }
-    if id < ctx.heap.len() && ctx.heap[id].generator {
-        let step = ctx.generator_step(id,"next",.Undefined,depth,at)?
-        c.current = step.value.clone()
-        return !step.done
-    }
-    if id < ctx.heap.len() && ctx.heap[id].width > 0 {
-        if ctx.heap[ctx.heap[id].buffer].detached { fail JsError { message: "Detached buffer", offset: at } }
-        if c.index >= ctx.heap[id].length { return false }
-        c.current = ctx.read_element(id,c.index)
-        c.index += 1
-        return true
-    }
-    if id < ctx.heap.len() && ctx.heap[id].proxy.is_some() && ctx.heap[ctx.proxy_base(id,at)?].array {
-        if c.index == std.u64.MAX { return false }
-        let length = integer(ctx.read_member(c.source,"length",depth,at)?)
-        if !(c.index.to_f64() < length) { c.index = std.u64.MAX; return false }
-        c.current = ctx.read_member(c.source,"${c.index}",depth,at)?
-        c.index += 1
-        return true
-    }
-    if id >= ctx.heap.len() || !ctx.heap[id].array { fail JsError { message: "Value is not iterable", offset: at } }
-    // An exhausted array iterator stays done even if a later default
-    // initializer appends to its source.
-    if c.index >= ctx.heap[id].length { c.index = std.u64.MAX; return false }
-    c.current = ctx.read_member(c.source,"${c.index}",depth,at)?
-    c.index += 1
-    true
+    if c.done { return false }
+    // A failed next, done or value getter must not cause IteratorClose.
+    c.done = true
+    let step = c.sync_step(mut ctx,"next",[],depth,at,mode)?
+    c.done = step.done
+    c.current = step.value
+    !c.done
 }
 
 fn JSContext.spread_into(mut ctx: JSContext, dest: JSValue, source: JSValue, depth: u64, at: u64) fails { JsError } {
-    let cursor = Cursor { scope: 0, source: source.clone(), values: true }
+    let cursor = ctx.open_cursor(source,0,depth,at)?
     while cursor.advance(mut ctx,depth+1,at)? {
         ctx.job_step(at)?
         ctx.append_item(dest,cursor.current,at)?

@@ -115,6 +115,8 @@ fn JSContext.init_binary(mut ctx: JSContext) {
                 }
             }
         } else {
+            let key = ctx.well_known("iterator")
+            ctx.heap[proto].fields.insert(key,.Native { name: "typed.values" })
             for id in [ctor,proto] {
                 ctx.heap[id].fields.insert("BYTES_PER_ELEMENT",num(width.to_f64()))
                 ctx.heap[id].flags.insert("BYTES_PER_ELEMENT",Attributes { writable: false, configurable: false })
@@ -150,7 +152,7 @@ fn JSContext.allocate_buffer(mut ctx: JSContext, size: u64, at: u64) -> u64 fail
     ctx.store_object(Object { array: false, prototype: proto, format: "ArrayBuffer", bytes: Vec.filled<u8>(size,0) })
 }
 
-fn JSContext.new_binary(mut ctx: JSContext, name: str, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
+fn JSContext.new_binary(mut ctx: JSContext, name: str, args: Vec<JSValue>, depth: u64, at: u64, materialized: bool = false) -> JSValue fails { JsError } {
     let first = args.get_cloned(0) ?? JSValue.Undefined
     if name == "ArrayBuffer" {
         let size = ctx.binary_index(first,depth,at)?
@@ -179,8 +181,18 @@ fn JSContext.new_binary(mut ctx: JSContext, name: str, args: Vec<JSValue>, depth
         if data { fail JsError { message: "Expected ArrayBuffer", offset: at } }
         if reference_value(first) {
             source = first.clone()
-            if ctx.sync_iterable(first) && !(buffer < ctx.heap.len() && (ctx.heap[buffer].array || ctx.heap[buffer].width > 0)) {
-                source = ctx.array_factory("from",[first.clone()],depth+1,at)?
+            // Factory and callback results are already lists. Do not consult
+            // Array.prototype a second time when copying their elements.
+            if !materialized && !(buffer < ctx.heap.len() && ctx.heap[buffer].width > 0) {
+                let factory = ctx.iterator_method(first,depth,at)?
+                if !nullish(factory) {
+                    let cursor = ctx.cursor_from(first,factory,0,depth,at)?
+                    source = ctx.allocate(true)
+                    while cursor.advance(mut ctx,depth,at)? {
+                        ctx.job_step(at)?
+                        ctx.append_item(source,cursor.current,at)?
+                    }
+                }
             }
             count = ctx.source_count(source,depth,at)?
         } else { count = ctx.binary_index(first,depth,at)? }

@@ -58,12 +58,12 @@ fn JSContext.run_async(mut ctx: JSContext, target: u64, move state: Continuation
 fn Marks.continuation(mut m: Marks, state: Continuation) {
     m.visit(.Function { id: state.function })
     m.visit(.Scope { id: state.frame })
-    if state.delegate is .Some(cursor) { m.value(cursor.source); m.value(cursor.current) }
+    if state.delegate is .Some(cursor) { m.value(cursor.source); m.value(cursor.current); m.value(cursor.next) }
     for part in state.regions {
         m.visit(.Scope { id: part.scope })
         m.value(part.result)
         for v in part.stack { m.value(v) }
-        for cursor in part.cursors { m.value(cursor.source); m.value(cursor.current) }
+        for cursor in part.cursors { m.value(cursor.source); m.value(cursor.current); m.value(cursor.next) }
     }
     for handler in state.handlers {
         m.visit(.Scope { id: handler.root })

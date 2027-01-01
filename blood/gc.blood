@@ -91,6 +91,7 @@ fn Marks.trace(mut m: Marks, ctx: JSContext) {
                 if ctx.heap[id].revoker is .Some(target) { m.visit(.Object { id: target }) }
                 m.visit(.Object { id: ctx.heap[id].buffer })
                 m.visit(.Object { id: ctx.heap[id].resolver_target })
+                m.value(ctx.heap[id].iter_input)
                 m.visit(.Object { id: ctx.heap[id].iter_source })
                 let t = ctx.heap[id].table
                 if t != NO_OBJECT {
@@ -144,6 +145,7 @@ fn Marks.trace(mut m: Marks, ctx: JSContext) {
                 m.visit(.Function { id: ctx.scopes[id].function_id })
                 m.bindings(ctx.scopes[id].bindings)
                 if ctx.scopes[id].async_cursor is .Some(cursor) {
+                    m.value(cursor.next)
                     m.value(cursor.source)
                     m.value(cursor.current)
                 }
@@ -214,6 +216,7 @@ pub fn JS_RunGC(mut ctx: JSContext, roots: Vec<JSValue>) -> GCStats {
     marks.visit(.Object { id: ctx.number_ctor })
     marks.visit(.Object { id: ctx.string_ctor })
     marks.visit(.Object { id: ctx.string_proto })
+    marks.visit(.Object { id: ctx.async_generator_proto })
     marks.visit(.Object { id: ctx.generator_proto })
     marks.visit(.Object { id: ctx.iterator_proto })
     for name in ctx.binary_ctors.keys_view() {

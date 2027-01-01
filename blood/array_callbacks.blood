@@ -67,10 +67,12 @@ fn JSContext.array_factory(mut ctx: JSContext, name: str, args: Vec<JSValue>, de
     let receiver = args.get_cloned(2) ?? JSValue.Undefined
     if !(mapper is .Undefined) && kind(mapper) != "function" { fail JsError { message: "Expected callback", offset: at } }
     if source is .Null || source is .Undefined { fail JsError { message: "Expected array source", offset: at } }
-    let iterable = ctx.sync_iterable(source)
+    let factory = ctx.iterator_method(source,depth,at)?
+    let iterable = !nullish(factory)
     let length = if iterable { 0.0 } else { integer(ctx.read_member(source,"length",depth,at)?) }
     if length > 4294967295.0 { fail array_length_error(at) }
-    let cursor = Cursor { source: source.clone(), values: true, scope: 0 }
+    let cursor = if iterable { ctx.cursor_from(source,factory,0,depth,at)? }
+        else { Cursor { source: source.clone(), values: false, scope: 0 } }
     let index = 0u64
     while iterable || index.to_f64() < length {
         ctx.job_step(at)?

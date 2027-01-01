@@ -110,7 +110,7 @@ fn JSContext.dispatch(mut ctx: JSContext, start: u64, end: u64, depth: u64, fram
         match ins.op {
             .Import { origin } => ctx.queue_import(mut stack,origin,depth,at)?
             .ReservePattern { .. } | .RequireObject | .ObjectSpread | .ObjectRest { .. } | .OpenPattern |
-            .IteratorValue | .IteratorRest | .Interpolate | .Enumerate { .. } | .Current |
+            .IteratorSkip | .IteratorValue | .IteratorRest | .Interpolate | .Enumerate { .. } | .Current |
             .CloseIterator | .Hole | .Append { .. } => {
                 ctx.binding_op(ins,mut stack,mut cursors,scope,frame_id,depth)?
             }
@@ -131,19 +131,22 @@ fn JSContext.dispatch(mut ctx: JSContext, start: u64, end: u64, depth: u64, fram
                     ctx.scopes[frame_id].vars.insert(name.clone(),.Undefined)
                 }
             }
-            .AsyncOpen => ctx.open_async(scope,pop_value(mut stack)?,at)?
+            .AsyncOpen => ctx.open_async(scope,pop_value(mut stack)?,depth,at)?
             .AsyncNext | .AsyncClose => {
                 let owner = ctx.scopes[root].parent
                 let closing = ins.op is .AsyncClose
                 if closing && !ctx.scopes[owner].close_async { pc = ins.target }
                 else { stack.push(ctx.advance_async(owner,closing,depth,at)?) }
             }
+            .CheckClose => {
+                if !reference_value(pop_value(mut stack)?) { fail iterator_error(at) }
+            }
             .AsyncRead => {
                 let result = pop_value(mut stack)?
-                if truth(JS_GetProperty(ctx,result,"done")) { pc = ins.target }
+                let step = ctx.read_step(result,depth,at,.Value)?
+                if step.done { pc = ins.target }
                 else {
-                    let current = JS_GetProperty(ctx,result,"value")
-                    ctx.scopes[root].vars.insert("#current",current)
+                    ctx.scopes[root].vars.insert("#current",step.value)
                     ctx.scopes[ctx.scopes[root].parent].close_async = true
                 }
             }
@@ -203,7 +206,7 @@ fn JSContext.dispatch(mut ctx: JSContext, start: u64, end: u64, depth: u64, fram
             }
             .Delegate | .AsyncDelegate => {
                 if state.delegate.is_none() {
-                    state.delegate = .Some(Cursor { scope, source: pop_value(mut stack)?, values: true })
+                    state.delegate = .Some(ctx.open_cursor(pop_value(mut stack)?,scope,depth,at,ins.op is .AsyncDelegate)?)
                     state.value = .Undefined
                     state.returning = false
                     state.rejected = false
@@ -455,7 +458,7 @@ fn JSContext.make_function(mut ctx: JSContext, pc: u64, scope: u64, form: Functi
         ctx.function_info(object,label,params.arity.to_f64())
     }
     if is_generator(form) {
-        let proto = ctx.with_proto(ctx.generator_proto)
+        let proto = ctx.with_proto(if is_async(form) { ctx.async_generator_proto } else { ctx.generator_proto })
         let _hidden = ctx.heap[object].hidden.insert("prototype")
         let _set = JS_SetProperty(mut ctx,f,"prototype",proto)
     }
@@ -531,10 +534,11 @@ fn JSContext.invoke_native(mut ctx: JSContext, name: str, receiver: JSValue, arg
         if !constructing { fail JsError { message: "$name requires new", offset: at } }
         ctx.new_collection(name,receiver,args,depth,at)?
     }
+    "iteratorSelf" => receiver.clone()
+    "stringIterator" | "arrayIterator.values" | "arrayIterator.keys" | "arrayIterator.entries" =>
+        ctx.sequence_iterator(name,receiver,depth,at)?
     "collectionNext" => {
-        let id = ctx.object_id(receiver)
-        if id >= ctx.heap.len() || ctx.heap[id].iter_kind.is_empty() { fail JsError { message: "Expected collection iterator", offset: at } }
-        let (step,_index) = ctx.collection_step(id,0,at)?
+        let step = ctx.builtin_step(receiver,depth,at)?
         ctx.step_object(step)
     }
     "Proxy" => { fail JsError { message: "Proxy requires new", offset: at } }
@@ -627,7 +631,7 @@ fn JSContext.make_generator(mut ctx: JSContext, id: u64, callee: JSValue, frame:
     let state = Continuation { function: id, frame }
     let proto = ctx.object_id(JS_GetProperty(ctx,callee,"prototype"))
     let obj = Object { array: false, generator: !asynchronous, async_generator: asynchronous, suspended: .Some(state),
-        prototype: if proto < ctx.heap.len() { proto } else { ctx.generator_proto } }
+        prototype: if proto < ctx.heap.len() { proto } else if asynchronous { ctx.async_generator_proto } else { ctx.generator_proto } }
     .Object { id: ctx.store_object(obj) }
 }
 

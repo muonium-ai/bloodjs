@@ -80,6 +80,10 @@ fn JSContext.init_collections(mut ctx: JSContext) {
         ctx.heap[proto].fields.insert("constructor",.Native { name: name.clone() })
         let keyed = name.ends_with("Map")
         let weak = name.starts_with("Weak")
+        if !weak {
+            let key = ctx.well_known("iterator")
+            ctx.heap[proto].fields.insert(key,.Native { name: if keyed { "Map.entries" } else { "Set.values" } })
+        }
         for method in ["get","set","add","delete","has","clear","size","keys","values","entries","forEach"] {
             if (keyed && method == "add") || (!keyed && (method == "get" || method == "set")) { continue }
             if weak && !(method == "get" || method == "set" || method == "add" || method == "delete" || method == "has") { continue }
@@ -109,7 +113,7 @@ fn JSContext.new_collection(mut ctx: JSContext, name: str, receiver: JSValue, ar
 }
 
 fn JSContext.consume_entries(mut ctx: JSContext, obj: JSValue, source: JSValue, adder: JSValue, keyed: bool, depth: u64, at: u64) fails { JsError } {
-    let cursor = Cursor { source: source.clone(), values: true, scope: 0 }
+    let cursor = ctx.open_cursor(source,0,depth,at)?
     while cursor.advance(mut ctx,depth+1,at)? {
         ctx.job_step(at)?
         let result = try ctx.add_entry(obj,adder,cursor.current,keyed,depth,at)
@@ -194,29 +198,16 @@ fn JSContext.collection_method(mut ctx: JSContext, name: str, receiver: JSValue,
     }
 }
 
-fn JSContext.sync_iterable(ctx: JSContext, source: JSValue) -> bool {
-    let id = ctx.object_id(source)
-    if id < ctx.heap.len() && ctx.heap[id].proxy.is_some() {
-        let base = (try ctx.proxy_base(id,0)).ok() ?? NO_OBJECT
-        return base < ctx.heap.len() && ctx.heap[base].array
-    }
-    kind(source) == "string" || (id < ctx.heap.len() && (ctx.heap[id].array || ctx.heap[id].width > 0 || ctx.heap[id].generator ||
-        !ctx.heap[id].iter_kind.is_empty() || (ctx.heap[id].table != NO_OBJECT && !ctx.tables[ctx.heap[id].table].weak)))
-}
-
-// Explicit iterators share their position across next(), spread and loops.
-// Direct iteration over a collection instead uses the caller's cursor.
-fn JSContext.collection_step(mut ctx: JSContext, id: u64, start: u64, at: u64) -> (Step,u64) fails { JsError } {
-    let explicit = !ctx.heap[id].iter_kind.is_empty()
-    let source = if explicit { ctx.heap[id].iter_source } else { id }
+fn JSContext.collection_step(mut ctx: JSContext, id: u64, at: u64) -> Step fails { JsError } {
+    let source = ctx.heap[id].iter_source
     let done = Step { done: true, value: .Undefined }
-    if source == NO_OBJECT { return (done,NO_OBJECT) }
+    if source == NO_OBJECT { return done }
     if ctx.heap[source].width > 0 {
         if ctx.heap[ctx.heap[source].buffer].detached { fail JsError { message: "Detached buffer", offset: at } }
         let index = ctx.heap[id].length
         if index >= ctx.heap[source].length {
             ctx.heap[id].iter_source = NO_OBJECT
-            return (done,NO_OBJECT)
+            return done
         }
         ctx.heap[id].length += 1
         let value = ctx.read_element(source,index)
@@ -227,19 +218,19 @@ fn JSContext.collection_step(mut ctx: JSContext, id: u64, start: u64, at: u64) -
             ctx.append_item(pair,value,at)?
             value = pair
         }
-        return (Step { value, done: false },index+1)
+        return Step { value, done: false }
     }
     let t = ctx.heap[source].table
     if t == NO_OBJECT || ctx.tables[t].weak { fail JsError { message: "Not iterable", offset: at } }
-    let mode = if explicit { ctx.heap[id].iter_kind.clone() } else if ctx.tables[t].keyed { "entries" } else { "values" }
-    let i = if explicit { ctx.heap[id].length } else { start }
+    let mode = ctx.heap[id].iter_kind.clone()
+    let i = ctx.heap[id].length
     let base = ctx.tables[t].base
     i = std.num.max(i,base)
     while i-base < ctx.tables[t].entries.len() {
         let entry = ctx.tables[t].entries[i-base].clone()
         i += 1
         if !entry.live { continue }
-        if explicit { ctx.heap[id].length = i }
+        ctx.heap[id].length = i
         let value = if ctx.tables[t].keyed { entry.value.clone() } else { entry.key.clone() }
         if mode == "keys" { value = entry.key.clone() }
         if mode == "entries" {
@@ -248,8 +239,8 @@ fn JSContext.collection_step(mut ctx: JSContext, id: u64, start: u64, at: u64) -
             ctx.append_item(pair,value,at)?
             value = pair
         }
-        return (Step { value, done: false },i)
+        return Step { value, done: false }
     }
-    if explicit { ctx.heap[id].iter_source = NO_OBJECT }
-    (done,NO_OBJECT)
+    ctx.heap[id].iter_source = NO_OBJECT
+    done
 }

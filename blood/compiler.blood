@@ -23,8 +23,8 @@ fn is_generator(form: FunctionKind) -> bool {
 enum Op {
     Private { name: str, action: PrivateAction },
     Import { origin: str }, EvalCall { count: u64, packed: bool, origin: str }, SequenceEnd,
-    Suspend, Yield, Delegate, AsyncDelegate, AsyncOpen, AsyncNext, AsyncRead, AsyncClose,
-    ReservePattern { names: Vec<str>, lexical: bool }, DefaultValue, OpenPattern, IteratorValue, IteratorRest, RequireObject, ObjectRest { keys: Vec<str> },
+    Suspend, Yield, Delegate, AsyncDelegate, AsyncOpen, AsyncNext, AsyncRead, AsyncClose, CheckClose,
+    ReservePattern { names: Vec<str>, lexical: bool }, DefaultValue, OpenPattern, IteratorSkip, IteratorValue, IteratorRest, RequireObject, ObjectRest { keys: Vec<str> },
     Interpolate, ObjectSpread, Regex { pattern: Pattern },
     DeclareVar { name: str }, Enumerate { values: bool }, Advance, Current, CloseIterator,
     Try { handler: Handler }, Throw, Transfer { leaves: u64 },
@@ -498,7 +498,7 @@ fn Parser.async_function(p: Parser) -> bool {
 fn Parser.async_method(p: Parser) -> bool {
     if p.peek() != "async" || p.pos+2 >= p.tokens.len() || p.tokens[p.pos+1].newline { return false }
     let key = p.tokens[p.pos+1].text
-    key == "*" || ((ident(byte_at(key,0)) || private_name(key)) && p.tokens[p.pos+2].text == "(")
+    key == "*" || key == "[" || ((ident(byte_at(key,0)) || private_name(key)) && p.tokens[p.pos+2].text == "(")
 }
 
 fn Parser.async_arrow(p: Parser) -> bool {

@@ -70,8 +70,8 @@ fn Parser.binding_pattern(mut p: Parser, kind: str, mut names: Vec<str>) fails {
                 p.expect("]")?
                 break
             }
+            if p.eat(",") { p.emit(.IteratorSkip); continue }
             p.emit(.IteratorValue)
-            if p.eat(",") { p.emit(.Drop); continue }
             p.binding_target(kind,mut names)?
             if !p.eat(",") { p.expect("]")?; break }
         }
@@ -242,10 +242,11 @@ fn JSContext.binding_op(mut ctx: JSContext, ins: Instruction, mut stack: Vec<JSV
         }
         .OpenPattern => {
             let source = pop_value(mut stack)?
-            if !ctx.sync_iterable(source) {
-                fail JsError { message: "Value is not iterable", offset: at }
-            }
-            cursors.push(Cursor { source, scope, values: true })
+            cursors.push(ctx.open_cursor(source,scope,depth,at)?)
+        }
+        .IteratorSkip => {
+            let i = cursors.len()-1
+            let _more = cursors[i].advance(mut ctx,depth+1,at,.Skip)?
         }
         .IteratorValue | .IteratorRest => {
             let i = cursors.len()-1
@@ -259,8 +260,11 @@ fn JSContext.binding_op(mut ctx: JSContext, ins: Instruction, mut stack: Vec<JSV
         }
         .Enumerate { values } => {
             let source = pop_value(mut stack)?
-            let keys = if values { Vec.new<str>() } else { ctx.script_keys(source,.Inherited,depth,at)? }
-            cursors.push(Cursor { source, values, keys, scope })
+            if values { cursors.push(ctx.open_cursor(source,scope,depth,at)?) }
+            else {
+                let keys = ctx.script_keys(source,.Inherited,depth,at)?
+                cursors.push(Cursor { source, values, keys, scope })
+            }
         }
         .Current => stack.push(cursors[cursors.len()-1].current.clone())
         .CloseIterator => {

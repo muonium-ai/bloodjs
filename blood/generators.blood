@@ -48,12 +48,6 @@ fn JSContext.generator_step(mut ctx: JSContext, id: u64, method: str, input: JSV
     Step { value: if method == "return" { input.clone() } else { .Undefined }, done: true }
 }
 
-fn Cursor.close(c: Cursor, mut ctx: JSContext, depth: u64, at: u64) fails { JsError } {
-    if c.values && c.source is .Object { id } && ctx.heap[id].generator && ctx.heap[id].suspended.is_some() {
-        let _step = ctx.generator_step(id,"return",.Undefined,depth,at)?
-    }
-}
-
 // yield* forwards control to the delegated iterator. Arrays and strings
 // only implement next, so return completes directly and throw is invalid.
 fn JSContext.delegate_step(mut ctx: JSContext, mut state: Continuation, asynchronous: bool, depth: u64, at: u64) -> Step fails { JsError } {
@@ -63,15 +57,18 @@ fn JSContext.delegate_step(mut ctx: JSContext, mut state: Continuation, asynchro
     let method = if state.returning { "return" } else if state.rejected { "throw" } else { "next" }
     let step = Step { value: .Undefined, done: true }
     if !asynchronous {
-        step = cursor.sync_step(mut ctx,method,state.value,depth,at)?
+        step = cursor.sync_step(mut ctx,method,[state.value.clone()],depth,at)?
     } else if state.delegate_pending {
         state.delegate_pending = false
         if state.rejected { fail JsError { message: ctx.describe(state.value), thrown: .Some(state.value.clone()), offset: at } }
         state.returning = state.delegate_return
-        step.done = truth(JS_GetProperty(ctx,state.value,"done"))
-        step.value = JS_GetProperty(ctx,state.value,"value")
+        if cursor.missing_throw {
+            if !reference_value(state.value) { fail iterator_error(at) }
+            fail JsError { message: "Iterator has no throw method", offset: at }
+        }
+        step = ctx.read_step(state.value,depth,at,.Delegate)?
     } else {
-        let promise = cursor.async_step(mut ctx,method,state.value,depth,at)?
+        let promise = cursor.async_step(mut ctx,method,[state.value.clone()],depth,at)?
         state.delegate_pending = true
         state.delegate_return = state.returning
         step = Step { value: promise, done: false, awaiting: true }

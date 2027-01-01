@@ -175,7 +175,7 @@ its usual settings. To compare an existing release build, run
   destructuring, aliases, skipped array elements, defaults and rest names
   in declarations, parameters, loop declarations and assignments to existing
   names. Assignment expressions return the original source. Array patterns
-  consume arrays, strings, synchronous generators and iterable collections. Default expressions
+  consume synchronous iterables and skip reading the value of an elided element. Default expressions
   run from left to right when the input is `undefined`.
 - [VM](blood/vm.blood) executes stack bytecode with lexical scopes,
   recursion, closures, short-circuit operators, `switch` with fallthrough,
@@ -195,9 +195,15 @@ its usual settings. To compare an existing release build, run
   inherit from `Error.prototype`.
   An explicit uncaught throw preserves its value in `JsError.thrown`.
 - [Iteration](blood/iteration.blood) covers `for…in` across prototype
-  chains and `for…of` over arrays, strings and generators. `Object.keys`, `Object.values`
+  chains and `for…of` over synchronous iterables. `Object.keys`, `Object.values`
   and `Object.entries` enumerate own properties in numeric-index then
   insertion order.
+- The [iterator protocol](blood/iterator_protocol.blood) supports custom
+  `Symbol.iterator` and `Symbol.asyncIterator` methods. Each consumer caches
+  `next` when it opens the iterator. Early loop exits and short destructuring
+  patterns call `return` when available. Arrays expose `keys`, `values` and
+  `entries`. Explicit iterators share their position across calls to `next`,
+  spread and loops.
 - [Arrays](blood/arrays.blood) support sparse literals, writable `length`,
   `at`, `includes`, `indexOf`, `lastIndexOf`, `push`, `pop` and nested joins.
   `includes` treats holes as `undefined` and can find `NaN`. Index searches
@@ -205,7 +211,7 @@ its usual settings. To compare an existing release build, run
 - [Array callbacks and factories](blood/array_callbacks.blood) include
   `Array.from`, `Array.of`, `map`, `filter`, `forEach`, `every`, `some`,
   `reduce`, `reduceRight`, `flat`, `flatMap` and the four `find` variants.
-  `Array.from` accepts synchronous generators, strings and array-like objects.
+  `Array.from` accepts synchronous iterables and array-like objects.
 - [Range operations](blood/array_ranges.blood) include `slice`, `splice`,
   `shift`, `unshift`, `reverse`, `concat`, `fill` and `copyWithin`.
   `toReversed`, `toSpliced`, `toSorted` and `with` produce dense copies.
@@ -226,7 +232,7 @@ its usual settings. To compare an existing release build, run
 - [Promises](blood/promises.blood) support synchronous executors, thenable
   adoption, FIFO callbacks, `then`, `catch`, `finally`, `resolve`, `reject`,
   `withResolvers`, `all`, `allSettled`, `race`, `any` and `try`. Combinators
-  accept arrays, typed arrays, sets, strings and synchronous generators.
+  accept synchronous iterables.
   `Promise.any` fulfills on the first fulfillment. If every input rejects,
   `AggregateError.errors` lists the reasons in input order. Empty input
   rejects with an empty list. `Promise.try` calls its callback synchronously,
@@ -242,7 +248,7 @@ its usual settings. To compare an existing release build, run
   object and class methods, and module exports. Requests run in order,
   including requests queued before the generator finishes. Both `yield*`
   in async generators and `for await…of` in async functions and generators
-  accept arrays, strings, synchronous generators and async generators.
+  prefer async iterables and fall back to synchronous iterables.
   The loop waits for iterator cleanup on `break`, `return` and `throw`.
 - [JSON](blood/json.blood) uses Blood's standard JSON decoder and maps the
   result into runtime values. `JSON.parse` accepts a reviver. `JSON.stringify`
@@ -352,9 +358,10 @@ its usual settings. To compare an existing release build, run
   and `Object.assign` preserve symbol keys. `Reflect.ownKeys` includes them
   after string keys on ordinary objects. `Object.getOwnPropertySymbols`
   returns only symbols. JSON and `for...in` skip symbol keys.
-  The VM calls `Symbol.toPrimitive`, `Symbol.hasInstance` and
+  The VM supports `Symbol.iterator`, `Symbol.asyncIterator`,
+  `Symbol.toPrimitive`, `Symbol.hasInstance` and
   `Symbol.toStringTag` hooks. Other well-known symbols are available as
-  keys, but their protocols, including custom iteration, are unsupported.
+  keys, but their protocols are unsupported.
   Some native helpers still coerce symbols differently from ECMAScript.
 - [Property descriptors](blood/descriptors.blood) support data and accessor
   properties, `Object.defineProperty`, `Object.defineProperties`, descriptor
@@ -383,7 +390,7 @@ its usual settings. To compare an existing release build, run
   `String.prototype.repeat` limits the result to 16 MiB of UTF-8 text.
 
 This is a subset of JavaScript. Missing features include package resolution,
-network imports, `import.meta.resolve`, custom iterator protocols,
+network imports, `import.meta.resolve`, iterator helper methods,
 Promise subclassing, timers, `extends null`
 and most standard library and QuickJS host APIs.
 Block and variable hoisting, automatic semicolon insertion, assignment targets, coercion,
@@ -394,8 +401,7 @@ representation without running script code. Global and detached-call `this` beha
 primitive wrappers, built-in property metadata, strict mode and argument
 aliasing are incomplete.
 The host property helpers access data directly. Script property reads and
-writes invoke getters and setters through the VM. Custom iterators,
-property targets in destructuring assignments, computed binding and class keys, tagged templates,
+writes invoke getters and setters through the VM. Property targets in destructuring assignments, computed binding and class keys, tagged templates,
 general statement labels and error stack traces are unsupported.
 Property enumeration snapshots keys before iteration.
 JSON parsing is limited to 128 nested containers. Serialization and

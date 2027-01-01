@@ -114,7 +114,7 @@ fn JSContext.binary_method(mut ctx: JSContext, name: str, receiver: JSValue, arg
     if name == "typed.of" || name == "typed.from" {
         if receiver is .Native { name: ctor } && ctx.binary_ctors.contains(ctor) && ctor.ends_with("Array") {
             let array = ctx.array_factory(name[6..name.len()].clone(),args,depth+1,at)?
-            return ctx.new_binary(ctor,[array],depth+1,at)?
+            return ctx.new_binary(ctor,[array],depth+1,at,true)?
         }
         fail JsError { message: "Expected typed array constructor", offset: at }
     }
@@ -171,6 +171,6 @@ fn JSContext.binary_method(mut ctx: JSContext, name: str, receiver: JSValue, arg
         return ctx.new_binary(ctor,[view],depth,at)?
     }
     let result = ctx.array_method(id,op,args,at,depth)?
-    if op == "map" || op == "filter" { return ctx.new_binary(ctor,[result],depth,at)? }
+    if op == "map" || op == "filter" { return ctx.new_binary(ctor,[result],depth,at,true)? }
     result
 }

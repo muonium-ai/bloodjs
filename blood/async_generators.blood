@@ -59,12 +59,9 @@ fn JSContext.pump_generator(mut ctx: JSContext, id: u64, resume: str, value: JSV
     ctx.heap[id].request_head = 0
 }
 
-fn JSContext.open_async(mut ctx: JSContext, scope: u64, source: JSValue, at: u64) fails { JsError } {
-    let id = ctx.object_id(source)
-    if !ctx.sync_iterable(source) && (id >= ctx.heap.len() || !ctx.heap[id].async_generator) {
-        fail JsError { message: "Value is not async iterable", offset: at }
-    }
-    ctx.scopes[scope].async_cursor = .Some(Cursor { source: source.clone(), scope, values: true })
+fn JSContext.open_async(mut ctx: JSContext, scope: u64, source: JSValue, depth: u64, at: u64) fails { JsError } {
+    let cursor = ctx.open_cursor(source,scope,depth,at,true)?
+    ctx.scopes[scope].async_cursor = .Some(cursor)
 }
 
 // Adapt a synchronous step by resolving its value before constructing the
@@ -75,31 +72,32 @@ fn JSContext.advance_async(mut ctx: JSContext, scope: u64, closing: bool, depth:
         fail JsError { message: "Missing async iterator", offset: at, fatal: true }
     }
     let method = if closing { "return" } else { "next" }
-    let result = cursor.async_step(mut ctx,method,.Undefined,depth,at)?
+    let result = cursor.async_step(mut ctx,method,[],depth,at)?
     ctx.scopes[scope].async_cursor = .Some(cursor)
     result
 }
 
-fn Cursor.async_step(mut cursor: Cursor, mut ctx: JSContext, method: str, input: JSValue, depth: u64, at: u64) -> JSValue fails { JsError } {
-    if cursor.source is .Object { id } && ctx.heap[id].async_generator {
-        return ctx.enqueue_generator(id,method,input,depth,at)?
+fn Cursor.async_step(mut cursor: Cursor, mut ctx: JSContext, method: str, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
+    if cursor.asynchronous {
+        let f = if method == "next" { cursor.next.clone() } else { ctx.read_member(cursor.source,method,depth+1,at)? }
+        if method != "next" && nullish(f) {
+            if method == "throw" {
+                // yield* must await cleanup before reporting the absent throw.
+                let cleanup = ctx.read_member(cursor.source,"return",depth+1,at)?
+                if nullish(cleanup) { fail JsError { message: "Iterator has no throw method", offset: at } }
+                cursor.missing_throw = true
+                return ctx.call_value(cleanup,cursor.source,[],depth+1,at)?
+            }
+            return ctx.step_object(Step { value: args.get_cloned(0) ?? JSValue.Undefined, done: true })
+        }
+        return ctx.call_value(f,cursor.source,args,depth+1,at)?
     }
     let target = ctx.pending_promise()
-    let result = try cursor.sync_step(mut ctx,method,input,depth,at)
+    let result = try cursor.sync_step(mut ctx,method,args,depth,at)
     if result is .Err(err) { ctx.reject_error(target,err)? }
     if result is .Ok(step) {
         let awaited = ctx.as_promise(step.value,depth,at)?
         ctx.subscribe(awaited,Reaction { target, action: .WrapStep { done: step.done } })
     }
     .Object { id: target }
-}
-
-fn Cursor.sync_step(mut cursor: Cursor, mut ctx: JSContext, method: str, input: JSValue, depth: u64, at: u64) -> Step fails { JsError } {
-    if cursor.source is .Object { id } && ctx.heap[id].generator {
-        return ctx.generator_step(id,method,input,depth,at)?
-    }
-    if method == "throw" { fail JsError { message: "Iterator has no throw method", offset: at } }
-    if method == "return" { return Step { value: input.clone(), done: true } }
-    if !cursor.advance(mut ctx,depth,at)? { return Step { value: .Undefined, done: true } }
-    Step { value: cursor.current.clone(), done: false }
 }

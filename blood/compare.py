@@ -61,7 +61,7 @@ def builtin_case(directory, name):
 
 def cases():
     with tempfile.TemporaryDirectory() as tmp:
-        for name in ("test_typed_array", "test_date", "test_symbol"):
+        for name in ("test_typed_array", "test_date", "test_symbol", "test_array_iterator"):
             yield builtin_case(Path(tmp), name)
     yield ROOT / "tests/test_bigint.js"
     yield ROOT / "examples/hello.js"

@@ -1,0 +1,65 @@
+namespace bloodjs
+
+test "iterator factories and next are read once with the correct receiver" {
+    let src = "let log='',it={i:0,get next(){log+='n';return function(){return {value:this.i,done:this.i++===2}}}},o={get [Symbol.iterator](){log+='i';return function(){if(this!==o)throw 1;return it}}};[...o].join()+log"
+    assert evaluate(src)? == "0,1in"
+    assert evaluate("let a=[1,2];a[Symbol.iterator]=function*(){yield 9};[...a,...new Uint8Array(a),...new Set(a)].join()")? == "9,9,9"
+    assert evaluate("Array.prototype[Symbol.iterator]=function*(){yield 7};[Uint8Array.of(1)[0],Uint8Array.from([2],x=>x+1)[0]].join()")? == "1,8"
+    assert evaluate("let a={0:'x',length:1,[Symbol.iterator]:null};Array.from(a).join()")? == "x"
+    assert evaluate("let log='';let p=new Proxy([3],{get(t,k,r){log+=k===Symbol.iterator?'i':k;return Reflect.get(t,k,r)}});[...p].join()+log")? == "3ilength0length"
+}
+
+test "built-in iterators share their position and stay exhausted" {
+    assert evaluate("let a=[1,2],it=a.values();let n=it.next().value;a.push(3);let rest=[...it];a.push(4);[n,rest.join(),it.next().done,it===it[Symbol.iterator]()].join()")? == "1,2,3,true,true"
+    assert evaluate("let a=[,8];[...a.keys(),...a.entries()].join()")? == "0,1,0,,1,8"
+    assert evaluate("let it='😀z'[Symbol.iterator]();it.next().value+[...it].join()")? == "😀z"
+    assert evaluate("Array.prototype.values===Array.prototype[Symbol.iterator]&&Map.prototype.entries===Map.prototype[Symbol.iterator]&&Set.prototype.values===Set.prototype[Symbol.iterator]")? == "true"
+}
+
+test "destructuring skips value access for holes and closes unfinished iterators" {
+    let src = "let n=0,log='',o={[Symbol.iterator](){return this},next(){return {get value(){log+='v';return n},done:++n>2}},return(){log+='r';return {}}};let [,a]=o;log+a"
+    assert evaluate(src)? == "vr2"
+    assert evaluate("let n=0,o={[Symbol.iterator](){n++;return this},next(){throw 1},return(){n++;return {}}};let []=o;n")? == "2"
+    assert evaluate("let n=0,o={[Symbol.iterator](){return this},next(){n++;return {get value(){throw 1},done:true}},return(){throw 2}};let [a,b]=o;n")? == "1"
+}
+
+test "iterator close preserves the original exception and skips failed steps" {
+    let prefix = "let log='',o={[Symbol.iterator](){return this},next(){return {value:1}},return(){log+='r';throw 4}};"
+    assert evaluate("${prefix}try{for(let x of o)throw 3}catch(e){log+e}")? == "r3"
+    assert evaluate("${prefix}try{for(let x of o)break}catch(e){log+e}")? == "r4"
+    assert evaluate("${prefix}try{Array.from(o,()=>{throw 3})}catch(e){log+e}")? == "r3"
+    assert evaluate("${prefix}try{new Map(o)}catch(e){log+e.name}")? == "rTypeError"
+    for body in ["throw 7","return {get done(){throw 7}}","return {get value(){throw 7}}"] {
+        assert evaluate("${prefix}o.next=function(){$body};try{for(let x of o)break}catch(e){log+e}")? == "7"
+    }
+}
+
+test "invalid iterator methods and results are rejected" {
+    for src in ["[...{[Symbol.iterator]:1}]","[...{[Symbol.iterator](){return 1}}]","Array.from({[Symbol.iterator]:false})","[...{[Symbol.iterator](){return {next(){return 1}}}}]","for(let v of {[Symbol.iterator](){return this},next(){return {}},return(){return 1}})break"] {
+        assert evaluate("try{$src;false}catch(e){e instanceof TypeError}")? == "true"
+    }
+}
+
+test "delegation forwards input and closes before reporting a missing throw" {
+    let src = "let log='',it={[Symbol.iterator](){return this},next(v){return {value:v}},return(){log+='r';return {}}};function* g(){yield* it}let a=g();a.next();let x=a.next(8).value;try{a.throw(2)}catch(e){log+x+e.name}"
+    assert evaluate(src)? == "r8TypeError"
+    assert evaluate("function* g(){return yield* {[Symbol.iterator](){return this},next(v){return {done:v===5,value:v}}}}let it=g();it.next();let r=it.next(5);r.done&&r.value===5")? == "true"
+}
+
+test "custom async iterators await cleanup and validate result objects" {
+    let prefix = "let it={[Symbol.asyncIterator](){return this},next(){return Promise.resolve({value:3})},async return(){print(await 4);return {}}};"
+    assert run_jobs("${prefix}async function f(){for await(let x of it){print(x);break}print(5)}f()")? == "3\n4\n5\n"
+    assert run_jobs("${prefix}it.return=()=>Promise.resolve(1);async function f(){for await(let x of it)break}f().catch(e=>print(e.name))")? == "TypeError\n"
+    assert run_jobs("${prefix}it.next=()=>Promise.resolve(1);async function f(){for await(let x of it)break}f().catch(e=>print(e.name))")? == "TypeError\n"
+    assert run_jobs("${prefix}async function* g(){yield* it}let a=g();a.next().then(()=>a.throw(1)).catch(e=>print(e.name))")? == "4\nTypeError\n"
+}
+
+test "suspended iterator records trace cached next and built-in sources" {
+    let ctx = JS_NewContext()
+    let _init = JS_Eval(mut ctx,"let it=[1,2].values();let o={[Symbol.iterator](){let i=0;return {get next(){return ()=>({value:++i,done:i>2})}}}};function* g(){yield* o}let a=g();a.next()")?
+    let _gc = JS_RunGC(mut ctx,[])
+    assert JS_ToString(JS_Eval(mut ctx,"[a.next().value,...it].join()")?) == "2,1,2"
+    let _start = JS_Eval(mut ctx,"async function f(){for await(let n of o)print(n)}f()")?
+    while JS_ExecutePendingJob(mut ctx)? { let _step = JS_RunGC(mut ctx,[]) }
+    assert JS_TakeOutput(mut ctx) == "1\n2\n"
+}

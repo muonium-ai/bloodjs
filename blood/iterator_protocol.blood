@@ -1,0 +1,138 @@
+namespace bloodjs
+
+fn JSContext.init_iterators(mut ctx: JSContext) {
+    let key = ctx.well_known("iterator")
+    let async_key = ctx.well_known("asyncIterator")
+    for name in ["keys","values","entries"] {
+        ctx.heap[ARRAY_PROTO].fields.insert(name.clone(),.Native { name: "arrayIterator.$name" })
+    }
+    ctx.heap[ARRAY_PROTO].fields.insert(key.clone(),.Native { name: "arrayIterator.values" })
+    ctx.heap[ctx.string_proto].fields.insert(key.clone(),.Native { name: "stringIterator" })
+    ctx.heap[ctx.iterator_proto].fields.insert(key.clone(),.Native { name: "iteratorSelf" })
+    ctx.heap[ctx.generator_proto].fields.insert(key,.Native { name: "iteratorSelf" })
+    ctx.heap[ctx.async_generator_proto].fields.insert(async_key,.Native { name: "iteratorSelf" })
+}
+
+fn JSContext.sequence_iterator(mut ctx: JSContext, name: str, receiver: JSValue, depth: u64, at: u64) -> JSValue fails { JsError } {
+    if nullish(receiver) { fail JsError { message: "Expected iterable receiver", offset: at } }
+    let text = name == "stringIterator"
+    let input = receiver.clone()
+    if text && kind(input) != "string" { input = string(ctx.implicit_string(input,depth,at)?) }
+    let mode = if text { "string" } else { name[14..name.len()].clone() }
+    let id = ctx.store_object(Object { array: false, prototype: ctx.iterator_proto, iter_kind: mode, iter_input: input })
+    .Object { id }
+}
+
+// Explicit iterators and language consumers share the same position.
+// Read the length on every step, but latch exhaustion and release the source.
+fn JSContext.builtin_step(mut ctx: JSContext, receiver: JSValue, depth: u64, at: u64) -> Step fails { JsError } {
+    let id = ctx.object_id(receiver)
+    if id >= ctx.heap.len() || ctx.heap[id].iter_kind.is_empty() {
+        fail JsError { message: "Expected iterator", offset: at }
+    }
+    let source = ctx.heap[id].iter_input.clone()
+    if source is .Undefined {
+        return ctx.collection_step(id,at)?
+    }
+    let index = ctx.heap[id].length
+    let mode = ctx.heap[id].iter_kind.clone()
+    if mode == "string" {
+        if source is .Units { data } && index < data.len() {
+            let end = index + if point_at(data,index) >= 65536 { 2u64 } else { 1u64 }
+            ctx.heap[id].length = end
+            return Step { value: unit_string(data.slice(index,end)), done: false }
+        }
+        if source is .Text { s } && index < s.len() {
+            let end = index+1
+            while !s.is_char_boundary(end) { end += 1 }
+            ctx.heap[id].length = end
+            return Step { value: string(s[index..end].clone()), done: false }
+        }
+    } else {
+        let raw = ctx.read_member(source,"length",depth+1,at)?
+        let size = ctx.primitive(raw,false,depth+1,at)?
+        if size is .Big { .. } || size is .Symbol { .. } { fail JsError { message: "Invalid iterator length", offset: at } }
+        let length = integer(size)
+        if index.to_f64() < length && index < 9007199254740991 {
+            ctx.heap[id].length = index+1
+            let value = num(index.to_f64())
+            if mode != "keys" { value = ctx.read_member(source,"$index",depth+1,at)? }
+            if mode == "entries" {
+                let pair = ctx.allocate(true)
+                ctx.append_item(pair,num(index.to_f64()),at)?
+                ctx.append_item(pair,value,at)?
+                value = pair
+            }
+            return Step { value, done: false }
+        }
+    }
+    ctx.heap[id].iter_input = .Undefined
+    Step { value: .Undefined, done: true }
+}
+
+fn iterator_error(at: u64) -> JsError {
+    JsError { message: "Expected iterator result object", offset: at }
+}
+
+fn JSContext.iterator_method(mut ctx: JSContext, source: JSValue, depth: u64, at: u64) -> JSValue fails { JsError } {
+    ctx.read_member(source,ctx.well_known("iterator"),depth+1,at)?
+}
+
+// GetIterator captures next once. Cleanup and delegation instead look up
+// return and throw at the time of the abrupt completion.
+fn JSContext.cursor_from(mut ctx: JSContext, source: JSValue, factory: JSValue, scope: u64, depth: u64, at: u64) -> Cursor fails { JsError } {
+    if kind(factory) != "function" { fail JsError { message: "Value is not iterable", offset: at } }
+    let iterator = ctx.call_value(factory,source,[],depth+1,at)?
+    if !reference_value(iterator) { fail JsError { message: "Expected iterator object", offset: at } }
+    let next = ctx.read_member(iterator,"next",depth+1,at)?
+    Cursor { source: iterator, next, scope, values: true }
+}
+
+fn JSContext.open_cursor(mut ctx: JSContext, source: JSValue, scope: u64, depth: u64, at: u64, asynchronous: bool = false) -> Cursor fails { JsError } {
+    if asynchronous {
+        let factory = ctx.read_member(source,ctx.well_known("asyncIterator"),depth+1,at)?
+        if !nullish(factory) {
+            let cursor = ctx.cursor_from(source,factory,scope,depth,at)?
+            cursor.asynchronous = true
+            return cursor
+        }
+    }
+    let factory = ctx.iterator_method(source,depth,at)?
+    ctx.cursor_from(source,factory,scope,depth,at)?
+}
+
+// Destructuring elisions read only done. Delegation also needs the final value.
+@derive(Copy)
+enum StepRead { Skip, Value, Delegate }
+
+fn JSContext.read_step(mut ctx: JSContext, result: JSValue, depth: u64, at: u64, mode: StepRead) -> Step fails { JsError } {
+    if !reference_value(result) { fail iterator_error(at) }
+    let done = truth(ctx.read_member(result,"done",depth+1,at)?)
+    let value = if mode is .Skip || (done && !(mode is .Delegate)) { JSValue.Undefined } else { ctx.read_member(result,"value",depth+1,at)? }
+    Step { value, done }
+}
+
+fn Cursor.sync_step(cursor: Cursor, mut ctx: JSContext, method: str, args: Vec<JSValue>, depth: u64, at: u64, mode: StepRead = .Delegate) -> Step fails { JsError } {
+    let f = if method == "next" { cursor.next.clone() } else { ctx.read_member(cursor.source,method,depth+1,at)? }
+    if method != "next" && nullish(f) {
+        if method == "throw" {
+            cursor.close(mut ctx,depth,at)?
+            fail JsError { message: "Iterator has no throw method", offset: at }
+        }
+        return Step { value: args.get_cloned(0) ?? JSValue.Undefined, done: true }
+    }
+    if f is .Native { name: "collectionNext" } { return ctx.builtin_step(cursor.source,depth,at)? }
+    if f is .Native { name } && name == method && cursor.source is .Object { id } && ctx.heap[id].generator {
+        return ctx.generator_step(id,method,args.get_cloned(0) ?? JSValue.Undefined,depth,at)?
+    }
+    let result = ctx.call_value(f,cursor.source,args,depth+1,at)?
+    ctx.read_step(result,depth,at,mode)?
+}
+
+fn Cursor.close(c: Cursor, mut ctx: JSContext, depth: u64, at: u64) fails { JsError } {
+    if !c.values || c.done { return }
+    let f = ctx.read_member(c.source,"return",depth+1,at)?
+    if nullish(f) { return }
+    let result = ctx.call_value(f,c.source,[],depth+1,at)?
+    if !reference_value(result) { fail iterator_error(at) }
+}

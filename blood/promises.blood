@@ -157,7 +157,7 @@ fn JSContext.gather(mut ctx: JSContext, target: u64, name: str, source: JSValue,
         "any" => GatherMode.Any
         _ => GatherMode.All
     }
-    let cursor = Cursor { source: source.clone(), values: true, scope: 0 }
+    let cursor = ctx.open_cursor(source,0,depth,at)?
     let values = ctx.allocate(true)
     let id = ctx.object_id(values)
     let index = 0u64
