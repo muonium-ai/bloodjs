@@ -104,11 +104,11 @@ fn JSContext.array_splice(mut ctx: JSContext, id: u64, name: str, args: Vec<JSVa
     if added != count {
         ctx.array_copy(id,start+count,id,start+added,length-start-count,depth,at)?
         if size < length {
-            for i in size..length { let _deleted = ctx.heap[id].fields.remove("$i") }
+            for i in size..length { ctx.put_item(id,length-1-(i-size),.None,depth,at)? }
         }
     }
     for i in 0..added { ctx.write_member(.Object { id },"${start+i}",args[skip+i],depth,at)? }
-    ctx.heap[id].length = size
+    ctx.write_member(.Object { id },"length",num(size.to_f64()),depth,at)?
     if name == "shift" { return JS_GetProperty(ctx,removed,"0") }
     if name == "unshift" { return num(size.to_f64()) }
     removed

@@ -16,6 +16,8 @@ struct Scope {
 struct Initializer { name: str, function_id: u64 }
 
 struct Object {
+    flags: Map<str,Attributes> = Map.new<str,Attributes>()
+    extensible: bool = true
     table: u64 = NO_OBJECT
     iter_source: u64 = NO_OBJECT
     iter_kind: str = ""
@@ -93,6 +95,7 @@ pub fn JS_NewContext() -> JSContext {
         ctx.scopes[0].vars.insert(name.clone(), .Native { name: name.clone() })
     }
     ctx.init_objects()
+    ctx.init_descriptors()
     ctx.init_primitives()
     ctx.init_errors()
     ctx.init_regex()
@@ -187,10 +190,16 @@ pub fn JS_GetProperty(ctx: JSContext, obj: JSValue, key: str) -> JSValue {
 pub fn JS_SetProperty(mut ctx: JSContext, obj: JSValue, key: str, value: JSValue) -> bool {
     let id = ctx.object_id(obj)
     if id >= ctx.heap.len() || ctx.heap[id].module_namespace { return false }
+    if !ctx.heap[id].attributes(key).writable || (!ctx.heap[id].extensible && !ctx.owns(id,key)) { return false }
+    ctx.put_data(id,key,value)
+}
+
+fn JSContext.put_data(mut ctx: JSContext, id: u64, key: str, value: JSValue) -> bool {
     if ctx.heap[id].array {
         if key == "length" { return ctx.resize_array(id,number(value)) }
         if (try std.num.parse_u64(key)).ok() is .Some(index) {
             if index < 4294967295 && "$index" == key && index >= ctx.heap[id].length {
+                if !ctx.heap[id].attributes("length").writable { return false }
                 ctx.heap[id].length = index+1
             }
         }
@@ -278,7 +287,7 @@ fn JSContext.inspect_value(ctx: JSContext, value: JSValue, mut parents: Vec<u64>
     if parents.len() >= 16 { return "..." }
     parents.push(id)
     let fields: Vec<str> = []
-    for key in ctx.enumerable_keys(value,false) {
+    for key in ctx.property_names(value,.Enumerable) {
         if budget == 0 { fields.push("..."); break }
         budget -= 1
         let item = JS_GetProperty(ctx,value,key)

@@ -10,10 +10,19 @@ fn JSContext.resize_array(mut ctx: JSContext, id: u64, n: f64) -> bool {
     if !(n >= 0.0 && n <= 4294967295.0 && n == std.f64.trunc(n)) { return false }
     let size = n.to_u64()
     if size < ctx.heap[id].length {
-        let keys = ctx.heap[id].fields.keys_view().to_vec()
-        for key in keys {
+        let indices: Vec<u64> = []
+        for key in ctx.heap[id].fields.keys_view() {
             if (try std.num.parse_u64(key)).ok() is .Some(i) && i >= size && i < 4294967295 && "$i" == key {
-                let _old = ctx.heap[id].fields.remove(key)
+                indices.push(i)
+            }
+        }
+        // Shrinking stops at the first non-configurable index, counting
+        // down from the old length. Higher indices stay deleted.
+        indices.sort()
+        while (try indices.pop()).ok() is .Some(i) {
+            if !ctx.delete_property(id,"$i") {
+                ctx.heap[id].length = i+1
+                return false
             }
         }
     }
@@ -42,14 +51,14 @@ fn JSContext.array_item(mut ctx: JSContext, id: u64, i: u64, depth: u64, at: u64
 
 fn JSContext.put_item(mut ctx: JSContext, id: u64, i: u64, item: Option<JSValue>, depth: u64, at: u64) fails { JsError } {
     if item is .Some(v) { ctx.write_member(.Object { id },"$i",v,depth,at)? }
-    else { let _removed = ctx.heap[id].fields.remove("$i") }
+    else if !ctx.delete_property(id,"$i") { fail JsError { message: "Cannot delete array item", offset: at } }
 }
 
 fn JSContext.append_item(mut ctx: JSContext, dest: JSValue, value: JSValue, at: u64) fails { JsError } {
     let id = ctx.object_id(dest)
     let i = ctx.heap[id].length
     if i >= 4294967295 { fail array_length_error(at) }
-    let _set = JS_SetProperty(mut ctx,dest,"$i",value)
+    if !JS_SetProperty(mut ctx,dest,"$i",value) { fail JsError { message: "Cannot append array item", offset: at } }
 }
 
 fn JSContext.array_method(mut ctx: JSContext, id: u64, name: str, args: Vec<JSValue>, at: u64, depth: u64) -> JSValue fails { JsError } {
@@ -58,14 +67,16 @@ fn JSContext.array_method(mut ctx: JSContext, id: u64, name: str, args: Vec<JSVa
     let first = args.get_cloned(0) ?? JSValue.Undefined
     match name {
         "push" => {
-            for arg in args { ctx.append_item(obj,arg,at)? }
-            num(ctx.heap[id].length.to_f64())
+            for i in 0..args.len() { ctx.write_member(obj,"${length+i}",args[i],depth,at)? }
+            let result = num((length+args.len()).to_f64())
+            ctx.write_member(obj,"length",result,depth,at)?
+            result
         }
         "pop" => {
-            if length == 0 { return .Undefined }
+            if length == 0 { ctx.write_member(obj,"length",num(0.0),depth,at)?; return .Undefined }
             let v = ctx.read_member(obj,"${length-1}",depth,at)?
-            let _removed = ctx.heap[id].fields.remove("${length-1}")
-            ctx.heap[id].length = length-1
+            ctx.put_item(id,length-1,.None,depth,at)?
+            ctx.write_member(obj,"length",num((length-1).to_f64()),depth,at)?
             v
         }
         "join" | "toString" => {

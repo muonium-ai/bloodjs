@@ -49,6 +49,6 @@ fn JSContext.array_sort(mut ctx: JSContext, id: u64, compare: JSValue, depth: u6
     let obj = JSValue.Object { id }
     for i in 0..items.len() { ctx.write_member(obj,"$i",items[i],depth,at)? }
     for i in items.len()..items.len()+missing { ctx.write_member(obj,"$i",.Undefined,depth,at)? }
-    for i in items.len()+missing..length { let _old = ctx.heap[id].fields.remove("$i") }
+    for i in items.len()+missing..length { ctx.put_item(id,i,.None,depth,at)? }
     obj
 }

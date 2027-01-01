@@ -121,6 +121,7 @@ fn JSContext.object_call(mut ctx: JSContext, name: str, receiver: JSValue, args:
             let proto = ctx.heap[id].prototype
             if proto == NO_OBJECT { return .Null }
             if !ctx.heap[proto].native_name.is_empty() { return .Native { name: ctx.heap[proto].native_name.clone() } }
+            if ctx.heap[proto].bound.is_some() { return .Bound { id: proto } }
             if ctx.heap[proto].function_id != NO_OBJECT { return .Function { id: ctx.heap[proto].function_id } }
             .Object { id: proto }
         }
@@ -146,11 +147,19 @@ fn JSContext.read_from(mut ctx: JSContext, base: u64, obj: JSValue, key: str, de
         if ctx.heap[id].bindings.lookup(key) is .Some(b) && ctx.scopes[b.scope].uninitialized.contains(b.name) {
             fail uninitialized_export(key,at)
         }
-        if ctx.heap[id].getters.lookup(key) is .Some(f) { return ctx.call_value(f,obj,[],depth,at)? }
+        if ctx.heap[id].getters.lookup(key) is .Some(f) && !(f is .Undefined) { return ctx.call_value(f,obj,[],depth,at)? }
         if ctx.heap[id].setters.contains(key) { return .Undefined }
     }
     if base == ctx.object_id(obj) { return JS_GetProperty(ctx,obj,key) }
     JS_GetProperty(ctx,.Object { id: base },key)
+}
+
+fn JSContext.assign_property(mut ctx: JSContext, obj: JSValue, key: str, v: JSValue, strict: bool, depth: u64, at: u64) fails { JsError } {
+    let id = ctx.object_id(obj)
+    if obj is .Null || obj is .Undefined { fail JsError { message: "Missing property target", offset: at } }
+    if !ctx.try_write(id,obj,key,v,depth,at)? && (strict || (id < ctx.heap.len() && ctx.heap[id].module_namespace)) {
+        fail JsError { message: "Cannot set property", offset: at }
+    }
 }
 
 fn JSContext.write_member(mut ctx: JSContext, obj: JSValue, key: str, v: JSValue, depth: u64, at: u64) fails { JsError } {
@@ -159,20 +168,29 @@ fn JSContext.write_member(mut ctx: JSContext, obj: JSValue, key: str, v: JSValue
 }
 
 fn JSContext.write_from(mut ctx: JSContext, base: u64, obj: JSValue, key: str, v: JSValue, depth: u64, at: u64) fails { JsError } {
-    let id = ctx.owner(base,key)
-    if id < ctx.heap.len() {
-        if ctx.heap[id].setters.lookup(key) is .Some(f) {
-            let args: Vec<JSValue> = []
-            args.push(v.clone())
-            let _result = ctx.call_value(f,obj,args,depth,at)?
-            return
-        }
-        if ctx.heap[id].getters.contains(key) { fail JsError { message: "Read-only property", offset: at } }
-    }
-    if !JS_SetProperty(mut ctx,obj,key,v) {
-        if key == "length" && base < ctx.heap.len() && ctx.heap[base].array { fail array_length_error(at) }
+    if !ctx.try_write(base,obj,key,v,depth,at)? {
         fail JsError { message: "Cannot set property", offset: at }
     }
+}
+
+fn JSContext.try_write(mut ctx: JSContext, base: u64, obj: JSValue, key: str, v: JSValue, depth: u64, at: u64) -> bool fails { JsError } {
+    let id = ctx.owner(base,key)
+    if id < ctx.heap.len() {
+        if ctx.heap[id].setters.lookup(key) is .Some(f) && !(f is .Undefined) {
+            let _result = ctx.call_value(f,obj,[v.clone()],depth,at)?
+            return true
+        }
+        if ctx.heap[id].accessor_key(key) || !ctx.heap[id].attributes(key).writable { return false }
+    }
+    let dest = ctx.object_id(obj)
+    if dest >= ctx.heap.len() || ctx.heap[dest].accessor_key(key) { return false }
+    if ctx.heap[dest].array && key == "length" {
+        if !ctx.heap[dest].attributes(key).writable { return false }
+        let n = number(ctx.primitive(v,false,depth+1,at)?)
+        if !(n >= 0.0 && n <= 4294967295.0 && n == std.f64.trunc(n)) { fail array_length_error(at) }
+        return ctx.resize_array(dest,n)
+    }
+    JS_SetProperty(mut ctx,obj,key,v)
 }
 
 fn JSContext.link_class(mut ctx: JSContext, mut stack: Vec<JSValue>, members: Vec<Member>, ctor: u64, parent: JSValue, implicit: bool, at: u64) fails { JsError } {
@@ -304,7 +322,7 @@ fn JSContext.copy_properties(mut ctx: JSContext, target: JSValue, source: JSValu
     let excluded = Set.new<str>()
     for key in keys { let _ok = excluded.insert(key.clone()) }
     let id = ctx.object_id(source)
-    for key in ctx.enumerable_keys(source,false) {
+    for key in ctx.property_names(source,.Enumerable) {
         if excluded.contains(key) || (id < ctx.heap.len() && !ctx.owns(id,key)) { continue }
         ctx.job_step(at)?
         let value = ctx.read_member(source,key,depth+1,at)?
@@ -317,10 +335,7 @@ fn JSContext.object_static(mut ctx: JSContext, name: str, args: Vec<JSValue>, de
     let first = args.get_cloned(0) ?? JSValue.Undefined
     if name == "is" {
         let second = args.get_cloned(1) ?? JSValue.Undefined
-        if first is .Number { n: a } && second is .Number { n: b } {
-            return boolean((a != a && b != b) || std.f64.to_bits(a) == std.f64.to_bits(b))
-        }
-        return boolean(equal(first,second,false))
+        return boolean(same_value(first,second))
     }
     if name == "fromEntries" {
         let result = ctx.allocate(false)

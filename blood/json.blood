@@ -57,13 +57,13 @@ fn JSContext.revive(mut ctx: JSContext, holder: JSValue, key: str, f: JSValue, d
     let value = ctx.read_member(holder,key,depth,at)?
     if value is .Object { id } {
         let array = ctx.heap[id].array
-        let keys = if array { Vec.new<str>() } else { ctx.enumerable_keys(value,false) }
+        let keys = if array { Vec.new<str>() } else { ctx.property_names(value,.Enumerable) }
         let count = if array { ctx.heap[id].length } else { keys.len() }
         for i in 0..count {
             let name = if array { "$i" } else { keys[i].clone() }
             let child = ctx.revive(value,name,f,depth+1,at)?
             if child is .Undefined {
-                let _removed = ctx.heap[id].fields.shift_remove(name)
+                let _removed = ctx.delete_property(id,name)
             } else {
                 let _ok = JS_SetProperty(mut ctx,value,name,child)
             }
@@ -117,7 +117,7 @@ fn JSContext.json_part(mut ctx: JSContext, mut w: JsonWriter, holder: JSValue, k
             if w.ancestors.contains(id) { fail JsError { message: "Circular JSON structure", offset: at } }
             w.ancestors.push(id)
             let array = ctx.heap[id].array
-            let keys = if array { Vec.new<str>() } else if w.filtered { w.names.clone() } else { ctx.enumerable_keys(v,false) }
+            let keys = if array { Vec.new<str>() } else if w.filtered { w.names.clone() } else { ctx.property_names(v,.Enumerable) }
             let count = if array { ctx.heap[id].length } else { keys.len() }
             let pretty = !w.gap.is_empty()
             let next = "$indent${w.gap}"

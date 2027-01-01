@@ -36,7 +36,7 @@ enum Op {
     Function { params: Parameters, form: FunctionKind, arguments: bool }, Call { count: u64, packed: bool, method: bool, construct: bool }, Return
 }
 
-struct Instruction { op: Op, target: u64 = 0, at: u64 }
+struct Instruction { strict: bool = false, op: Op, target: u64 = 0, at: u64 }
 struct Loop {
     update: u64
     blocks: u64
@@ -45,6 +45,7 @@ struct Loop {
     exits: Vec<u64> = []
 }
 struct Parser {
+    strict: bool = false
     origin: str = ""
     module: bool = false
     loops: Vec<Loop> = []
@@ -83,7 +84,7 @@ fn Parser.name_token(mut p: Parser) -> str fails { JsError } {
     t
 }
 fn Parser.emit(mut p: Parser, move op: Op) {
-    p.code.push(Instruction { op, at: p.tokens[if p.pos > 0 { p.pos-1 } else { 0 }].at })
+    p.code.push(Instruction { op, strict: p.strict || p.module, at: p.tokens[if p.pos > 0 { p.pos-1 } else { 0 }].at })
 }
 fn Parser.jump_to(mut p: Parser, pc: u64) {
     p.emit(.Jump)
@@ -508,6 +509,12 @@ fn Parser.compile_function(mut p: Parser, move single: Vec<str>, form: FunctionK
 // source order. Link them with ordinary jumps so GC can relocate the code
 // just like any other branch. The main path skips their original sites.
 fn Parser.declaration_body(mut p: Parser, end: str) fails { JsError } {
+    let outer_strict = p.strict
+    defer { p.strict = outer_strict }
+    if p.tokens[p.pos].literal && p.tokens[p.pos].text == "use strict" {
+        let next = p.tokens[p.pos+1]
+        if next.newline || next.text == ";" || next.text == end { p.strict = true }
+    }
     let first = p.code.len()
     let link = first
     p.emit(.Jump)
@@ -731,6 +738,9 @@ fn Parser.class_declaration(mut p: Parser) fails { JsError } {
 }
 
 fn Parser.class_body(mut p: Parser, move name: str) fails { JsError } {
+    let outer_strict = p.strict
+    defer { p.strict = outer_strict }
+    p.strict = true
     // Class methods and initializers close over an immutable inner name.
     p.emit(.Enter)
     let derived = p.eat("extends")

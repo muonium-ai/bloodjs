@@ -15,7 +15,7 @@ fn JSContext.import_format(mut ctx: JSContext, path: str, options: JSValue, dept
         let attrs = ctx.read_member(options,"with",depth,at)?
         if !(attrs is .Undefined) {
             if ctx.object_id(attrs) >= ctx.heap.len() { fail JsError { message: "Invalid import attributes", offset: at } }
-            let keys = ctx.enumerable_keys(attrs,false)
+            let keys = ctx.property_names(attrs,.Enumerable)
             if keys.len() > 1 { fail JsError { message: "Unsupported import attribute", offset: at } }
             for key in keys {
                 if key != "type" { fail JsError { message: "Unsupported import attribute", offset: at } }

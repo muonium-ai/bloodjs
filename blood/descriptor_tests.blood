@@ -1,0 +1,51 @@
+namespace bloodjs
+
+test "descriptor defaults hide and protect new data properties" {
+    assert evaluate("let o={};Object.defineProperty(o,'x',{value:1});o.x=2;[o.x,delete o.x,Object.keys(o).length,Reflect.has(o,'x'),Reflect.set(o,'x',3)].join()")? == "1,false,0,true,false"
+    assert evaluate("let o={x:1};Object.defineProperty(o,'x',{value:2});[o.propertyIsEnumerable('x'),o.x,delete o.x].join()")? == "true,2,true"
+    assert evaluate("let o={};Object.defineProperty(o,'x',{value:NaN});Reflect.defineProperty(o,'x',{value:NaN})")? == "true"
+    assert evaluate("let o={};Object.defineProperty(o,'x',{value:0});Reflect.defineProperty(o,'x',{value:-0})")? == "false"
+    assert evaluate("let o={};Object.defineProperty(o,'x',{writable:true});o.x=5;Object.defineProperty(o,'x',{writable:false});try{Object.defineProperty(o,'x',{value:3})}catch(e){e instanceof TypeError&&o.x===5}")? == "true"
+}
+
+test "accessors are inspected without invocation and retain the original receiver" {
+    assert evaluate("let n=0,p={get x(){n++;return this.v},set x(v){this.v=v}};let d=Object.getOwnPropertyDescriptor(p,'x');let o={};Object.defineProperty(o,'x',d);o.x=8;[n,o.x,n,d.enumerable,d.configurable].join()")? == "0,8,1,true,true"
+    assert evaluate("let p={get x(){return this.v},set x(n){this.v=n}},o={};[Reflect.set(p,'x',5,o),Reflect.get(p,'x',o),typeof p.v].join()")? == "true,5,undefined"
+    assert evaluate("let o={};Object.defineProperty(o,'x',{get:undefined});[typeof o.x,Reflect.set(o,'x',3),'get' in Object.getOwnPropertyDescriptor(o,'x')].join()")? == "undefined,false,true"
+    assert evaluate("let o={};Object.defineProperty(o,'x',{get(){return 1},configurable:true});Object.defineProperty(o,'x',{value:5});o.x")? == "5"
+}
+
+test "descriptor conversion validates all descriptors before applying them" {
+    assert evaluate("let o={};try{Object.defineProperties(o,{a:{value:1},b:{value:2,get(){}}})}catch(e){e instanceof TypeError&&!('a' in o)}")? == "true"
+    assert evaluate("let p={enumerable:true},d=Object.create(p);d.value=5;let o=Object.create(null,{x:d});Object.keys(o).join()+o.x")? == "x5"
+    assert evaluate("let d={get x(){delete this.y;return {value:1}},y:{value:2}};Object.getOwnPropertyNames(Object.defineProperties({},d)).join()")? == "x"
+    assert evaluate("try{Reflect.defineProperty({},'x',{set:2})}catch(e){e instanceof TypeError}")? == "true"
+}
+
+test "integrity levels apply to writes, inheritance and deletion" {
+    assert evaluate("let o=Object.seal({x:1});o.x=2;[o.x,Object.isSealed(o),Object.isFrozen(o),Reflect.deleteProperty(o,'x'),Object.isExtensible(o)].join()")? == "2,true,false,false,false"
+    assert evaluate("let o=Object.freeze({x:1});o.x++;o.y=3;[o.x,typeof o.y,Object.isFrozen(o)].join()")? == "1,undefined,true"
+    assert evaluate("'use strict';let o=Object.freeze({x:1});try{o.x=2}catch(e){e instanceof TypeError}")? == "true"
+    assert evaluate("let o=Object.create(Object.freeze({x:1}));Reflect.set(o,'x',4)")? == "false"
+    assert evaluate("let p={},o=Object.setPrototypeOf({},p);[Reflect.setPrototypeOf(p,o),Reflect.getPrototypeOf(o)===p,Reflect.preventExtensions(o),Reflect.setPrototypeOf(o,null)].join()")? == "false,true,true,false"
+}
+
+test "array descriptor invariants protect length and truncate in descending order" {
+    assert evaluate("let a=[0,1,2,3];Object.defineProperty(a,'1',{configurable:false});[Reflect.set(a,'length',0),a.length,a.join()].join('|')")? == "false|2|0,1"
+    assert evaluate("let a=[];Object.defineProperty(a,'2',{value:5});Object.defineProperty(a,'length',{writable:false});[a.length,Reflect.set(a,'3',6),Object.getOwnPropertyNames(a).join()].join('|')")? == "3|false|2,length"
+    assert evaluate("let a=Object.freeze([1]);try{a.push(2)}catch(e){e instanceof TypeError&&a.length===1}")? == "true"
+    assert evaluate("let a=Object.seal([1,2]);try{a.pop()}catch(e){e instanceof TypeError&&a.length===2}")? == "true"
+}
+
+test "reflection forwards array-like arguments to functions and constructors" {
+    assert evaluate("function add(n){return this.x+n}Reflect.apply(add,{x:3},{0:4,length:1})")? == "7"
+    assert evaluate("function F(x){this.x=x}function G(){}let g=Reflect.construct(F,[4],G);g instanceof G&&g.x===4")? == "true"
+    assert evaluate("let a={x:1};let b=Object.create(a);Reflect.has(b,'x')&&!Reflect.getOwnPropertyDescriptor(b,'x')")? == "true"
+}
+
+test "descriptors retain getter closures and flags across GC" {
+    let ctx = JS_NewContext()
+    let _v = JS_Eval(mut ctx,"let o={};{let v=41;Object.defineProperty(o,'x',{get(){return ++v}})}")?
+    let _gc = JS_RunGC(mut ctx,[])
+    assert JS_ToString(JS_Eval(mut ctx,"[o.x,Reflect.deleteProperty(o,'x')].join()")?) == "42,false"
+}

@@ -395,14 +395,18 @@ fn JSContext.construct(mut ctx: JSContext, ctor: JSValue, args: Vec<JSValue>, de
     }
     if ctor is .Function { id } {
         if ctx.is_constructor(id) {
-            let proto = ctx.object_id(JS_GetProperty(ctx,ctor,"prototype"))
-            let instance = ctx.with_proto(if proto < ctx.heap.len() { proto } else { OBJECT_PROTO })
-            let result = ctx.invoke(ctor,instance,args,depth,at,true)?
-            if result is .Object { .. } || kind(result) == "function" { return result }
-            return instance
+            return ctx.construct_function(ctor,ctor,args,depth,at)?
         }
     }
     fail JsError { message: "Not a constructor", offset: at }
+}
+
+fn JSContext.construct_function(mut ctx: JSContext, ctor: JSValue, target: JSValue, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
+    let proto = ctx.object_id(JS_GetProperty(ctx,target,"prototype"))
+    let instance = ctx.with_proto(if proto < ctx.heap.len() { proto } else { OBJECT_PROTO })
+    let result = ctx.invoke(ctor,instance,args,depth,at,true)?
+    if result is .Object { .. } || kind(result) == "function" { return result }
+    instance
 }
 
 fn JSContext.install_code(mut ctx: JSContext, code: Vec<Instruction>) -> u64 {
@@ -482,6 +486,9 @@ fn JSContext.super_member(mut ctx: JSContext, ins: Instruction, mut stack: Vec<J
 }
 
 fn JSContext.invoke_native(mut ctx: JSContext, name: str, callee: JSValue, receiver: JSValue, args: Vec<JSValue>, depth: u64, at: u64, constructing: bool) -> JSValue fails { JsError } {
+    if name.starts_with("Reflect.") || name.starts_with("Object.") {
+        return ctx.reflect_call(name,args,depth,at)?
+    }
     if name.starts_with("Map.") || name.starts_with("Set.") || name.starts_with("WeakMap.") || name.starts_with("WeakSet.") {
         return ctx.collection_method(name,receiver,args,depth,at)?
     }
@@ -536,7 +543,17 @@ fn JSContext.invoke_native(mut ctx: JSContext, name: str, callee: JSValue, recei
         else if kind(v) == "string" { v } else { string(JS_ToString(v)) }
     }
     "errorToString" => string(ctx.describe(receiver))
-    "Object" | "Array" | "create" | "getPrototypeOf" | "hasOwn" | "isArray" | "hasOwnProperty" =>
+    "propertyIsEnumerable" => {
+        let key = ctx.property_key(args.get_cloned(0) ?? JSValue.Undefined,depth,at)?
+        let id = ctx.object_id(receiver)
+        boolean(ctx.owns(id,key) && ctx.heap[id].enumerable(key))
+    }
+    "create" => {
+        let obj = ctx.object_call(name,receiver,args,at)?
+        if args.len() > 1 && !(args[1] is .Undefined) { ctx.define_properties(obj,args[1],depth,at)? }
+        obj
+    }
+    "Object" | "Array" | "getPrototypeOf" | "hasOwn" | "isArray" | "hasOwnProperty" =>
         ctx.object_call(name,receiver,args,at)?
     _ => ctx.native_call(name,args)
     }
@@ -568,24 +585,16 @@ fn JSContext.property_op(mut ctx: JSContext, ins: Instruction, mut stack: Vec<JS
         if id < ctx.heap.len() && ctx.heap[id].module_namespace && ctx.heap[id].fields.contains(key) {
             fail JsError { message: "Cannot delete module export", offset: at }
         }
-        if id < ctx.heap.len() && ((ctx.heap[id].array && key == "length") ||
-            (ctx.heap[id].regex.is_some() && key == "lastIndex")) { stack.push(boolean(false)) }
-        else {
-            if id < ctx.heap.len() {
-                let _old = ctx.heap[id].fields.shift_remove(key)
-                let _hidden = ctx.heap[id].hidden.remove(key)
-                let _g = ctx.heap[id].getters.remove(key)
-                let _s = ctx.heap[id].setters.remove(key)
-            }
-            stack.push(boolean(true))
-        }
+        let deleted = ctx.delete_property(id,key)
+        if !deleted && ins.strict { fail JsError { message: "Cannot delete property", offset: at } }
+        stack.push(boolean(deleted))
         return
     }
     let v = ctx.read_member(obj,key,depth,at)?
     if ins.op is .Update { increment, prefix } {
         let old = number(ctx.primitive(v,false,depth,at)?)
         let next = if increment { old+1.0 } else { old-1.0 }
-        ctx.write_member(obj,key,num(next),depth,at)?
+        ctx.assign_property(obj,key,num(next),ins.strict,depth,at)?
         stack.push(num(if prefix { next } else { old }))
     } else {
         if ins.op is .Method || ins.op is .ReadForSet { stack.push(obj) }
@@ -604,7 +613,7 @@ fn JSContext.set_op(mut ctx: JSContext, ins: Instruction, mut stack: Vec<JSValue
         if id < ctx.heap.len() && (proto < ctx.heap.len() || v is .Null) {
             ctx.heap[id].prototype = proto
         }
-    } else if ins.op is .Set { ctx.write_member(obj,key,v,depth,at)? }
+    } else if ins.op is .Set { ctx.assign_property(obj,key,v,ins.strict,depth,at)? }
     else if !JS_SetProperty(mut ctx,obj,key,v) { fail JsError { message: "Cannot set property", offset: at } }
     stack.push(v)
 }

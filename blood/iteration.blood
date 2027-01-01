@@ -115,7 +115,11 @@ struct Cursor {
     current: JSValue = .Undefined
 }
 
-fn JSContext.enumerable_keys(ctx: JSContext, obj: JSValue, inherited: bool) -> Vec<str> {
+@derive(Copy)
+enum KeyMode { Enumerable, Inherited, AllOwn }
+
+fn JSContext.property_names(ctx: JSContext, obj: JSValue, mode: KeyMode) -> Vec<str> {
+    let include_hidden = mode is .AllOwn
     let keys: Vec<str> = []
     let seen = Set.new<str>()
     let id = ctx.object_id(obj)
@@ -127,7 +131,7 @@ fn JSContext.enumerable_keys(ctx: JSContext, obj: JSValue, inherited: bool) -> V
         let numbers: Vec<u64> = []
         let names: Vec<str> = []
         for key in ctx.heap[id].fields.keys_view() {
-            if !seen.insert(key.clone()) || ctx.heap[id].hidden.contains(key) { continue }
+            if !seen.insert(key.clone()) || (!include_hidden && ctx.heap[id].hidden.contains(key)) { continue }
             if (try std.num.parse_u64(key)).ok() is .Some(index) {
                 if index < 4294967295 && "$index" == key { numbers.push(index); continue }
             }
@@ -135,8 +139,9 @@ fn JSContext.enumerable_keys(ctx: JSContext, obj: JSValue, inherited: bool) -> V
         }
         numbers.sort()
         for n in numbers { keys.push("$n") }
+        if include_hidden && ctx.heap[id].array { keys.push("length") }
         for key in names { keys.push(key.clone()) }
-        if !inherited { break }
+        if !(mode is .Inherited) { break }
         id = ctx.heap[id].prototype
     }
     keys
@@ -200,7 +205,7 @@ fn JSContext.spread_into(mut ctx: JSContext, dest: JSValue, source: JSValue, dep
 fn JSContext.collect_properties(mut ctx: JSContext, name: str, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
     let source = args.get_cloned(0) ?? JSValue.Undefined
     if source is .Null || source is .Undefined { fail JsError { message: "Expected object", offset: at } }
-    let keys = ctx.enumerable_keys(source,false)
+    let keys = ctx.property_names(source,.Enumerable)
     let out = ctx.allocate(true)
     let id = ctx.object_id(source)
     let index = 0u64

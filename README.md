@@ -278,6 +278,14 @@ its usual settings. To compare an existing release build, run
   `WeakMap` and `WeakSet` accept object and function keys. During
   `JS_RunGC`, a weak map keeps a value alive only when its key is reachable.
   Symbols, custom iterator protocols and Set algebra methods are unsupported.
+- [Property descriptors](blood/descriptors.blood) support data and accessor
+  properties, `Object.defineProperty`, `Object.defineProperties`, descriptor
+  inspection and `Object.getOwnPropertyNames`. Objects can be frozen, sealed
+  or made non-extensible. Array length changes respect protected indices.
+- `Reflect` supports property reads, writes, deletion, key enumeration,
+  descriptors, prototype operations, extensibility checks, `apply` and
+  `construct`. A distinct `newTarget` requires ordinary script constructors.
+  Property writes and deletes honor a leading `"use strict"` directive.
 - Available helpers include `Object.create`, `Object.getPrototypeOf`,
   `Object.hasOwn`, `Object.is`, `Object.fromEntries`, `hasOwnProperty` and
   `Array.isArray`. `Object.assign` copies enumerable own properties to an
@@ -296,7 +304,8 @@ Unicode, number formatting and object display differ from ECMAScript.
 Script operators and the `String` and `Number` functions can call `valueOf`
 and `toString`. The host helper `JS_ToString` uses a generic object
 representation without running script code. Global and detached-call `this` behavior,
-primitive wrappers, property descriptors and argument aliasing are incomplete.
+primitive wrappers, built-in property metadata, strict mode and argument
+aliasing are incomplete.
 The host property helpers access data directly. Script property reads and
 writes invoke getters and setters through the VM. Custom iterators,
 destructuring assignments, computed binding keys, tagged templates,
