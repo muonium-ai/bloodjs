@@ -356,6 +356,13 @@ budget for that isolated RegExp fixture. To compare an existing release build, r
   alone, with `en-US` as the default. Locale validation is partial.
   Run `python3 blood/generate_intl.py` with the local QuickJS executable
   to refresh the tables. The BloodJS runtime uses the checked-in data.
+- [Intl.PluralRules](blood/intl_plural.blood) supports `select`, `selectRange`,
+  `resolvedOptions` and `supportedLocalesOf`. It rounds decimal strings
+  and BigInt values directly and supports nine rounding modes. The bundled
+  QuickJS uses a limited set of locale rules, applies the same selection
+  logic for cardinal and ordinal values, and returns `"other"` for valid
+  ranges. BloodJS follows those choices. Significant digit limits take
+  effect when both minimum and maximum are specified.
 - [Intl.RelativeTimeFormat](blood/intl_relative.blood) supports all eight units
   from seconds through years, long, short and narrow styles, and automatic
   phrases such as “yesterday”. It exposes `format`, `formatToParts`,

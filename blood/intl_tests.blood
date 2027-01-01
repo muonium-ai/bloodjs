@@ -89,3 +89,22 @@ test "Intl relative time keeps units on number parts and respects numbering over
     assert evaluate("let p=new Intl.RelativeTimeFormat('en').formatToParts(1234.5,'months');p.every(x=>x.type==='literal'?!('unit' in x):x.unit==='month')")? == "true"
     assert evaluate("let f=new Intl.RelativeTimeFormat('en-u-nu-arab',{numberingSystem:'latn'});f.resolvedOptions().locale==='en'&&f.format(2,'hours')==='in 2 hours'")? == "true"
 }
+
+test "Intl plural rules preserve integer digits beyond binary64" {
+    assert evaluate("let p=new Intl.PluralRules('ru');[123456789012345678901n,'123456789012345678902',111].map(n=>p.select(n)).join()")? == "one,few,many"
+    assert evaluate("new Intl.PluralRules('en',{maximumFractionDigits:21}).select('1.00000000000000000001')")? == "other"
+}
+
+test "Intl plural rules round ties and respect direction" {
+    assert evaluate("let p=new Intl.PluralRules('en',{maximumFractionDigits:0});[0.5,0.51,1.5].map(n=>p.select(n)).join()")? == "other,one,other"
+    assert evaluate("let p=new Intl.PluralRules('en',{maximumFractionDigits:0,roundingMode:'halfFloor'});[0.5,-0.5].map(n=>p.select(n)).join()")? == "other,one"
+}
+
+test "Intl plural rules return a fresh category list and snapshot options" {
+    assert evaluate("let o={type:'ordinal'},p=new Intl.PluralRules('en',o);o.type='cardinal';p.resolvedOptions().pluralCategories.pop();p.resolvedOptions().pluralCategories.join()")? == "one,two,few,other"
+}
+
+test "Intl plural range coerces both arguments before checking NaN" {
+    assert evaluate("let p=new Intl.PluralRules('en'),s='';try{p.selectRange({valueOf(){s+='a';return NaN}},{valueOf(){s+='b';return 2}})}catch(e){s==='ab'&&e instanceof RangeError}")? == "true"
+    assert evaluate("try{Intl.PluralRules.prototype.select.call(new Intl.RelativeTimeFormat(),1)}catch(e){e instanceof TypeError}")? == "true"
+}

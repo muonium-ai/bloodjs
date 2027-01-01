@@ -1,0 +1,193 @@
+namespace bloodjs
+
+fn plural_categories(locale: str, ordinal: bool) -> str {
+    if ordinal || locale == "sl" { return "one|two|few|other" }
+    if locale == "ar" { return "zero|one|two|few|many|other" }
+    if locale == "fr" { return "one|many|other" }
+    if locale == "gv" { return "one|two|few|many|other" }
+    if locale == "ko" || locale == "ja" || locale.starts_with("zh") { return "other" }
+    if locale.starts_with("ru") { return "one|few|many|other" }
+    "one|other"
+}
+
+fn JSContext.plural_options(mut ctx: JSContext, mut opts: IntlOptions, input: JSValue, depth: u64, at: u64) fails { JsError } {
+    let tags = std.text.split(opts.locale,"-")
+    let i = 0u64
+    while i < tags.len() && tags[i].len() > 1 { i += 1 }
+    opts.locale = std.text.join(tags.slice(0,i),"-")
+    opts.fields.insert("locale",opts.locale.clone())
+    let _matcher = ctx.intl_option(input,"localeMatcher","lookup|best fit","best fit",depth,at)?
+    opts.fields.insert("type",ctx.intl_option(input,"type","cardinal|ordinal","cardinal",depth,at)?)
+    opts.fields.insert("notation",ctx.intl_option(input,"notation","standard|scientific|engineering|compact","standard",depth,at)?)
+    let compact = ctx.intl_option(input,"compactDisplay","short|long","short",depth,at)?
+    if opts.field("notation") == "compact" { opts.fields.insert("compactDisplay",compact) }
+    let integer = ctx.intl_digits(input,"minimumIntegerDigits",1,21,depth,at)? ?? 1
+    let low = ctx.intl_digits(input,"minimumFractionDigits",0,100,depth,at)? ?? 0
+    let high = ctx.intl_digits(input,"maximumFractionDigits",0,100,depth,at)? ?? 3
+    opts.fields.insert("minimumIntegerDigits","$integer")
+    opts.fields.insert("minimumFractionDigits","$low")
+    opts.fields.insert("maximumFractionDigits","$high")
+    let min_sig = ctx.intl_digits(input,"minimumSignificantDigits",1,21,depth,at)?
+    let max_sig = ctx.intl_digits(input,"maximumSignificantDigits",1,21,depth,at)?
+    if min_sig is .Some(a) && max_sig is .Some(b) {
+        opts.fields.insert("minimumSignificantDigits","$a")
+        opts.fields.insert("maximumSignificantDigits","$b")
+    }
+    opts.fields.insert("pluralCategories",plural_categories(opts.locale,opts.field("type") == "ordinal"))
+    let step = ctx.intl_digits(input,"roundingIncrement",1,5000,depth,at)? ?? 1
+    opts.fields.insert("roundingIncrement","$step")
+    opts.fields.insert("roundingMode",ctx.intl_option(input,"roundingMode","ceil|floor|expand|trunc|halfCeil|halfFloor|halfExpand|halfTrunc|halfEven","halfEven",depth,at)?)
+    opts.fields.insert("roundingPriority",ctx.intl_option(input,"roundingPriority","auto|morePrecision|lessPrecision","auto",depth,at)?)
+    opts.fields.insert("trailingZeroDisplay",ctx.intl_option(input,"trailingZeroDisplay","auto|stripIfInteger","auto",depth,at)?)
+}
+
+// Add a signed adjustment of at most one rounding increment to an
+// unsigned decimal prefix. Propagate borrows and carries from the right.
+fn plural_adjust(prefix: str, adjustment: i64) -> str {
+    let delta = adjustment
+    let end = prefix.len()
+    let suffix: Vec<i64> = []
+    while delta != 0 {
+        let n = delta
+        if end > 0 { end -= 1; n += prefix.byte(end).to_i64()-48 }
+        let digit_value = (n%10+10)%10
+        suffix.push(digit_value)
+        delta = (n-digit_value)/10
+    }
+    let result = prefix[0..end].clone()
+    let i = suffix.len()
+    while i > 0 { i -= 1; result.push("${suffix[i]}") }
+    if result.is_empty() { return "0" }
+    result
+}
+
+// Round at the requested decimal position without converting large
+// integers or decimal strings to binary64. Modulo 2*step retains parity.
+fn plural_round(d: DecimalDigits, keep: i64, step: u64, mode: str, negative: bool) -> DecimalDigits {
+    if d.digits == "0" || (step == 1 && keep >= d.digits.len().to_i64()) { return d.clone() }
+    let length = d.digits.len().to_i64()
+    // QuickJS falls back to zero if the scaled increment cannot fit
+    // its signed 64-bit divisor, except for long unit-step prefixes.
+    let divisor = step
+    let drop = length-keep
+    while drop > 0 {
+        if divisor > 922337203685477580u64 {
+            if step > 1 || keep < 0 { return DecimalDigits { digits: "0", exponent: 0 } }
+            break
+        }
+        divisor *= 10
+        drop -= 1
+    }
+    let count = std.num.max(0i64,std.num.min(keep,length)).to_u64()
+    let prefix = d.digits[0..count].clone()
+    if keep > length { prefix.push(zeroes((keep-length).to_u64())) }
+    let residue = 0u64
+    for i in 0..prefix.len() { residue = (residue*10+(prefix.byte(i)-48).to_u64())%(2*step) }
+    let rem = residue%step
+    let first = if keep >= 0 && keep < length { (d.digits.byte(count)-48).to_u64() } else { 0u64 }
+    let tail = keep+1 < length
+    let twice = rem*20+first*2
+    let tie = twice == step*10 && !tail
+    let greater = twice > step*10 || (twice == step*10 && tail)
+    let up = false
+    if rem != 0 || keep < length {
+        up = match mode {
+            "ceil" => !negative
+            "floor" => negative
+            "expand" => true
+            "trunc" => false
+            _ => greater || (tie && (mode == "halfExpand" || (mode == "halfCeil" && !negative) ||
+                (mode == "halfFloor" && negative) || (mode == "halfEven" && residue >= step)))
+        }
+    }
+    let delta = if up { (step-rem).to_i64() } else { -rem.to_i64() }
+    // The reference adds only as many decimal digits of the adjustment
+    // as fit the coefficient. Discarded fractional digits carry one.
+    if up && prefix.len() < 4 {
+        let modulus = 1i64
+        for _i in 0..prefix.len() { modulus *= 10 }
+        let carry = if keep < length { 1i64 } else { 0i64 }
+        delta = (delta-carry)%modulus+carry
+    }
+    let adjusted = plural_adjust(prefix,delta)
+    // On carry out of the scaled buffer QuickJS replaces the entire
+    // coefficient with the next power of ten, even for larger increments.
+    if up && adjusted.len() > prefix.len() {
+        if keep < 0 { return DecimalDigits { digits: "0", exponent: 0 } }
+        return DecimalDigits { digits: "1", exponent: d.exponent+1 }
+    }
+    let rounded = decimal_digits(adjusted)
+    if rounded.digits != "0" { rounded.exponent += d.exponent+1-keep }
+    rounded
+}
+
+fn IntlOptions.plural_magnitude(opts: IntlOptions, d: DecimalDigits, negative: bool) -> DecimalDigits {
+    let priority = opts.field("roundingPriority")
+    let mode = opts.field("roundingMode")
+    let places = numeric_text(opts.field("maximumFractionDigits")).to_i64()
+    if priority != "auto" || opts.fields.contains("maximumSignificantDigits") {
+        let digits = numeric_text(opts.fields.lookup("maximumSignificantDigits") ?? "21").to_i64()
+        let sig = plural_round(d,digits,1,mode,negative)
+        let finer = -places < sig.exponent+1-digits
+        if priority == "auto" || (priority == "morePrecision" && !finer) || (priority == "lessPrecision" && finer) { return sig }
+    }
+    plural_round(d,d.exponent+1+places,numeric_text(opts.field("roundingIncrement")).to_u64(),mode,negative)
+}
+
+fn plural_digit(d: DecimalDigits, place: i64) -> u8 {
+    let i = d.exponent-place
+    if i < 0 || i >= d.digits.len().to_i64() { return 0 }
+    d.digits.byte(i.to_u64())-48
+}
+
+// The bundled QuickJS exposes ordinal categories but uses the same
+// selection rules for both types. DecimalDigits omits trailing zeroes.
+fn IntlOptions.plural_category(opts: IntlOptions, d: DecimalDigits) -> str {
+    let locale = opts.locale
+    if locale == "ko" || locale == "ja" || locale.starts_with("zh") { return "other" }
+    if locale.starts_with("fr") {
+        if d.digits == "0" || d.exponent < 0 || (d.exponent == 0 && d.digits.starts_with("1")) { return "one" }
+        if d.digits == "1" || (opts.field("notation") == "compact" && d.exponent >= 6) { return "many" }
+    } else if locale.starts_with("ru") {
+        let ones = plural_digit(d,0)
+        let tens = plural_digit(d,1)
+        if tens != 1 && ones == 1 { return "one" }
+        if tens != 1 && ones >= 2 && ones <= 4 { return "few" }
+        return "many"
+    } else if d.exponent == 0 && d.digits == "1" { return "one" }
+    "other"
+}
+
+struct PluralInput {
+    magnitude: DecimalDigits = DecimalDigits { digits: "0", exponent: 0 }
+    negative: bool = false
+    nan: bool = false
+    infinite: bool = false
+}
+
+fn JSContext.plural_input(mut ctx: JSContext, raw: JSValue, depth: u64, at: u64) -> PluralInput fails { JsError } {
+    let v = ctx.primitive(raw,false,depth,at)?
+    if v is .Symbol { .. } { fail symbol_error(at) }
+    if v is .Big { .. } || kind(v) == "string" {
+        let text = numeric_trim(JS_ToString(v))
+        if intl_text_digits(text) is .Some(d) { return PluralInput { magnitude: d, negative: text.starts_with("-") } }
+    }
+    let n = number(v)
+    if !std.f64.is_finite(n) { return PluralInput { nan: n != n, infinite: n == n } }
+    if n == 0.0 { return PluralInput {} }
+    PluralInput { magnitude: shortest_decimal(std.f64.abs(n)), negative: n < 0.0 }
+}
+
+fn JSContext.select_plural(mut ctx: JSContext, opts: IntlOptions, args: Vec<JSValue>, range: bool, depth: u64, at: u64) -> JSValue fails { JsError } {
+    if args.is_empty() || args[0] is .Undefined || (range && (args.len() < 2 || args[1] is .Undefined)) {
+        fail JsError { message: "Missing plural rule argument", offset: at }
+    }
+    let start = ctx.plural_input(args[0],depth,at)?
+    if range {
+        let end = ctx.plural_input(args[1],depth,at)?
+        if start.nan || end.nan { fail intl_range("Invalid plural range",at) }
+        return string("other")
+    }
+    if start.nan || start.infinite { return string("other") }
+    string(opts.plural_category(opts.plural_magnitude(start.magnitude,start.negative)))
+}
