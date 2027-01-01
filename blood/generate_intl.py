@@ -66,6 +66,71 @@ function data(locale) {
 """
 
 
+RELATIVE = r"""
+function relative(locale) {
+    const rows = {};
+    for (const style of ["long","short","narrow"]) {
+        const fmt = new Intl.RelativeTimeFormat(locale, {style});
+        const auto = new Intl.RelativeTimeFormat(locale, {style,numeric:"auto"});
+        for (const unit of ["second","minute","hour","day","week","month","quarter","year"]) {
+            const row = [-1,0,1].map(n => {
+                const parts = auto.formatToParts(n, unit);
+                return parts.length === 1 && parts[0].type === "literal" ? parts[0].value : "";
+            });
+            // Store past and future patterns for one, other, then Polish few and many.
+            for (const n of locale === "pl" ? [1,1.5,2,5] : [1,2]) {
+                for (const value of [-n,n]) {
+                    const parts = fmt.formatToParts(value, unit);
+                    const prefix = parts[0].type === "literal" ? parts[0].value : "";
+                    const suffix = parts[parts.length-1];
+                    if (suffix.type !== "literal" || /[#|]/.test(prefix + suffix.value))
+                        throw Error(locale + " " + unit);
+                    row.push(prefix + "#" + suffix.value);
+                }
+            }
+            rows[style+"."+unit] = row.join("|");
+        }
+    }
+    return rows;
+}
+const locales = ["en","de","fr","es","ja","zh","pl","ru","pt","ko","it"];
+print(JSON.stringify(locales.map(locale => [locale, relative(locale)])));
+print(JSON.stringify([...locales, "nl", "ar", "fr-CA"].map(locale => {
+    const parts = new Intl.RelativeTimeFormat(locale).formatToParts(12345.6,"second");
+    const symbol = type => parts.find(p => p.type === type).value;
+    return [locale, symbol("group") + "|" + symbol("decimal")];
+})));
+print(JSON.stringify(Intl.supportedValuesOf("numberingSystem").map(numberingSystem => {
+    const fmt = new Intl.RelativeTimeFormat("en", {numberingSystem});
+    return [numberingSystem, Array.from({length:10}, (_,n) => fmt.format(n,"day").split(" ")[1]).join("|")];
+})));
+"""
+
+
+def relative_data():
+    output = subprocess.check_output([HERE.parent / "qjs", "--experimental", "-e", RELATIVE])
+    locales, separators, systems = map(json.loads, output.splitlines())
+    lines = ["fn relative_patterns(language: str, key: str) -> str {", "    match language {"]
+    for locale, rows in locales:
+        lines.append(f'        "{locale}" => match key {{')
+        grouped = {}
+        for key, row in rows.items():
+            grouped.setdefault(row, []).append(json.dumps(key))
+        for row, keys in grouped.items():
+            lines.append(f'            {" | ".join(keys)} => {json.dumps(row, ensure_ascii=False)}')
+        lines.extend(['            _ => ""', '        }'])
+    lines.extend(['        _ => ""', '    }', '}', '',
+                  'fn relative_digits(system: str) -> str {', '    match system {'])
+    for system, digits in systems:
+        lines.append(f'        "{system}" => "{digits}"')
+    lines.extend(['        _ => ""', '    }', '}', ''])
+    lines.extend(['fn relative_separators(locale: str) -> str {', '    match locale {'])
+    for locale, symbols in separators:
+        lines.append(f'        "{locale}" => "{symbols}"')
+    lines.extend(['        _ => ""', '    }', '}', ''])
+    return lines
+
+
 def generate():
     source = (HERE.parent / "intl/locale-data.c").read_text()
     codes = re.findall(r'"([A-Z]{3})"', source.split("currency_code_tab[] = {")[1].split("};")[0])
@@ -94,6 +159,7 @@ def generate():
         names = " | ".join(json.dumps(c) for c, n in zip(codes, digits) if n == width)
         lines.append(f"        {names} => {width}")
     lines.extend(["        _ => 2", "    }", "}", ""])
+    lines.extend(relative_data())
     return "\n".join(lines)
 
 

@@ -356,6 +356,14 @@ budget for that isolated RegExp fixture. To compare an existing release build, r
   alone, with `en-US` as the default. Locale validation is partial.
   Run `python3 blood/generate_intl.py` with the local QuickJS executable
   to refresh the tables. The BloodJS runtime uses the checked-in data.
+- [Intl.RelativeTimeFormat](blood/intl_relative.blood) supports all eight units
+  from seconds through years, long, short and narrow styles, and automatic
+  phrases such as “yesterday”. It exposes `format`, `formatToParts`,
+  `resolvedOptions` and `supportedLocalesOf`. The generator extracts patterns
+  for English, German, French, Spanish, Japanese, Chinese, Polish, Russian,
+  Portuguese, Korean and Italian from the bundled QuickJS. Other languages
+  use English wording. Number separators have limited regional coverage.
+  As in QuickJS, `formatToParts` omits non-ASCII digit runs.
 - [Intl.Collator](blood/intl_collator.blood) and `String.prototype.localeCompare`
   follow the bundled QuickJS experimental Intl behavior. BloodJS enables
   this by default. The bound `compare` function supports canonical

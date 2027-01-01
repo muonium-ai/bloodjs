@@ -1,6 +1,6 @@
 # BloodJS compatibility with QuickJS
 
-BloodJS matched QuickJS on all 47 selected probes and 193 comparison
+BloodJS matched QuickJS on all 47 selected probes and 195 comparison
 scripts. **Full functional parity remains open.** The upstream
 Intl suite still fails, and Test262 coverage is unmeasured.
 
@@ -12,8 +12,8 @@ and binary size at `36d7b06`. Its timing and size measurements apply to that rev
 | Check | Result |
 | --- | --- |
 | [Selected feature probes](feature_probes.py) | 47/47 matched |
-| [Comparison scripts](compare.py), including Muon JS fixtures | 193/193 matched |
-| BloodJS internal tests | 286/286 passed in each of development, release and AddressSanitizer builds |
+| [Comparison scripts](compare.py), including Muon JS fixtures | 195/195 matched |
+| BloodJS internal tests | 290/290 passed in each of development, release and AddressSanitizer builds |
 | Complete upstream QuickJS test files exercised | 5/6 passed |
 | ECMAScript Test262 | Unmeasured |
 
@@ -41,8 +41,9 @@ and delayed promises. The runner treats stderr from either engine in `--std`
 mode as a failure so exceptions in asynchronous assertions are visible.
 
 The comparison runner uses QuickJS's `--experimental` flag for Intl checks.
-The isolated `test_dateTimeFormat()`, `test_numberFormat()`, `test_collator()`
-and `test_listFormat()` functions all pass. BloodJS enables Intl by default. Across 16
+The isolated `test_dateTimeFormat()`, `test_numberFormat()`, `test_collator()`,
+`test_listFormat()` and `test_relativeTimeFormat()` functions all pass.
+BloodJS enables Intl by default. Across 16
 locales the [date and list comparison](tests/intl.js) checks 768 dates and
 864 lists. The [number comparison](tests/intl_number.js) checks 1,920 formatted
 values and 192 part arrays, plus BigInt, decimal strings, resolved options
@@ -53,6 +54,12 @@ comparisons and 135 `localeCompare` calls across nine locale tags. The
 [Unicode check](generate_unicode.py) compares each of 1,585 case fold
 mappings against QuickJS. Both engines accept `numeric: true` but still
 sort digit strings lexically, so "10" sorts before "2".
+
+The [relative time comparison](tests/intl_relative.js) checks 6,048
+formatted values and 420 part arrays across 14 locale tags, plus numbering
+system overrides and invalid inputs. Like the bundled QuickJS,
+`formatToParts` omits non-ASCII digit runs even when `format` displays
+them. Joining the parts can therefore lose digits.
 
 The bundled QuickJS applies an explicit maximum fraction digit count to
 rounding and an explicit minimum to padding even if the minimum exceeds the
@@ -76,15 +83,15 @@ JavaScript behavior that matches QuickJS.
 | [test_builtin.js](../tests/test_builtin.js) | Passed with `--std --max-steps 16000000` |
 | [test_closure.js](../tests/test_closure.js) | Passed |
 | [test_loop.js](../tests/test_loop.js) | Passed |
-| [test_intl.js](../tests/test_intl.js) | `new Intl.RelativeTimeFormat(…)` fails at byte 14523 |
+| [test_intl.js](../tests/test_intl.js) | `new Intl.PluralRules("en")` fails at byte 16742 |
 
-The full Intl file stops at the first relative time assertion.
+The full Intl file stops at the first plural rules assertion.
 
 ## Roadmap
 
-1. **Pass all six upstream files.** Next implement `Intl.RelativeTimeFormat` and
+1. **Pass all six upstream files.** Next implement `Intl.PluralRules` and
    rerun the upstream internationalization suite. Other missing Intl
-   constructors include PluralRules, Locale,
+   constructors include Locale,
    Segmenter, DisplayNames and DurationFormat.
 2. Establish a Test262 baseline. Record the suite revision, enabled features,
    passes, failures, skips and timeouts so future runs are comparable.

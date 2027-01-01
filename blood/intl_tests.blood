@@ -69,3 +69,23 @@ test "Intl Collator charges normalization to the instruction limit" {
     let result = try JS_Eval(mut ctx,"cmp(word,word)")
     assert result is .Err(err) && err.fatal && err.message == "Normalization work limit"
 }
+
+test "Intl relative time distinguishes signed zero and automatic phrases" {
+    assert evaluate("let f=new Intl.RelativeTimeFormat('en');[f.format(-0,'days'),f.format(0,'day')].join()")? == "0 days ago,in 0 days"
+    assert evaluate("new Intl.RelativeTimeFormat('de',{numeric:'auto'}).format(-1,'week')")? == "letzte Woche"
+    assert evaluate("new Intl.RelativeTimeFormat('en',{numeric:'auto'}).formatToParts(-0,'day')[0].value")? == "today"
+}
+
+test "Intl relative time selects Polish plurals before rounding" {
+    assert evaluate("let f=new Intl.RelativeTimeFormat('pl');[1,12,22,1.0001].map(n=>f.format(n,'year')).join()")? == "za 1 rok,za 12 lat,za 22 lata,za 1 roku"
+}
+
+test "Intl relative time reads options once and coerces value before unit" {
+    assert evaluate("let s='',f=new Intl.RelativeTimeFormat('en',{get numeric(){s+='n';return 'auto'}});f.format({valueOf(){s+='v';return 1}},{toString(){s+='u';return 'day'}});s")? == "nvu"
+    assert evaluate("let f=new Intl.RelativeTimeFormat('en');try{f.format(Infinity,{toString(){throw 1}})}catch(e){e instanceof RangeError}")? == "true"
+}
+
+test "Intl relative time keeps units on number parts and respects numbering overrides" {
+    assert evaluate("let p=new Intl.RelativeTimeFormat('en').formatToParts(1234.5,'months');p.every(x=>x.type==='literal'?!('unit' in x):x.unit==='month')")? == "true"
+    assert evaluate("let f=new Intl.RelativeTimeFormat('en-u-nu-arab',{numberingSystem:'latn'});f.resolvedOptions().locale==='en'&&f.format(2,'hours')==='in 2 hours'")? == "true"
+}

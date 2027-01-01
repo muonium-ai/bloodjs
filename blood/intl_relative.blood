@@ -1,0 +1,104 @@
+namespace bloodjs
+
+fn JSContext.relative_options(mut ctx: JSContext, mut opts: IntlOptions, input: JSValue, depth: u64, at: u64) fails { JsError } {
+    let tags = std.text.split(opts.locale,"-")
+    let i = 0u64
+    while i < tags.len() && tags[i].len() > 1 { i += 1 }
+    opts.locale = std.text.join(tags.slice(0,i),"-")
+    let extension = ""
+    if i < tags.len() && tags[i] == "u" {
+        i += 1
+        while i+1 < tags.len() && tags[i].len() > 1 {
+            if tags[i] == "nu" && !relative_digits(tags[i+1]).is_empty() { extension = tags[i+1].clone(); break }
+            i += 1
+        }
+    }
+    let _matcher = ctx.intl_option(input,"localeMatcher","lookup|best fit","best fit",depth,at)?
+    let system = if extension.is_empty() { "latn" } else { extension.clone() }
+    if !(input is .Undefined) {
+        let value = ctx.read_member(input,"numberingSystem",depth,at)?
+        if !(value is .Undefined) {
+            let name = ctx.implicit_string(value,depth,at)?
+            for segment in std.text.split(name,"-") {
+                if segment.len() < 3 || segment.len() > 8 { fail intl_range("Invalid numbering system",at) }
+                for j in 0..segment.len() {
+                    if !std.text.is_ascii_alnum(segment.byte(j)) { fail intl_range("Invalid numbering system",at) }
+                }
+            }
+            if !relative_digits(name).is_empty() { system = name.clone() }
+        }
+    }
+    let locale = if system == extension { "${opts.locale}-u-nu-$system" } else { opts.locale.clone() }
+    opts.fields.insert("locale",locale)
+    opts.fields.insert("style",ctx.intl_option(input,"style","long|short|narrow","long",depth,at)?)
+    opts.fields.insert("numeric",ctx.intl_option(input,"numeric","always|auto","always",depth,at)?)
+    opts.fields.insert("numberingSystem",system)
+}
+
+// Each plural category has a past and future pattern. QuickJS uses a
+// separate few/many distinction only for Polish relative time.
+fn relative_category(language: str, n: f64) -> u64 {
+    if n == 1.0 { return 0 }
+    if language != "pl" || n != std.f64.trunc(n) || n > 2147483647.0 { return 1 }
+    let k = n.to_u64()
+    if k%10 >= 2 && k%10 <= 4 && (k%100 < 12 || k%100 > 14) { return 2 }
+    3
+}
+
+fn IntlOptions.relative_number(opts: IntlOptions, n: f64, language: str) -> Vec<IntlPart> {
+    let separators = relative_separators(opts.locale)
+    if separators.is_empty() { separators = relative_separators(language) }
+    if separators.is_empty() { separators = relative_separators("en") }
+    let symbols = std.text.split(separators,"|")
+    let format = IntlOptions { brand: "Intl.NumberFormat", locale: opts.locale.clone() }
+    format.fields.insert("notation","standard")
+    format.fields.insert("useGrouping",if language == "pl" { "min2" } else { "auto" })
+    let d = if n == 0.0 { DecimalDigits { digits: "0", exponent: 0 } } else { shortest_decimal(n) }
+    let items: Vec<IntlPart> = []
+    format.add_magnitude(mut items,intl_round(d,d.exponent+4),symbols)
+    items
+}
+
+fn JSContext.intl_relative(mut ctx: JSContext, opts: IntlOptions, input: JSValue, raw_unit: JSValue, parts: bool, depth: u64, at: u64) -> JSValue fails { JsError } {
+    let value = number(ctx.numeric_argument(input,depth,at)?)
+    if !std.f64.is_finite(value) { fail intl_range("Invalid relative time",at) }
+    let unit = ctx.implicit_string(raw_unit,depth,at)?
+    if unit.ends_with("s") { unit = unit[0..unit.len()-1].clone() }
+    let language = std.text.split(opts.locale,"-")[0].clone()
+    let style = opts.field("style")
+    let patterns = relative_patterns(language,"$style.$unit")
+    if patterns.is_empty() {
+        // Only English itself uses the special single-letter narrow forms.
+        let width = if style == "narrow" { "short" } else { style.clone() }
+        patterns = relative_patterns("en","$width.$unit")
+    }
+    if patterns.is_empty() { fail intl_range("Invalid relative time unit",at) }
+    let row = std.text.split(patterns,"|")
+    let items: Vec<IntlPart> = []
+    if opts.field("numeric") == "auto" && (value == -1.0 || value == 0.0 || value == 1.0) {
+        let word = row[(value+1.0).to_u64()]
+        if !word.is_empty() {
+            items.push(IntlPart { label: "literal", value: string(word) })
+            return ctx.intl_result(items,parts,at)?
+        }
+    }
+    let n = std.f64.abs(value)
+    let past = std.f64.to_bits(value) >= 9223372036854775808u64
+    let index = 3+2*relative_category(language,n)+(if past { 0u64 } else { 1u64 })
+    let pattern = std.text.split(row[index],"#")
+    if !pattern[0].is_empty() { items.push(IntlPart { label: "literal", value: string(pattern[0]) }) }
+    let digits = std.text.split(relative_digits(opts.field("numberingSystem")),"|")
+    for item in opts.relative_number(n,language) {
+        let text = JS_ToString(item.value)
+        if digits[0] != "0" && (item.label == "integer" || item.label == "fraction") {
+            // The reference parts scanner recognizes only ASCII digit runs.
+            if parts { continue }
+            let localized = ""
+            for j in 0..text.len() { localized.push(digits[(text.byte(j)-48).to_u64()]) }
+            text = localized.clone()
+        }
+        items.push(IntlPart { label: item.label.clone(), value: string(text), unit: unit.clone() })
+    }
+    items.push(IntlPart { label: "literal", value: string(pattern[1]) })
+    ctx.intl_result(items,parts,at)?
+}
