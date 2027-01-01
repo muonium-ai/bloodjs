@@ -5,7 +5,8 @@ fn JSContext.init_regex(mut ctx: JSContext) {
     ctx.regex_proto = ctx.store_object(Object { array: false, prototype: OBJECT_PROTO })
     ctx.scopes[0].vars.insert("RegExp",.Native { name: "RegExp" })
     ctx.heap[ctx.regex_ctor].fields.insert("prototype",.Object { id: ctx.regex_proto })
-    for key in ["source","flags","hasIndices","global","sticky","unicode","multiline","dotAll","ignoreCase"] {
+    ctx.init_regex_history()
+    for key in ["source","flags","hasIndices","global","sticky","unicode","unicodeSets","multiline","dotAll","ignoreCase"] {
         ctx.heap[ctx.regex_proto].fields.insert(key.clone(),.Undefined)
     }
     ctx.heap[ctx.regex_proto].fields.insert("constructor",.Native { name: "RegExp" })
@@ -64,6 +65,7 @@ fn Pattern.property(re: Pattern, key: str) -> JSValue {
         "hasIndices" => boolean(re.flags.contains("d"))
         "global" => boolean(re.flags.contains("g"))
         "sticky" => boolean(re.flags.contains("y"))
+        "unicodeSets" => boolean(re.sets)
         "unicode" => boolean(re.flags.contains("u"))
         "multiline" => boolean(re.multiline)
         "dotAll" => boolean(re.dot_all)
@@ -136,13 +138,14 @@ fn JSContext.regex_call(mut ctx: JSContext, receiver: JSValue, name: str, args: 
     let indexed = sticky || re.flags.contains("g")
     let start = 0u64
     if indexed {
-        start = input.start_offset(JS_GetProperty(ctx,receiver,"lastIndex"),re.flags.contains("u"))
+        start = input.start_offset(JS_GetProperty(ctx,receiver,"lastIndex"),re.unicode)
     }
     let hit = re.search(input,start,sticky,mut ctx.remaining,at)?
     if indexed {
         let end = if hit is .Some(spans) { input.units[spans[0].end] } else { 0u64 }
         ctx.heap[id].fields.insert("lastIndex",num(end.to_f64()))
     }
+    if hit is .Some(spans) { ctx.record_regex(input,spans) }
     if name == "regexTest" { return boolean(hit.is_some()) }
     if hit is .Some(spans) {
         let names = re.names.clone()

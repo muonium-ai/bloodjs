@@ -142,14 +142,16 @@ upstream failures and the next milestones.
 
 After building both engines, run `python3 blood/generate_unicode.py --check`
 to verify the generated tables and compare normalization and case conversion
-for all mapping keys and Hangul syllables. Run it without `--check` to
+for all mapping keys and Hangul syllables. The check also compares every
+generated RegExp property alias on sample text. Run it without `--check` to
 regenerate [the tables](blood/unicode_data.blood) after updating QuickJS's
 `libunicode-table.h`. Only the generator needs a C compiler.
 
 Both comparison targets build development BloodJS and C QuickJS and use
 Python 3 to compare output and final values. Module fixtures and
 `examples/hello_module.js` run with `-m` on both engines and compare output.
-Both also run the full `test_typed_array` function from this checkout’s
+Both also run the full `test_typed_array`, `test_date`, `test_symbol`,
+`test_array_iterator` and `test_regexp` functions from this checkout’s
 `tests/test_builtin.js` with its assertion helpers. Override the sibling checkout
 with `MUON_JS=/path/to/muon-js`. The [comparison runner](blood/compare.py)
 reads literal test cases from the Rust project's shell script. It needs
@@ -266,11 +268,16 @@ its usual settings. To compare an existing release build, run
   cycle detection. Parsing treats `__proto__` as an ordinary data key.
 - The [regular expression compiler](blood/regexp.blood) and
   [matcher](blood/regexp_vm.blood) implement literals, `RegExp`, `exec`,
-  `test`, `lastIndex`, and the `d`, `g`, `i`, `m`, `s`, `u`, `y` flags. Patterns
+  `test`, `lastIndex`, and the `d`, `g`, `i`, `m`, `s`, `u`, `v`, `y` flags. Patterns
   support character classes, anchors, word boundaries, alternation, greedy
   and lazy quantifiers, numbered and named captures and backreferences,
   and positive and negative lookahead and lookbehind. The `d` flag adds
   UTF-16 start and end offsets in `indices` and `indices.groups`.
+  Successful matches update legacy properties such as `RegExp.$1` and `RegExp.input`.
+- [Unicode property escapes](blood/regexp_unicode.blood) support `\p{…}` and
+  `\P{…}` for general categories, binary character properties, scripts and script
+  extensions. [Unicode sets](blood/regexp_sets.blood) in `v` mode support nested
+  classes, intersection (`&&`), subtraction (`--`) and strings such as `[\q{ab|cd}]`.
 - [String matching](blood/regexp_string.blood) includes `match`, `search`,
   `replace`, `replaceAll` and regex separators for `split`. Replacements
   accept functions or strings with capture and context substitutions.
@@ -429,8 +436,9 @@ with `JS_ToString` replaces them with U+FFFD. JSON parsing, property keys
 and regular expressions still rely on Unicode scalar strings.
 
 The regex engine matches Unicode scalars and reports UTF-16 offsets.
-Without `u`, this differs from JavaScript when a match would split a
-surrogate pair. Unicode property escapes and the `v` flag are unsupported.
+Without `u` or `v`, this differs from JavaScript when a match would split a
+surrogate pair. Unicode properties of strings such as `RGI_Emoji` are unsupported.
+Nested `v` classes are limited to 64 levels.
 Capture names use Unicode identifier properties and must be unique across
 alternatives. Literal detection uses the previous
 token and can misclassify a slash after a control statement. Patterns

@@ -34,6 +34,7 @@ fn JSContext.pattern_string(mut ctx: JSContext, text: str, name: str, args: Vec<
     if name == "split" { return ctx.regex_split(input,re,replacement,at)? }
     if name == "search" {
         if re.search(input,0,sticky,mut ctx.remaining,at)? is .Some(hit) {
+            ctx.record_regex(input,hit)
             return num(input.units[hit[0].start].to_f64())
         }
         return num(-1.0)
@@ -41,7 +42,7 @@ fn JSContext.pattern_string(mut ctx: JSContext, text: str, name: str, args: Vec<
     let matches: Vec<Vec<RxSpan>> = []
     let start = 0u64
     if supplied && sticky && !global {
-        start = input.start_offset(JS_GetProperty(ctx,arg,"lastIndex"),re.flags.contains("u"))
+        start = input.start_offset(JS_GetProperty(ctx,arg,"lastIndex"),re.unicode)
     }
     // Complete the search before invoking replacement callbacks, since
     // callbacks may themselves execute or mutate the same RegExp.
@@ -52,6 +53,7 @@ fn JSContext.pattern_string(mut ctx: JSContext, text: str, name: str, args: Vec<
         matches.push(hit)
         if !global { break }
     }
+    if supplied && !matches.is_empty() { ctx.record_regex(input,matches[matches.len()-1]) }
     if supplied && (global || sticky) {
         let end = if global || matches.is_empty() { 0u64 } else { input.units[matches[0][0].end] }
         ctx.heap[id].fields.insert("lastIndex",num(end.to_f64()))
@@ -144,12 +146,13 @@ fn JSContext.regex_split(mut ctx: JSContext, input: RxInput, re: Pattern, limit:
     }
     if max == 0 { return array }
     let size = input.chars.len()
-    if size == 0 && re.search(input,0,true,mut ctx.remaining,at)?.is_some() { return array }
+    if size == 0 && re.search(input,0,true,mut ctx.remaining,at)? is .Some(hit) { ctx.record_regex(input,hit); return array }
     let last = 0u64
     let i = 0u64
     let count = 0u64
     while i < size {
         let .Some(hit) = re.search(input,i,true,mut ctx.remaining,at)? else { i += 1; continue }
+        ctx.record_regex(input,hit)
         if hit[0].end == last { i += 1; continue }
         let _ok = JS_SetProperty(mut ctx,array,"$count",string(input.slice(last,i)))
         count += 1

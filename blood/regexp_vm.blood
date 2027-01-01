@@ -35,36 +35,6 @@ fn rx_word(c: u32) -> bool {
     (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
 }
 fn rx_line(c: u32) -> bool { c == 10 || c == 13 || c == 8232 || c == 8233 }
-fn rx_fold(c: u32) -> u32 {
-    if std.text.Char.check(c) is .Some(ch) { return std.text.fold_char(ch) }
-    c
-}
-fn rx_equal(a: u32, b: u32, fold: bool) -> bool {
-    a == b || (fold && rx_fold(a) == rx_fold(b))
-}
-
-fn rx_part_matches(part: RxPart, c: u32, fold: bool) -> bool {
-    match part {
-        .Range { low, high } => {
-            if low <= c && c <= high { return true }
-            if !fold { return false }
-            if low == high { return rx_equal(low,c,true) }
-            let .Some(ch) = std.text.Char.check(c) else { return false }
-            let upper = std.text.upper_char(ch)
-            let lower = std.text.lower_char(ch)
-            (low <= upper && upper <= high) || (low <= lower && lower <= high)
-        }
-        .Category { code } => {
-            let found = match code {
-                100 | 68 => c >= 48 && c <= 57
-                119 | 87 => rx_word(c)
-                _ => c == 65279 || (std.text.Char.check(c) is .Some(ch) && std.text.is_whitespace(ch))
-            }
-            found == (code >= 97)
-        }
-    }
-}
-
 @derive(Copy)
 struct RxSpan { start: u64 = std.u64.MAX, end: u64 = std.u64.MAX }
 @derive(Copy)
@@ -166,20 +136,37 @@ fn Pattern.run(re: Pattern, s: RxInput, move st: RxState, stop: u64, backward: b
                 .Start => { failed = pos != 0 && !(re.multiline && rx_line(s.chars[pos-1])) }
                 .End => { failed = pos != size && !(re.multiline && rx_line(s.chars[pos])) }
                 .Boundary { negative } => {
-                    let before = pos > 0 && rx_word(s.chars[pos-1])
-                    let after = pos < size && rx_word(s.chars[pos])
+                    let before = pos > 0 && re.word(s.chars[pos-1])
+                    let after = pos < size && re.word(s.chars[pos])
                     failed = (before != after) == negative
+                }
+                .UnicodeSet { set } => {
+                    // Prefer the longest string and retain shorter matches
+                    // as backtracking choices, including the empty string.
+                    failed = true
+                    let previous = std.u64.MAX
+                    for length in set.lengths {
+                        if length == previous { continue }
+                        previous = length
+                        if (backward && pos < length) || (!backward && size-pos < length) { break }
+                        let base = if backward { pos-length } else { pos }
+                        if re.set_match(set,s,base,length,mut fuel,at)? {
+                            if !failed { st.save(mut choices,mut fuel,at)? }
+                            failed = false
+                            st.pos = if backward { base } else { pos+length }
+                        }
+                    }
                 }
                 .Char { .. } | .Any | .Set { .. } => {
                     if (backward && pos == 0) || (!backward && pos == size) { break }
                     let ch = s.chars[if backward { pos-1 } else { pos }]
                     failed = match re.code[pc].op {
-                        .Char { c } => !rx_equal(ch,c,re.ignore_case)
+                        .Char { c } => !re.rx_equal(ch,c)
                         .Any => !re.dot_all && rx_line(ch)
                         .Set { parts, negative } => {
                             let found = for part in parts {
                                 rx_charge(mut fuel,1,at)?
-                                if rx_part_matches(part,ch,re.ignore_case) { break true }
+                                if re.part_matches(part,ch) { break true }
                             } else { false }
                             found == negative
                         }
@@ -196,7 +183,7 @@ fn Pattern.run(re: Pattern, s: RxInput, move st: RxState, stop: u64, backward: b
                         if (backward && pos < len) || (!backward && size-pos < len) { break }
                         let base = if backward { pos-len } else { pos }
                         for i in 0..len {
-                            if !rx_equal(s.chars[span.start+i],s.chars[base+i],re.ignore_case) {
+                            if !re.rx_equal(s.chars[span.start+i],s.chars[base+i]) {
                                 failed = true
                                 break
                             }

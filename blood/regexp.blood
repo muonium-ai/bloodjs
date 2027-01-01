@@ -6,6 +6,7 @@ namespace bloodjs
 enum RxPart {
     Range { low: u32, high: u32 }
     Category { code: u32 }
+    Property { start: u64, count: u64, negative: bool }
 }
 
 @derive(Copy)
@@ -14,6 +15,7 @@ enum RxLook { None, Ahead, NotAhead, Behind, NotBehind }
 fn RxLook.backward(look: RxLook) -> bool { look is .Behind || look is .NotBehind }
 
 enum RxOp {
+    UnicodeSet { set: RxSet },
     Char { c: u32 }, Any, Set { parts: Vec<RxPart>, negative: bool },
     Start, End, Boundary { negative: bool }, Reference { index: u64 },
     Open { capture: u64, look: RxLook }, Close { capture: u64 },
@@ -34,6 +36,8 @@ struct RxInst {
 struct Pattern {
     source: str
     flags: str
+    sets: bool = false
+    unicode: bool = false
     ignore_case: bool
     multiline: bool
     dot_all: bool
@@ -43,7 +47,7 @@ struct Pattern {
 }
 
 struct RxGroup { backward: bool = false, start: u64, choice: u64, exits: Vec<u64> = [], capture: u64 }
-struct RxParser { unicode: bool, s: str, i: u64 = 0, at: u64 }
+struct RxParser { sets: bool = false, unicode: bool, s: str, i: u64 = 0, at: u64 }
 
 fn rx_error(at: u64) -> JsError {
     JsError { category: "SyntaxError", message: "Invalid regular expression", offset: at }
@@ -112,7 +116,7 @@ fn RxParser.part(mut p: RxParser) -> RxPart fails { JsError } {
             rx_char(value)
         }
         112 | 80 => {
-            if p.unicode { fail rx_error(p.at) }
+            if p.unicode { return p.property_escape(c == 80)? }
             rx_char(c)
         }
         _ => rx_char(c)
@@ -124,6 +128,12 @@ fn RxParser.atom(mut p: RxParser) -> RxOp fails { JsError } {
     if p.eat(36) { return .End }
     if p.eat(46) { return .Any }
     if p.eat(91) {
+        if p.sets {
+            let set = RxSet {}
+            let _strings = p.set_expression(mut set,0)?
+            set.lengths.sort()
+            return .UnicodeSet { set }
+        }
         let negative = p.eat(94)
         let parts: Vec<RxPart> = []
         while !p.eat(93) {
@@ -228,12 +238,15 @@ fn has_named_capture(source: str) -> bool {
 
 fn compile_pattern(source: str, flags: str, at: u64) -> Pattern fails { JsError } {
     let canonical = ""
-    for flag in ["d","g","i","m","s","u","y"] {
+    for flag in ["d","g","i","m","s","u","v","y"] {
         if flags.contains(flag) { canonical.push(flag) }
     }
     if canonical.len() != flags.len() { fail rx_error(at) }
-    let re = Pattern { source: source.clone(), flags: canonical, ignore_case: flags.contains("i"), multiline: flags.contains("m"), dot_all: flags.contains("s") }
-    let p = RxParser { unicode: flags.contains("u"), s: source.clone(), at }
+    let sets = flags.contains("v")
+    if sets && flags.contains("u") { fail rx_error(at) }
+    let unicode = sets || flags.contains("u")
+    let re = Pattern { source: source.clone(), flags: canonical, sets, unicode, ignore_case: flags.contains("i"), multiline: flags.contains("m"), dot_all: flags.contains("s") }
+    let p = RxParser { sets, unicode, s: source.clone(), at }
     let named_refs = p.unicode || has_named_capture(source)
     let refs: Vec<(u64,str)> = []
     let groups: Vec<RxGroup> = []

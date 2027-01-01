@@ -1,0 +1,109 @@
+namespace bloodjs
+
+// Each ten-byte index record points at an alias and a slice of the shared
+// interval table. Resolve aliases at compile time, never in the match loop.
+fn rx_property_index(key: str) -> u64 {
+    let lo = 0u64
+    let hi = UC_RX_INDEX.len()/10
+    while lo < hi {
+        let mid = (lo+hi)/2
+        let offset = mid*10
+        let start = uc_read(UC_RX_INDEX,offset,3)
+        let size = uc_read(UC_RX_INDEX,offset+3,1)
+        let name = UC_RX_NAMES[start..start+size]
+        if name == key { return offset }
+        if name < key { lo = mid+1 } else { hi = mid }
+    }
+    UC_RX_INDEX.len()
+}
+
+fn RxParser.property_name(mut p: RxParser) -> str fails { JsError } {
+    let start = p.i
+    while std.text.is_ascii_alpha(p.peek()) || digit(p.peek()) || p.peek() == 95 { p.i += 1 }
+    if p.i == start || p.i-start > 63 { fail rx_error(p.at) }
+    p.s[start..p.i].clone()
+}
+
+fn RxParser.property_escape(mut p: RxParser, negative: bool) -> RxPart fails { JsError } {
+    if !p.eat(123) { fail rx_error(p.at) }
+    let name = p.property_name()?
+    let offset = if p.eat(61) {
+        let value = p.property_name()?
+        match name {
+            "General_Category" | "gc" => rx_property_index("G$value")
+            "Script" | "sc" => rx_property_index("S$value")
+            "Script_Extensions" | "scx" => rx_property_index("X$value")
+            _ => { fail rx_error(p.at) }
+        }
+    } else {
+        let category = rx_property_index("G$name")
+        if category == UC_RX_INDEX.len() { rx_property_index("B$name") } else { category }
+    }
+    if !p.eat(125) || offset == UC_RX_INDEX.len() { fail rx_error(p.at) }
+    let start = uc_read(UC_RX_INDEX,offset+4,3)
+    let count = uc_read(UC_RX_INDEX,offset+7,3)
+    .Property { start, count, negative }
+}
+
+// The points alternate inclusive starts and exclusive ends.
+fn rx_in_property(start: u64, count: u64, c: u32) -> bool {
+    let lo = 0u64
+    let hi = count
+    while lo < hi {
+        let mid = (lo+hi)/2
+        if uc_read(UC_RX_POINTS,(start+mid)*4,4) <= c.to_u64() { lo = mid+1 }
+        else { hi = mid }
+    }
+    lo%2 == 1
+}
+
+// The generated cycles include exceptional folds, e.g. both forms of
+// lowercase sigma. Legacy /i and Unicode /iu have different equivalences.
+fn Pattern.fold_next(re: Pattern, c: u32) -> u32 {
+    if !re.ignore_case { return c }
+    let table = if re.unicode { UC_RX_UNICODE } else { UC_RX_LEGACY }
+    let next = uc_lookup(table,c.to_u64(),4,8)
+    if next == 0 { c } else { next.to_u32() }
+}
+
+fn Pattern.rx_equal(re: Pattern, a: u32, b: u32) -> bool {
+    if a == b { return true }
+    let c = re.fold_next(a)
+    while c != a {
+        if c == b { return true }
+        c = re.fold_next(c)
+    }
+    false
+}
+
+fn Pattern.word(re: Pattern, c: u32) -> bool {
+    rx_word(c) || (re.unicode && re.ignore_case && (c == 0x017f || c == 0x212a))
+}
+
+fn Pattern.part_matches(re: Pattern, part: RxPart, c: u32) -> bool {
+    if part is .Category { code } {
+        let found = match code {
+            100 | 68 => c >= 48 && c <= 57
+            119 | 87 => re.word(c)
+            _ => c == 65279 || (std.text.Char.check(c) is .Some(ch) && std.text.is_whitespace(ch))
+        }
+        return found == (code >= 97)
+    }
+    // In u mode complement a property before folding. A negated bracket
+    // class instead complements the final union in the VM.
+    // In v mode, complement only after folding the positive property.
+    let invert = re.sets && part is .Property { negative: true, .. }
+    let point = c
+    while true {
+        match part {
+            .Range { low, high } => { if low <= point && point <= high { return true } }
+            .Property { start, count, negative } => {
+                if rx_in_property(start,count,point) != (negative && !invert) { return !invert }
+            }
+            _ => {}
+        }
+        point = re.fold_next(point)
+        if point == c { break }
+    }
+    invert
+}

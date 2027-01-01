@@ -1,0 +1,49 @@
+namespace bloodjs
+
+// Keep input writable independently of the text behind the captures.
+// Byte spans allow the context properties to be sliced only when read.
+struct RegexHistory {
+    input: str = ""
+    text: str = ""
+    spans: Vec<RxSpan> = []
+}
+
+fn JSContext.init_regex_history(mut ctx: JSContext) {
+    let dollar = "$"
+    for key in ["input","${dollar}_","lastMatch","$&","lastParen","$+","leftContext","$`","rightContext","$'","$1","$2","$3","$4","$5","$6","$7","$8","$9"] {
+        ctx.accessor(ctx.regex_ctor,key,true,.Native { name: "rxGet$key" })
+        if key == "input" || key == "${dollar}_" {
+            ctx.accessor(ctx.regex_ctor,key,false,.Native { name: "rxInput" })
+        }
+        let _hidden = ctx.heap[ctx.regex_ctor].hidden.insert(key.clone())
+    }
+}
+
+fn JSContext.record_regex(mut ctx: JSContext, input: RxInput, spans: Vec<RxSpan>) {
+    let history = RegexHistory { input: input.text.clone(), text: input.text.clone() }
+    for span in spans {
+        if span.end == std.u64.MAX { history.spans.push(RxSpan { start: 0, end: 0 }) }
+        else { history.spans.push(RxSpan { start: input.bytes[span.start], end: input.bytes[span.end] }) }
+    }
+    ctx.regex_history = history
+}
+
+fn RegexHistory.get(history: RegexHistory, key: str) -> JSValue {
+    let dollar = "$"
+    if key == "input" || key == "${dollar}_" { return string(history.input) }
+    if history.spans.is_empty() { return string("") }
+    let whole = history.spans[0]
+    let index = match key {
+        "lastMatch" | "$&" => 0u64
+        "lastParen" | "$+" => {
+            if history.spans.len() == 1 { return string("") }
+            history.spans.len()-1
+        }
+        "leftContext" | "$`" => { return string(history.text[0..whole.start].clone()) }
+        "rightContext" | "$'" => { return string(history.text[whole.end..history.text.len()].clone()) }
+        _ => (key.byte(1)-48).to_u64()
+    }
+    if index >= history.spans.len() { return string("") }
+    let span = history.spans[index]
+    string(history.text[span.start..span.end].clone())
+}

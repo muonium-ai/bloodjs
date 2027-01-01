@@ -113,6 +113,7 @@ pub struct JSContext {
     raw_fn: u64 = 0
     date_ctor: u64 = 0
     date_proto: u64 = 0
+    regex_history: RegexHistory = RegexHistory {}
     regex_ctor: u64 = 0
     regex_proto: u64 = 0
     heap: Vec<Object> = []

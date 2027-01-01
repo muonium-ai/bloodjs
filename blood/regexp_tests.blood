@@ -108,3 +108,40 @@ test "incomplete brace repeats are literal only in legacy mode" {
     assert evaluate("/a{1+/.exec('a{11')[0]")? == "a{11"
     assert (try evaluate("/a{1+/u")).is_err()
 }
+
+test "Unicode properties support category and script aliases" {
+    assert evaluate("/^\\p{Letter}\\p{gc=Nd}\\p{Emoji}$/u.test('漢٢😺')")? == "true"
+    assert evaluate("/\\p{Script=Greek}/u.test('Ω') && /\\p{scx=Hira}/u.test('ー') && /\\P{sc=Hira}/u.test('ー')")? == "true"
+    assert evaluate("'a1Ω3'.replace(/[\\p{L}]/gu,'!')")? == "!1!3"
+    assert evaluate("/\\p{ASCII}/.test('p{ASCII}')")? == "true"
+}
+
+test "Unicode folding distinguishes complemented properties and classes" {
+    assert evaluate("['aA1'.replace(/\\P{Lower}/giu,'x'),'aA1'.replace(/\\P{Lower}/gvi,'x'),'aA1'.replace(/[^\\p{Lower}]/giu,'x')].join()")? == "xxx,aAx,aAx"
+    assert evaluate("/^\\b\\w+\\b$/iu.test('ſK') && !/k/i.test('K') && /(σ)\\1/iu.test('Σς')")? == "true"
+}
+
+test "Unicode set operations nest and preserve UTF-16 indices" {
+    assert evaluate("'ab2Ω'.replace(/[[\\p{L}&&\\p{ASCII}]--A]/giv,'X')")? == "aX2Ω"
+    assert evaluate("let r=/[😺]/yvdg;r.lastIndex=1;[r.unicode,r.unicodeSets,r.flags,r.exec('😺').indices[0]].join()")? == "false,true,dgvy,0,2"
+}
+
+test "Unicode string sets prefer longer alternatives and backtrack" {
+    assert evaluate("/[\\q{a|abc|ab}]/v.exec('abcd')[0]")? == "abc"
+    assert evaluate("/[\\q{abc|a}]bc/v.exec('abc')[0]")? == "abc"
+    assert evaluate("(/(?<=[\\q{AB|cd}])!/iv).test('ab!')")? == "true"
+    assert evaluate("'abCD'.replace(/[\\q{ab|cd}--\\q{AB}]/giv,'X')")? == "abX"
+    assert evaluate("/[\\q{|x}]y/v.test('y')")? == "true"
+}
+
+test "invalid property names and Unicode set syntax are rejected" {
+    for src in ["/\\p{letter}/u","/\\P{Greek}/u","/\\p{gc=Emoji}/u","/\\p{sc=}/u","/a/uv","/a/vv","/[a&&b--c]/v","/[a--]/v","/[a-z&&b]/v","/[^\\q{ab}]/v","/[a-]/v"] {
+        assert (try evaluate(src)).is_err()
+    }
+}
+
+test "legacy RegExp history retains captures across misses and input writes" {
+    let dollar = "$"
+    assert evaluate("/a(b)c/.test('😺abc!');/x/.test('');RegExp.input=12;[RegExp.${dollar}_,RegExp.lastMatch,RegExp.lastParen,RegExp.leftContext,RegExp.rightContext,RegExp.$1,RegExp.$2].join()")? == "12,abc,b,😺,!,b,"
+    assert evaluate("'abc'.replace(/(.)/g,'x');RegExp.$1")? == "c"
+}

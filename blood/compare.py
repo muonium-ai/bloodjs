@@ -61,7 +61,7 @@ def upstream_case(directory, suite, name):
 
 def cases():
     with tempfile.TemporaryDirectory() as tmp:
-        for name in ("test_typed_array", "test_date", "test_symbol", "test_array_iterator"):
+        for name in ("test_typed_array", "test_date", "test_symbol", "test_array_iterator", "test_regexp"):
             yield upstream_case(Path(tmp), "builtin", name)
         for name in (
             "test_template", "test_template_skip", "test_template_tostring_order",

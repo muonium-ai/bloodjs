@@ -581,6 +581,13 @@ fn JSContext.invoke_native(mut ctx: JSContext, name: str, receiver: JSValue, arg
     if name.starts_with("Map.") || name.starts_with("Set.") || name.starts_with("WeakMap.") || name.starts_with("WeakSet.") {
         return ctx.collection_method(name,receiver,args,depth,at)?
     }
+    if name.starts_with("rxGet") { return ctx.regex_history.get(name[5..name.len()].clone()) }
+    if name == "rxInput" {
+        let v = ctx.primitive(args.get_cloned(0) ?? JSValue.Undefined,true,depth,at)?
+        if v is .Symbol { .. } { fail symbol_error(at) }
+        ctx.regex_history.input = JS_ToString(v)
+        return .Undefined
+    }
     if ctx.error_ctors.contains(name) { return ctx.error_constructor(name,args,depth,at)? }
     match name {
     "Map" | "Set" | "WeakMap" | "WeakSet" => {

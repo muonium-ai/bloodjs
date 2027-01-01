@@ -1,0 +1,134 @@
+namespace bloodjs
+
+// Postfix set expressions keep nested brackets off the matcher call stack.
+enum SetStep { Scalar { part: RxPart }, Text { chars: Vec<u32> }, Empty, Union, Intersect, Subtract, Invert }
+struct RxSet {
+    steps: Vec<SetStep> = []
+    lengths: Vec<u64> = [1]
+}
+
+fn RxParser.set_part(mut p: RxParser) -> RxPart fails { JsError } {
+    let c = p.peek()
+    match c {
+        40 | 41 | 45 | 47 | 91 | 93 | 123 | 124 | 125 => { fail rx_error(p.at) }
+        33 | 35 | 36 | 37 | 38 | 42 | 43 | 44 | 46 | 58 | 59 | 60 | 61 | 62 | 63 | 64 | 94 | 96 | 126 => {
+            if byte_at(p.s,p.i+1) == c { fail rx_error(p.at) }
+        }
+        _ => {}
+    }
+    p.part()?
+}
+
+fn RxParser.set_strings(mut p: RxParser, mut set: RxSet) -> bool fails { JsError } {
+    p.i += 2
+    if !p.eat(123) { fail rx_error(p.at) }
+    let strings = false
+    let first = true
+    while true {
+        let chars: Vec<u32> = []
+        while p.peek() != 124 && p.peek() != 125 {
+            let .Range { low, .. } = p.set_part()? else { fail rx_error(p.at) }
+            chars.push(low)
+        }
+        if chars.len() != 1 {
+            strings = true
+            set.lengths.push(chars.len())
+        }
+        set.steps.push(.Text { chars })
+        if !first { set.steps.push(.Union) }
+        first = false
+        if p.eat(125) { break }
+        p.i += 1
+    }
+    strings
+}
+
+// Track whether a class may contain strings. Only scalar sets can be
+// complemented. A single level uses union, intersection or subtraction.
+fn RxParser.set_expression(mut p: RxParser, mut set: RxSet, depth: u64) -> bool fails { JsError } {
+    if depth >= 64 { fail rx_error(p.at) }
+    let negative = p.eat(94)
+    if p.eat(93) {
+        set.steps.push(.Empty)
+        if negative { set.steps.push(.Invert) }
+        return false
+    }
+    let strings = false
+    let mode = 0u8
+    let first = true
+    while true {
+        let operand_strings = false
+        let range = false
+        if p.eat(91) {
+            operand_strings = p.set_expression(mut set,depth+1)?
+        } else if p.peek() == 92 && byte_at(p.s,p.i+1) == 113 {
+            operand_strings = p.set_strings(mut set)?
+        } else {
+            let part = p.set_part()?
+            if p.peek() == 45 && byte_at(p.s,p.i+1) != 45 {
+                p.i += 1
+                let .Range { low, .. } = part else { fail rx_error(p.at) }
+                let .Range { high, .. } = p.set_part()? else { fail rx_error(p.at) }
+                if high < low { fail rx_error(p.at) }
+                part = .Range { low, high }
+                range = true
+            }
+            set.steps.push(.Scalar { part })
+        }
+        if first { strings = operand_strings }
+        else if mode == 38 {
+            strings = strings && operand_strings
+            set.steps.push(.Intersect)
+        } else if mode == 45 { set.steps.push(.Subtract) }
+        else {
+            strings = strings || operand_strings
+            set.steps.push(.Union)
+        }
+        if range && mode > 1 { fail rx_error(p.at) }
+        if p.eat(93) { break }
+        let next = p.peek()
+        if (next == 38 || next == 45) && byte_at(p.s,p.i+1) == next {
+            if range { fail rx_error(p.at) }
+            p.i += 2
+            if next == 38 && p.peek() == 38 { fail rx_error(p.at) }
+        } else { next = 1 }
+        if !first && mode != next { fail rx_error(p.at) }
+        mode = next
+        first = false
+    }
+    if negative {
+        if strings { fail rx_error(p.at) }
+        set.steps.push(.Invert)
+    }
+    strings
+}
+
+fn Pattern.set_match(re: Pattern, set: RxSet, input: RxInput, start: u64, length: u64, mut fuel: u64, at: u64) -> bool fails { JsError } {
+    rx_charge(mut fuel,set.steps.len(),at)?
+    let stack: Vec<bool> = []
+    for step in set.steps {
+        match step {
+            .Scalar { part } => stack.push(length == 1 && re.part_matches(part,input.chars[start]))
+            .Text { chars } => {
+                let hit = chars.len() == length
+                if hit {
+                    rx_charge(mut fuel,length,at)?
+                    for i in 0..length {
+                        if !re.rx_equal(chars[i],input.chars[start+i]) { hit = false; break }
+                    }
+                }
+                stack.push(hit)
+            }
+            .Empty => stack.push(false)
+            .Invert => { stack[stack.len()-1] = length == 1 && !stack[stack.len()-1] }
+            _ => {
+                let .Some(right) = (try stack.pop()).ok() else { fail rx_error(at) }
+                let last = stack.len()-1
+                if step is .Union { stack[last] = stack[last] || right }
+                else if step is .Intersect { stack[last] = stack[last] && right }
+                else { stack[last] = stack[last] && !right }
+            }
+        }
+    }
+    stack[0]
+}
