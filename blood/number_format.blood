@@ -63,7 +63,11 @@ fn decimal_point(digits: str, point: i64) -> str {
 }
 
 fn shortest_decimal(x: f64) -> DecimalDigits {
-    let raw = JS_ToString(num(x))
+    decimal_digits(JS_ToString(num(x)))
+}
+
+// Input is an unsigned decimal with an optional lowercase exponent.
+fn decimal_digits(raw: str) -> DecimalDigits {
     let text = raw.clone()
     let exponent = 0i64
     if (try raw.find("e")).ok() is .Some(at) {

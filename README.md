@@ -334,14 +334,22 @@ budget for that isolated RegExp fixture. To compare an existing release build, r
   formatting, and JSON serialization. The [parser](blood/date_parse.blood)
   accepts ISO dates and timestamps with numeric offsets and a subset of
   English month formats.
-- [Internationalization](blood/intl.blood) includes partial `Intl.DateTimeFormat`
-  and `Intl.ListFormat` support. Both expose `format`, `formatToParts`,
+- [Internationalization](blood/intl.blood) includes partial `Intl.DateTimeFormat`,
+  `Intl.NumberFormat` and `Intl.ListFormat` support. All three expose `format`, `formatToParts`,
   `resolvedOptions` and `supportedLocalesOf`. The [calendar formatter](blood/intl_date.blood)
   handles Gregorian date styles, individual date and clock fields, Latin
   and Arabic-Indic digits, UTC, fixed offsets and the host clock snapshot.
   Named time zones, daylight saving rules, time styles and ranges remain
   unsupported. List formatting accepts iterables of strings for conjunction,
   disjunction and unit lists in long, short and narrow styles.
+  The [number formatter](blood/intl_number.blood) supports decimal, percent
+  and currency styles, standard, scientific and engineering notation, grouping,
+  sign display, accounting patterns and fraction or significant digit limits.
+  It preserves BigInt precision and handles decimal strings with explicit
+  exponents from −10,000 through 10,000 directly. Larger exponents fall back
+  to Number conversion. It uses Latin digits and rounds ties away from zero.
+  Compact notation, unit styles, currency names, alternative rounding modes
+  and number ranges remain unsupported.
   The [locale tables](blood/intl_data.blood) cover `en`, `en-US`, `en-GB`, `de`,
   `fr`, `es`, `ja`, `zh`, `zh-Hant`, `ar`, `ru`, `pt`, `pt-BR`, `it`, `ko` and `nl`.
   Locale matching tries the language and script or region, then the language

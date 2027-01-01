@@ -21,3 +21,25 @@ test "Intl list formatting consumes iterables and closes invalid ones" {
     assert evaluate("let done=false;function* values(){try{yield 'ok';yield 2}finally{done=true}}try{new Intl.ListFormat('de').format(values())}catch(e){done && e instanceof TypeError}")? == "true"
     assert evaluate("let f=new Intl.ListFormat('en');f.formatToParts(['a','b']).map(p=>p.type).join()")? == "element,literal,element"
 }
+
+test "Intl NumberFormat keeps the bound formatter and snapshots currency settings" {
+    let ctx = JS_NewContext()
+    let _init = JS_Eval(mut ctx,"let opts={style:'currency',currency:'eur'},fmt=Intl.NumberFormat('de',opts),show=fmt.format;opts.currency='USD';fmt=null")?
+    let _gc = JS_RunGC(mut ctx,[])
+    assert JS_ToString(JS_Eval(mut ctx,"show(1234.56)")?) == "1.234,56 €"
+    assert JS_ToString(JS_Eval(mut ctx,"show.call({},1.005)")?) == "1,01 €"
+}
+
+test "Intl NumberFormat rounds decimal strings and BigInt without binary64 conversion" {
+    assert evaluate("Intl.NumberFormat('en',{maximumFractionDigits:2}).format('12345678901234567890.015')")? == "12,345,678,901,234,567,890.02"
+    assert evaluate("Intl.NumberFormat('en',{useGrouping:false}).format(-12345678901234567890n)")? == "-12345678901234567890"
+    assert evaluate("Intl.NumberFormat('en',{style:'percent'}).format('1.005')")? == "101%"
+    assert evaluate("Intl.NumberFormat('en',{notation:'engineering'}).format(999.9999)")? == "1E3"
+    assert evaluate("Intl.NumberFormat('en',{notation:'engineering'}).format(1e-7)")? == "100E-9"
+}
+
+test "Intl NumberFormat validates receivers and coerces arguments once" {
+    assert evaluate("let n=0,f=Intl.NumberFormat('en');f.format({valueOf(){n++;return 1234}})==='1,234'&&n===1")? == "true"
+    assert evaluate("try{Intl.NumberFormat.prototype.formatToParts.call(new Intl.ListFormat('en'),2)}catch(e){e instanceof TypeError}")? == "true"
+    assert evaluate("let f=Intl.NumberFormat('en',{style:'currency',currency:'JPY'});f.resolvedOptions().maximumFractionDigits===0 && f.formatToParts(1234).map(p=>p.type).join()==='currency,integer,group,integer'")? == "true"
+}

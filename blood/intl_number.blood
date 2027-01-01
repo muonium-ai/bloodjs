@@ -1,0 +1,217 @@
+namespace bloodjs
+
+fn JSContext.intl_digits(mut ctx: JSContext, input: JSValue, key: str, low: u64, high: u64, depth: u64, at: u64) -> Option<u64> fails { JsError } {
+    if input is .Undefined { return .None }
+    let v = ctx.read_member(input,key,depth,at)?
+    if v is .Undefined { return .None }
+    let n = number(ctx.numeric_argument(v,depth,at)?)
+    if !(n >= low.to_f64() && n <= high.to_f64()) { fail intl_range("Invalid $key option",at) }
+    .Some(n.to_u64())
+}
+
+fn JSContext.number_options(mut ctx: JSContext, mut opts: IntlOptions, input: JSValue, depth: u64, at: u64) fails { JsError } {
+    let numbering = ctx.intl_option(input,"numberingSystem","latn","latn",depth,at)?
+    let style = ctx.intl_option(input,"style","decimal|percent|currency","decimal",depth,at)?
+    opts.fields.insert("numberingSystem",numbering)
+    opts.fields.insert("style",style.clone())
+    let code = if input is .Undefined { JSValue.Undefined } else { ctx.read_member(input,"currency",depth,at)? }
+    let currency = ""
+    if !(code is .Undefined) {
+        currency = std.text.ascii_upper_str(ctx.implicit_string(code,depth,at)?)
+        if currency.len() != 3 || !std.text.is_ascii_alpha(currency.byte(0)) ||
+            !std.text.is_ascii_alpha(currency.byte(1)) || !std.text.is_ascii_alpha(currency.byte(2)) {
+            fail intl_range("Invalid currency code",at)
+        }
+    }
+    let places = 0u64
+    if style == "currency" {
+        if currency.is_empty() { fail JsError { message: "Missing currency code", offset: at } }
+        places = intl_currency_digits(currency)
+        opts.fields.insert("currency",currency)
+        opts.fields.insert("currencyDisplay",ctx.intl_option(input,"currencyDisplay","symbol|narrowSymbol|code","symbol",depth,at)?)
+        opts.fields.insert("currencySign",ctx.intl_option(input,"currencySign","standard|accounting","standard",depth,at)?)
+    }
+    let notation = ctx.intl_option(input,"notation","standard|scientific|engineering","standard",depth,at)?
+    let integral = ctx.intl_digits(input,"minimumIntegerDigits",1,21,depth,at)? ?? 1u64
+    let lower = ctx.intl_digits(input,"minimumFractionDigits",0,100,depth,at)?
+    let upper = ctx.intl_digits(input,"maximumFractionDigits",0,100,depth,at)?
+    let minimum = lower ?? std.num.min(places,upper ?? places)
+    let maximum = upper ?? std.num.max(minimum,if style == "decimal" { 3u64 } else { places })
+    // QuickJS applies an explicit maximum to rounding and minimum to padding independently.
+    opts.fields.insert("minimumIntegerDigits","$integral")
+    opts.fields.insert("minimumFractionDigits","$minimum")
+    opts.fields.insert("maximumFractionDigits","$maximum")
+    let min_sig = ctx.intl_digits(input,"minimumSignificantDigits",1,21,depth,at)?
+    let max_sig = ctx.intl_digits(input,"maximumSignificantDigits",1,21,depth,at)?
+    if min_sig.is_some() || max_sig.is_some() {
+        let low = min_sig ?? 1u64
+        let high = max_sig ?? 21u64
+        if low > high { fail intl_range("Invalid significant digit range",at) }
+        opts.fields.insert("minimumSignificantDigits","$low")
+        opts.fields.insert("maximumSignificantDigits","$high")
+    }
+    let grouping = "auto"
+    if !(input is .Undefined) {
+        let v = ctx.read_member(input,"useGrouping",depth,at)?
+        if !(v is .Undefined) {
+            if !truth(v) { grouping = "false" }
+            else if v is .Bool { .. } { grouping = "always" }
+            else {
+                let mode = ctx.implicit_string(v,depth,at)?
+                if mode == "always" || mode == "min2" || mode == "auto" { grouping = mode.clone() }
+                else if mode != "true" && mode != "false" { fail intl_range("Invalid useGrouping option",at) }
+            }
+        }
+    }
+    opts.fields.insert("useGrouping",grouping)
+    opts.fields.insert("notation",notation)
+    opts.fields.insert("signDisplay",ctx.intl_option(input,"signDisplay","auto|always|never|exceptZero|negative","auto",depth,at)?)
+    opts.fields.insert("roundingIncrement","1")
+    opts.fields.insert("roundingMode","halfExpand")
+    opts.fields.insert("roundingPriority","auto")
+    opts.fields.insert("trailingZeroDisplay",ctx.intl_option(input,"trailingZeroDisplay","auto|stripIfInteger","auto",depth,at)?)
+}
+
+fn IntlOptions.currency_label(opts: IntlOptions) -> str {
+    let code = opts.field("currency")
+    let display = opts.field("currencyDisplay")
+    let labels = intl_data(opts.locale,"currency.$code")
+    if labels.is_empty() || display == "code" { return code }
+    let row = std.text.split(labels,"|")
+    row[if display == "symbol" { 0 } else { 1 }].clone()
+}
+
+fn intl_exponent(notation: str, exponent: i64) -> i64 {
+    if notation == "scientific" { return exponent }
+    if notation == "engineering" { return exponent-((exponent%3+3)%3) }
+    0
+}
+
+// Rounding is decimal, including ties such as 1.005. A carry can change
+// the exponent and therefore the number of digits before the decimal point.
+fn intl_round(d: DecimalDigits, keep: i64) -> DecimalDigits {
+    if keep > 0 {
+        if keep.to_u64() >= d.digits.len() { return d.clone() }
+        return rounded_decimal(d,keep.to_u64())
+    }
+    if keep == 0 && d.digits.byte(0) >= 53 { return DecimalDigits { digits: "1", exponent: d.exponent+1 } }
+    DecimalDigits { digits: "0", exponent: 0 }
+}
+
+fn IntlOptions.add_magnitude(opts: IntlOptions, mut items: Vec<IntlPart>, d: DecimalDigits, symbols: Vec<str>) {
+    let notation = opts.field("notation")
+    let exp = intl_exponent(notation,d.exponent)
+    let text = decimal_point(d.digits,d.exponent-exp+1)
+    let split = std.text.split(text,".")
+    let whole = split[0].clone()
+    let fraction = split.get_cloned(1) ?? ""
+    let end = fraction.len()
+    while end > 0 && fraction.byte(end-1) == 48 { end -= 1 }
+    let minimum = numeric_text(opts.field("minimumFractionDigits")).to_u64()
+    if opts.fields.contains("minimumSignificantDigits") {
+        let count = numeric_text(opts.field("minimumSignificantDigits")).to_i64()
+        minimum = std.num.max(0i64,count-(d.exponent-exp+1)).to_u64()
+    }
+    // The bundled QuickJS reports trailingZeroDisplay but always pads to the minimum.
+    let tail = fraction[0..end].clone()
+    if end < minimum { tail.push(zeroes(minimum-end)) }
+    let width = numeric_text(opts.field("minimumIntegerDigits")).to_u64()
+    if width > whole.len() { whole = "${zeroes(width-whole.len())}$whole" }
+    let group = opts.field("useGrouping")
+    let grouped = group != "false" && (group != "min2" || whole.len() >= 5)
+    let i = 0u64
+    while i < whole.len() {
+        if i > 0 { items.push(IntlPart { label: "group", value: string(symbols[0]) }) }
+        let remaining = whole.len()-i
+        let next = if grouped { i+1+(remaining-1)%3 } else { whole.len() }
+        items.push(IntlPart { label: "integer", value: string(whole[i..next].clone()) })
+        i = next
+    }
+    if !tail.is_empty() {
+        items.push(IntlPart { label: "decimal", value: string(symbols[1]) })
+        items.push(IntlPart { label: "fraction", value: string(tail) })
+    }
+    if notation != "standard" {
+        items.push(IntlPart { label: "exponentSeparator", value: string("E") })
+        if exp < 0 { items.push(IntlPart { label: "exponentMinusSign", value: string("-") }) }
+        let absolute = if exp < 0 { -exp } else { exp }
+        items.push(IntlPart { label: "exponentInteger", value: string("$absolute") })
+    }
+}
+
+// Preserve all digits of decimal string inputs, including integers beyond
+// binary64 precision. Bound exponent expansion independently of input length.
+fn intl_text_digits(raw: str) -> Option<DecimalDigits> {
+    let text = numeric_trim(raw)
+    let start = if text.starts_with("+") || text.starts_with("-") { 1u64 } else { 0u64 }
+    let body = std.text.ascii_lower_str(text[start..text.len()].clone())
+    let i = 0u64
+    let dot = false
+    let digits = false
+    while i < body.len() && body.byte(i) != 101 {
+        if digit(body.byte(i)) { digits = true }
+        else if body.byte(i) == 46 && !dot { dot = true }
+        else { return .None }
+        i += 1
+    }
+    if !digits { return .None }
+    if i < body.len() {
+        let .Some(exponent) = (try std.num.parse_i64(body[i+1..body.len()])).ok() else { return .None }
+        if exponent < -10000 || exponent > 10000 { return .None }
+    }
+    let d = decimal_digits(body)
+    if d.digits == "0" { return .Some(DecimalDigits { digits: "0", exponent: 0 }) }
+    .Some(d)
+}
+
+fn IntlOptions.number_parts(opts: IntlOptions, raw: JSValue) -> Vec<IntlPart> {
+    let symbols = std.text.split(intl_data(opts.locale,"number"),"|")
+    let style = opts.field("style")
+    if opts.field("currencySign") == "accounting" { style = "accounting" }
+    let magnitude = DecimalDigits { digits: "0", exponent: 0 }
+    let negative = false
+    let special = ""
+    if raw is .Big { value } {
+        negative = value.negative
+        let text = value.format(10)
+        let digits = if negative { text[1..text.len()].clone() } else { text.clone() }
+        magnitude = DecimalDigits { exponent: digits.len().to_i64()-1, digits }
+    } else if raw is .Text { s } && intl_text_digits(s) is .Some(d) {
+        negative = numeric_trim(s).starts_with("-")
+        magnitude = d.clone()
+    } else {
+        let n = number(raw)
+        negative = n == n && std.f64.to_bits(n) >= 9223372036854775808u64
+        if !std.f64.is_finite(n) {
+            special = if n != n { "nan" } else { "infinity" }
+            style = "decimal"
+        } else if n != 0.0 {
+            magnitude = shortest_decimal(std.f64.abs(n))
+        }
+    }
+    if style == "percent" && magnitude.digits != "0" { magnitude.exponent += 2 }
+    let exponent = intl_exponent(opts.field("notation"),magnitude.exponent)
+    let keep = magnitude.exponent-exponent+1+numeric_text(opts.field("maximumFractionDigits")).to_i64()
+    if opts.fields.contains("maximumSignificantDigits") {
+        keep = numeric_text(opts.field("maximumSignificantDigits")).to_i64()
+    }
+    let rounded = intl_round(magnitude,keep)
+    let nonzero = rounded.digits != "0" || special == "infinity"
+    let mode = opts.field("signDisplay")
+    let sign = "positive"
+    if negative && (mode == "always" || mode == "auto" || (mode != "never" && nonzero)) { sign = "negative" }
+    else if mode == "always" || (mode == "exceptZero" && nonzero) { sign = "plus" }
+    let items: Vec<IntlPart> = []
+    for token in std.text.split(intl_data(opts.locale,"$style.$sign"),"|") {
+        if token == "integer" {
+            if special.is_empty() { opts.add_magnitude(mut items,rounded,symbols) }
+            else { items.push(IntlPart { label: special.clone(), value: string(symbols[if special == "nan" { 2 } else { 3 }]) }) }
+        } else if token == "currency" {
+            items.push(IntlPart { label: "currency", value: string(opts.currency_label()) })
+        } else {
+            let pair = std.text.splitn(token,":",2)
+            items.push(IntlPart { label: pair[0].clone(), value: string(pair[1]) })
+        }
+    }
+    items
+}
