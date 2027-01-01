@@ -9,35 +9,6 @@ fn private_name(name: str) -> bool {
     name.len() > 1 && name.byte(0) == 35 && name != "#{"
 }
 
-fn lex_private(s: str, mut i: u64, at: u64) -> str fails { JsError } {
-    let name = "#"
-    while i < s.len() {
-        let escaped = s.byte(i) == 92
-        let code = 0u32
-        let next = i
-        if escaped {
-            if byte_at(s,i+1) != 117 { fail JsError { category: "SyntaxError", message: "Invalid private escape", offset: at } }
-            let (value,end) = scalar_escape(s,i+1,true,at)?
-            code = value
-            next = end
-        } else {
-            let d = std.text.decode_char(s,i)
-            let scalar: u32 = d.c
-            code = scalar
-            next += d.len
-        }
-        let required = if name.len() == 1 { 1024u64 } else { 2048u64 }
-        if (uc_properties(code) & required) == 0 {
-            if escaped { fail JsError { category: "SyntaxError", message: "Invalid private identifier", offset: at } }
-            break
-        }
-        if std.text.Char.check(code) is .Some(ch) { std.text.push_char(mut name,ch) }
-        i = next
-    }
-    if name.len() == 1 { fail JsError { category: "SyntaxError", message: "Expected private identifier", offset: at } }
-    name
-}
-
 fn Parser.mark_method(mut p: Parser) {
     let last = p.code.len()-1
     if p.code[last].op.clone() is .Private { name, action: .Read } {

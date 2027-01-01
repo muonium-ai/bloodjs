@@ -171,7 +171,8 @@ its usual settings. To compare an existing release build, run
 ## Port status
 
 - [Lexer](blood/lexer.blood) and [compiler](blood/compiler.blood) handle
-  decimal numbers, quoted strings, comments, declarations, expressions,
+  Unicode identifiers and identifier escapes, decimal numbers, quoted
+  strings, comments, declarations, expressions,
   branches, loops, functions and arrow functions. Untagged template literals
   support nested interpolation, multiline strings and escapes.
 - [Binding patterns](blood/bindings.blood) support nested array and object
@@ -182,7 +183,9 @@ its usual settings. To compare an existing release build, run
   run from left to right when the input is `undefined`.
 - [VM](blood/vm.blood) executes stack bytecode with lexical scopes,
   recursion, closures, short-circuit operators, `switch` with fallthrough,
-  `do…while` and labeled loop exits.
+  `do…while` and labeled exits from loops, blocks and other statements.
+  Non-strict scripts accept initialized `var` declarations in `for…in`.
+  Proxy enumeration rechecks each property before yielding its key.
 - [Operators](blood/operators.blood) include 32-bit bitwise operations,
   signed and unsigned shifts, exponentiation and compound assignments.
   Optional chaining supports property reads, computed keys, calls and
@@ -315,7 +318,11 @@ its usual settings. To compare an existing release build, run
   evaluate in global scope. Lexical declarations stay local to the evaluated
   script. Strict eval also isolates `var` and function declarations.
   Non-string inputs pass through unchanged. Evaluated code uses the same
-  syntax subset as scripts and cannot reference an enclosing method's `super`.
+  syntax subset as scripts. Direct eval and nested arrows retain the
+  enclosing function’s `new.target` and a method’s `super` binding.
+- Non-strict `with` statements look up names on the supplied object and its
+  prototypes, respect `Symbol.unscopables` and preserve the receiver for
+  bare method calls. Primitive boxing in `with` is incomplete.
 - Comma expressions evaluate operands from left to right and return the
   last value. They work in parentheses, loop headers, computed property
   access, template substitutions, conditions, return and throw statements.
@@ -404,8 +411,9 @@ representation without running script code. Global and detached-call `this` beha
 primitive wrappers, built-in property metadata, strict mode and argument
 aliasing are incomplete.
 The host property helpers access data directly. Script property reads and
-writes invoke getters and setters through the VM. Property targets in destructuring assignments, computed binding and class keys, tagged templates,
-general statement labels and error stack traces are unsupported.
+writes invoke getters and setters through the VM. Property targets in
+destructuring assignments, computed binding and class keys, tagged templates
+and error stack traces are unsupported.
 Property enumeration snapshots keys before iteration.
 JSON parsing is limited to 128 nested containers. Serialization and
 reviver traversal share the VM depth budget. JavaScript strings containing

@@ -1,7 +1,7 @@
 # BloodJS compatibility with QuickJS
 
-At commit `71724ad`, BloodJS matched QuickJS on all 47 selected probes and
-140 comparison scripts. **Full functional parity remains open.** Five of
+BloodJS matched QuickJS on all 47 selected probes and 142 comparison
+scripts. **Full functional parity remains open.** Three of
 the six upstream test files still fail, and Test262 coverage is unmeasured.
 
 The [earlier comparison](COMPARISON.md) records compatibility, performance
@@ -12,9 +12,9 @@ and binary size at `36d7b06`. Its timing and size measurements apply to that rev
 | Check | Result |
 | --- | --- |
 | [Selected feature probes](feature_probes.py) | 47/47 matched |
-| [Comparison scripts](compare.py), including Muon JS fixtures | 140/140 matched |
-| BloodJS internal tests | 223/223 passed in each of development, release and AddressSanitizer builds |
-| Complete upstream QuickJS test files exercised | 1/6 passed |
+| [Comparison scripts](compare.py), including Muon JS fixtures | 142/142 matched |
+| BloodJS internal tests | 230/230 passed in each of development, release and AddressSanitizer builds |
+| Complete upstream QuickJS test files exercised | 3/6 passed |
 | ECMAScript Test262 | Unmeasured |
 
 Each probe exercises one example. Each upstream file contains many checks
@@ -26,10 +26,10 @@ JavaScript behavior that matches QuickJS.
 | Test file | BloodJS result |
 | --- | --- |
 | [test_bigint.js](../tests/test_bigint.js) | Passed |
-| [test_language.js](../tests/test_language.js) | Invalid token at byte 14419 |
+| [test_language.js](../tests/test_language.js) | Expected `;` at byte 7400 before a tagged template (`String.raw`) |
 | [test_builtin.js](../tests/test_builtin.js) | Invalid regular expression at byte 26526 |
-| [test_closure.js](../tests/test_closure.js) | Expected `;` at byte 3014 |
-| [test_loop.js](../tests/test_loop.js) | Expected `;` at byte 2831 |
+| [test_closure.js](../tests/test_closure.js) | Passed |
+| [test_loop.js](../tests/test_loop.js) | Passed |
 | [test_intl.js](../tests/test_intl.js) | `Intl` is undefined at byte 2129 |
 
 These are the first observed errors. Rerun each file after fixing a failure
@@ -37,8 +37,8 @@ to uncover any remaining cases.
 
 ## Roadmap
 
-1. **Pass all six upstream files.** Start with the language, closure and loop
-   parser failures, then address regular expressions, built-ins and `Intl`.
+1. **Pass all six upstream files.** Next address tagged templates in the
+   language suite, regular expression support in the built-ins suite and `Intl`.
 2. Establish a Test262 baseline. Record the suite revision, enabled features,
    passes, failures, skips and timeouts so future runs are comparable.
 3. Use failures to prioritize ECMAScript work. Known gaps include computed

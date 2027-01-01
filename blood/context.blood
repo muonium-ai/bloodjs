@@ -1,6 +1,8 @@
 namespace bloodjs
 
 struct Scope {
+    with_object: JSValue = .Undefined
+    new_target: JSValue = .Undefined
     async_cursor: Option<Cursor> = .None
     close_async: bool = false
     module_scope: bool = false

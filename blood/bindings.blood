@@ -88,7 +88,7 @@ fn Parser.binding_pattern(mut p: Parser, kind: str, mut names: Vec<str>) fails {
                 p.expect("}")?
                 break
             }
-            let plain = !p.tokens[p.pos].literal && ident(byte_at(p.peek(),0))
+            let plain = !p.tokens[p.pos].literal && identifier_start(byte_at(p.peek(),0))
             if !plain && !p.tokens[p.pos].literal && !digit(byte_at(p.peek(),0)) {
                 fail p.error_at("Expected binding property")
             }

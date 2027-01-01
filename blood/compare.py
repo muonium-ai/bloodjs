@@ -63,7 +63,8 @@ def cases():
     with tempfile.TemporaryDirectory() as tmp:
         for name in ("test_typed_array", "test_date", "test_symbol", "test_array_iterator"):
             yield builtin_case(Path(tmp), name)
-    yield ROOT / "tests/test_bigint.js"
+    for name in ("bigint", "closure", "loop"):
+        yield ROOT / f"tests/test_{name}.js"
     yield ROOT / "examples/hello.js"
     yield ROOT / "examples/hello_module.js"
     yield from sorted((ROOT / "blood/tests/modules").glob("*.mjs"))

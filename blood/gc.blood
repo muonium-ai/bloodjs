@@ -143,6 +143,8 @@ fn Marks.trace(mut m: Marks, ctx: JSContext) {
             .Scope { id } => {
                 m.visit(.Scope { id: ctx.scopes[id].parent })
                 m.visit(.Function { id: ctx.scopes[id].function_id })
+                m.value(ctx.scopes[id].with_object)
+                m.value(ctx.scopes[id].new_target)
                 m.bindings(ctx.scopes[id].bindings)
                 if ctx.scopes[id].async_cursor is .Some(cursor) {
                     m.value(cursor.next)

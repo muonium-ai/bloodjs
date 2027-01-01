@@ -318,7 +318,8 @@ fn JSContext.call_super(mut ctx: JSContext, owner: u64, args: Vec<JSValue>, dept
     let id = ctx.scopes[owner].function_id
     let base = ctx.functions[id].base_ctor
     let receiver = ctx.scopes[owner].vars.lookup("this") ?? JSValue.Undefined
-    let result = ctx.invoke_base(base,receiver,args,depth,at)?
+    let target = ctx.scopes[owner].new_target.clone()
+    let result = ctx.invoke_base(base,receiver,args,depth,at,target)?
     if result is .Object { .. } || kind(result) == "function" {
         ctx.scopes[owner].vars.insert("this",result.clone())
     }
@@ -330,10 +331,10 @@ fn JSContext.call_super(mut ctx: JSContext, owner: u64, args: Vec<JSValue>, dept
 
 // Built-ins allocate their own internal data (for example an array length).
 // Keep that data but use the prototype chosen by the most derived constructor.
-fn JSContext.invoke_base(mut ctx: JSContext, base: u64, receiver: JSValue, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
+fn JSContext.invoke_base(mut ctx: JSContext, base: u64, receiver: JSValue, args: Vec<JSValue>, depth: u64, at: u64, target: JSValue) -> JSValue fails { JsError } {
     let id = ctx.heap[base].function_id
     if id != NO_OBJECT {
-        return ctx.invoke(.Function { id },receiver,args,depth,at,true)?
+        return ctx.invoke(.Function { id },receiver,args,depth,at,true,target)?
     }
     let name = ctx.heap[base].native_name.clone()
     if name == "Object" { return receiver.clone() }

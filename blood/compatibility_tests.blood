@@ -1,0 +1,56 @@
+namespace bloodjs
+
+test "Unicode names use ECMAScript start and continuation properties" {
+    assert evaluate("let 变量=2,π=3;let café={变量,π};café.变量+café.π")? == "5"
+    assert evaluate("function 𐐀(α){return α+1}𐐀(4)")? == "5"
+    assert evaluate("let \\u{3C0}=7, a\\u0300=1;π+à")? == "8"
+    assert evaluate("let Ãµ=3;typeof õ")? == "undefined"
+    assert evaluate("let a=4;// comment a+1")? == "5"
+    for src in ["let 🙂=0","let \\u0030a=1","let \\u{1F600}=1","let ́x=2"] { assert (try evaluate(src)).is_err() }
+}
+
+test "initialized var for-in runs once before evaluating the source" {
+    assert evaluate("let n=0;for(var k=++n in {}){}[n,k].join()")? == "1,1"
+    assert evaluate("let log='';for(var k=(log+='a') in (log+=k,{x:1,y:2}))log+=k;log")? == "aaxy"
+    assert evaluate("for(var i=('a' in {a:1}) in {}){}i")? == "true"
+    for src in ["'use strict';for(var x=1 in {}){}", "for(let x=1 in {}){}", "for(var x=1 of []){}"] {
+        assert (try evaluate(src)).is_err()
+    }
+}
+
+test "for-in rechecks proxy descriptors before each key" {
+    assert evaluate("let seen='',o=new Proxy({a:1,b:2},{has(){throw 1},getOwnPropertyDescriptor(t,k){if(seen==='')return Reflect.getOwnPropertyDescriptor(t,k)}});for(let k in o)seen+=k;seen")? == "a"
+    assert evaluate("let s='',o=new Proxy(Object.create({x:2}),{});for(let k in o)s+=k;s")? == "x"
+}
+
+test "statement labels unwind through finally and ignore unlabeled breaks" {
+    assert evaluate("let s='';out:{try{s+='a';break out}finally{s+='b'}s+='c'}s")? == "ab"
+    assert evaluate("let n=0;while(n<2){label:{n++;break}n++}n")? == "1"
+    assert evaluate("l:break l;l:break l;42")? == "42"
+    for src in ["l:{break}","l:{continue l}","l:{l:break l}"] { assert (try evaluate(src)).is_err() }
+}
+
+test "with resolves names through prototypes and unscopables" {
+    assert evaluate("let x=2,o={x:3,[Symbol.unscopables]:{x:true}};with(o){x++}[x,o.x].join()")? == "3,3"
+    assert evaluate("let o=Object.create({n:2,f(){return this.n}});with(o){n+=3;f()}")? == "5"
+    assert evaluate("let o={x:4,eval(){return this.x}};with(o){eval()}")? == "4"
+    assert evaluate("let o={x:7};with(o){let x=3;eval('x')}")? == "3"
+    assert evaluate("try{with(null){}}catch(e){e instanceof TypeError}")? == "true"
+    assert (try evaluate("'use strict';with({}){}")).is_err()
+}
+
+test "new.target follows construction through arrows, eval and super" {
+    assert evaluate("function A(){return ()=>eval('new.target')}A()()===undefined&&new A()()===A")? == "true"
+    assert evaluate("function A(){this.ctor=new.target}class B extends A{}class C extends B{constructor(){super()}}new C().ctor===C")? == "true"
+    assert evaluate("function A(){this.target=new.target}function B(){}Reflect.construct(A,[],B).target===B")? == "true"
+    assert (try evaluate("new.target")).is_err()
+    assert evaluate("function f(){try{(0,eval)('new.target')}catch(e){return e instanceof SyntaxError}}f()")? == "true"
+}
+
+test "object method home and dynamic scope survive collection" {
+    let ctx = JS_NewContext()
+    let _setup = JS_Eval(mut ctx,"let read,method;with({x:7}){read=()=>eval('x')}method={__proto__:{f(){return this.x}},m(){return (()=>eval('super.f()'))()}}.m")?
+    let _gc = JS_RunGC(mut ctx,[])
+    assert JS_ToString(JS_Eval(mut ctx,"read()+method.call({x:4})")?) == "11"
+    assert evaluate("let o={f(){delete super.x}};try{o.f()}catch(e){e instanceof ReferenceError}")? == "true"
+}

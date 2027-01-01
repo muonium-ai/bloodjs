@@ -12,8 +12,27 @@ fn Parser.iteration_head(p: Parser) -> Option<u64> {
         }
         return .None
     }
-    if !ident(byte_at(p.tokens[i].text,0)) || p.tokens[i].literal { return .None }
+    if !identifier_start(byte_at(p.tokens[i].text,0)) || p.tokens[i].literal { return .None }
     i += 1
+    // Annex B allows a single initialized var in a non-strict for-in.
+    // Skip nested groups so an inner membership expression is not a separator.
+    if p.peek() == "var" && !p.tokens[i].literal && p.tokens[i].text == "=" {
+        i += 1
+        while i < p.tokens.len() {
+            if !p.tokens[i].literal {
+                match p.tokens[i].text {
+                    "in" => {
+                        if p.tokens[i-1].text != "." && p.tokens[i-1].text != "?." { return .Some(i) }
+                    }
+                    "(" | "[" | "{" => { i = p.group_end(i) }
+                    ";" | "," | ")" => { return .None }
+                    _ => {}
+                }
+            }
+            i += 1
+        }
+        return .None
+    }
     let brackets = 0u64
     while i < p.tokens.len() {
         if !p.tokens[i].literal {
@@ -37,6 +56,18 @@ fn Parser.iteration(mut p: Parser, separator: u64, label: str, asynchronous: boo
     // an existing binding must leave its current value intact.
     let reserve = p.code.len()
     if p.peek() == "var" { p.emit(.DeclareVar { name: p.tokens[lhs+1].text.clone() }) }
+    let initialized = p.peek() == "var" && separator > lhs+2 && p.tokens[lhs+2].text == "="
+    if initialized {
+        if p.strict || p.module || values { fail p.error_at("Invalid for-in initializer") }
+        let name = p.tokens[lhs+1].text.clone()
+        p.pos = lhs+3
+        let previous = p.stop_in
+        p.stop_in = separator
+        p.expr(1)?
+        p.stop_in = previous
+        if p.pos != separator { fail p.error_at("Invalid for-in initializer") }
+        p.emit(.Define { name, fixed: false, lexical: false })
+    }
     p.pos = separator+1
     if values { p.expr(1)? } else { p.sequence()? }
     p.expect(")")?
@@ -94,7 +125,7 @@ fn Parser.iteration(mut p: Parser, separator: u64, label: str, asynchronous: boo
         p.emit(store)
         p.emit(.Drop)
     }
-    if p.pos != separator { fail p.error_at("Invalid loop target") }
+    if !initialized && p.pos != separator { fail p.error_at("Invalid loop target") }
     p.pos = body
     p.loop_body(update,label)?
     p.blocks -= 1
@@ -165,13 +196,25 @@ fn JSContext.property_names(ctx: JSContext, obj: JSValue, mode: KeyMode) -> Vec<
     keys
 }
 
+// The key list is a snapshot, but a previous loop body may have deleted
+// a property. Proxy keys must be checked via descriptors, not the has trap.
+fn JSContext.enumeration_present(mut ctx: JSContext, source: JSValue, key: str, depth: u64, at: u64) -> bool fails { JsError } {
+    let owner = ctx.owner(ctx.object_id(source),key,true)
+    if owner >= ctx.heap.len() { return false }
+    if ctx.heap[owner].proxy.is_none() { return true }
+    let proxy = JSValue.Object { id: owner }
+    if ctx.visible_key(proxy,key,false,depth+1,at)? { return true }
+    let parent = ctx.proxy_meta(proxy,"getPrototypeOf",.Undefined,true,depth+1,at)?
+    ctx.enumeration_present(parent,key,depth+1,at)?
+}
+
 fn Cursor.advance(mut c: Cursor, mut ctx: JSContext, depth: u64, at: u64, mode: StepRead = .Value) -> bool fails { JsError } {
     let id = ctx.object_id(c.source)
     if !c.values {
         while c.index < c.keys.len() {
             let key = c.keys[c.index].clone()
             c.index += 1
-            if id < ctx.heap.len() && ctx.heap[id].proxy.is_none() && ctx.owner(id,key) == NO_OBJECT { continue }
+            if id < ctx.heap.len() && !ctx.enumeration_present(c.source,key,depth,at)? { continue }
             c.current = string(key_text(key))
             return true
         }

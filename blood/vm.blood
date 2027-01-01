@@ -154,17 +154,18 @@ fn JSContext.dispatch(mut ctx: JSContext, start: u64, end: u64, depth: u64, fram
                 let i = cursors.len()-1
                 if !cursors[i].advance(mut ctx,depth,at)? { pc = ins.target }
             }
+            .With => { scope = ctx.enter_with(scope,pop_value(mut stack)?,at)? }
+            .NewTarget => stack.push(ctx.scopes[ctx.resolve(scope,"this")].new_target.clone())
+            .DeleteSuper => { fail JsError { category: "ReferenceError", message: "Cannot delete super property", offset: at } }
             .Enter => { scope = ctx.enter_block(scope) }
             .NextIteration => { scope = ctx.iteration_scope(scope) }
             .Leave => { scope = ctx.leave(scope) }
-            .Load { name } => {
-                ctx.load_binding(mut stack,scope,name,pc,at)?
-            }
+            .Load { name } | .LoadCall { name } => ctx.load_binding(mut stack,scope,name,pc,depth,at)?
             .Define { name, fixed, lexical } => {
                 ctx.define_binding(mut stack,name,if lexical { scope } else { frame_id },fixed,lexical,at)?
             }
             .Store { name } => {
-                ctx.store_binding(mut stack,name,scope,ins.strict,at)?
+                ctx.store_binding(mut stack,name,scope,ins.strict,depth,at)?
             }
             .Class { name, members, ctor, derived, implicit } => {
                 let parent = if derived { stack[stack.len()-members.len()-1].clone() } else { JSValue.Undefined }
@@ -189,6 +190,7 @@ fn JSContext.dispatch(mut ctx: JSContext, start: u64, end: u64, depth: u64, fram
                 let key = ctx.property_key(pop_value(mut stack)?,depth,at)?
                 let obj = pop_value(mut stack)?
                 let id = ctx.object_id(obj)
+                if f is .Function { id: method } { ctx.functions[method].home = id }
                 ctx.accessor(id,key,getter,f)
                 stack.push(f)
             }
@@ -197,7 +199,7 @@ fn JSContext.dispatch(mut ctx: JSContext, start: u64, end: u64, depth: u64, fram
             .Get | .Method | .ReadForSet | .Update { .. } | .Delete => {
                 ctx.property_op(ins,mut stack,depth,at)?
             }
-            .Set | .LiteralSet | .ComputedSet => {
+            .Set | .LiteralSet | .ComputedSet | .MethodSet => {
                 ctx.set_op(ins,mut stack,depth,at)?
             }
             .Unary { op } => ctx.apply_unary(mut stack,op,depth,at)?
@@ -278,20 +280,7 @@ fn JSContext.dispatch(mut ctx: JSContext, start: u64, end: u64, depth: u64, fram
                 stack.push(f)
                 pc = ins.target
             }
-            .EvalCall { count, packed, origin } => {
-                let args = ctx.call_arguments(mut stack,count,packed,at)?
-                let callee = pop_value(mut stack)?
-                if callee is .Native { name: "eval" } {
-                    stack.push(ctx.eval_source(args,scope,frame_id,ins.strict,origin,depth,at)?)
-                } else { stack.push(ctx.call_value(callee,.Undefined,args,depth,at)?) }
-            }
-            .Call { count, packed, method, construct } => {
-                let args = ctx.call_arguments(mut stack,count,packed,at)?
-                let callee = pop_value(mut stack)?
-                let receiver = if method { pop_value(mut stack)? } else { JSValue.Undefined }
-                if construct { stack.push(ctx.construct(callee,args,depth,at)?) }
-                else { stack.push(ctx.call_value(callee,receiver,args,depth,at)?) }
-            }
+            .EvalCall { .. } | .Call { .. } => ctx.dispatch_call(ins,mut stack,scope,frame_id,depth)?
             .Return => { return .Returned { value: pop_value(mut stack)? } }
         }
     }
@@ -307,6 +296,30 @@ pub fn JS_EvalScript(mut ctx: JSContext, source: str, path: str) -> JSValue fail
     p.declaration_body("")?
     ctx.remaining = 1000000
     ctx.run_script(p.code,0,0,0)?
+}
+
+// Keep argument materialization and receiver temporaries out of the
+// dispatch frame, which stays live across recursive accessor calls.
+fn JSContext.dispatch_call(mut ctx: JSContext, ins: Instruction, mut stack: Vec<JSValue>, scope: u64, frame: u64, depth: u64) fails { JsError } {
+    let at = ins.at
+    match ins.op {
+        .EvalCall { count, packed, origin } => {
+            let args = ctx.call_arguments(mut stack,count,packed,at)?
+            let callee = pop_value(mut stack)?
+            let receiver = pop_value(mut stack)?
+            if callee is .Native { name: "eval" } {
+                stack.push(ctx.eval_source(args,scope,frame,ins.strict,origin,depth,at)?)
+            } else { stack.push(ctx.call_value(callee,receiver,args,depth,at)?) }
+        }
+        .Call { count, packed, method, construct } => {
+            let args = ctx.call_arguments(mut stack,count,packed,at)?
+            let callee = pop_value(mut stack)?
+            let receiver = if method { pop_value(mut stack)? } else { JSValue.Undefined }
+            if construct { stack.push(ctx.construct(callee,args,depth,at)?) }
+            else { stack.push(ctx.call_value(callee,receiver,args,depth,at)?) }
+        }
+        _ => { fail JsError { message: "Invalid call instruction", offset: at, fatal: true } }
+    }
 }
 
 fn JSContext.run_script(mut ctx: JSContext, code: Vec<Instruction>, depth: u64, frame: u64, root: u64) -> JSValue fails { JsError } {
@@ -327,7 +340,7 @@ fn JSContext.call_value(mut ctx: JSContext, callee: JSValue, receiver: JSValue, 
     ctx.invoke(callee,receiver,args,depth,at,false)?
 }
 
-fn JSContext.invoke(mut ctx: JSContext, callee: JSValue, receiver: JSValue, args: Vec<JSValue>, depth: u64, at: u64, constructing: bool) -> JSValue fails { JsError } {
+fn JSContext.invoke(mut ctx: JSContext, callee: JSValue, receiver: JSValue, args: Vec<JSValue>, depth: u64, at: u64, constructing: bool, new_target: JSValue = .Undefined) -> JSValue fails { JsError } {
     if callee is .Function { id } {
         if id < ctx.functions.len() && ctx.functions[id].class_ctor && !constructing {
             fail JsError { message: "Class constructor requires new", offset: at }
@@ -363,7 +376,7 @@ fn JSContext.invoke(mut ctx: JSContext, callee: JSValue, receiver: JSValue, args
             if id >= ctx.functions.len() { fail JsError { message: "Invalid function", offset: at } }
             let closure = ctx.functions[id]
             if closure.forward {
-                let result = ctx.invoke_base(closure.base_ctor,receiver,args,depth+1,at)?
+                let result = ctx.invoke_base(closure.base_ctor,receiver,args,depth+1,at,new_target)?
                 let instance = if result is .Object { .. } || kind(result) == "function" { result } else { receiver.clone() }
                 ctx.initialize_fields(closure.object,instance,false,depth,at)?
                 return instance
@@ -374,6 +387,7 @@ fn JSContext.invoke(mut ctx: JSContext, callee: JSValue, receiver: JSValue, args
             let entry = closure.entry
             let call = ctx.enter_call(id,receiver,args)
             let child = call.scope
+            if constructing { ctx.scopes[child].new_target = new_target.clone() }
             if is_generator(call.form) {
                 return ctx.make_generator(id,callee,child,is_async(call.form),depth+1)?
             }
@@ -428,7 +442,7 @@ fn JSContext.construct_function(mut ctx: JSContext, ctor: JSValue, target: JSVal
     let prototype = ctx.read_member(target,"prototype",depth+1,at)?
     let proto = ctx.object_id(prototype)
     let instance = ctx.with_proto(if proto < ctx.heap.len() { proto } else { OBJECT_PROTO })
-    let result = ctx.invoke(ctor,instance,args,depth,at,true)?
+    let result = ctx.invoke(ctor,instance,args,depth,at,true,target)?
     if result is .Object { .. } || kind(result) == "function" { return result }
     instance
 }
@@ -473,8 +487,35 @@ fn JSContext.make_function(mut ctx: JSContext, pc: u64, scope: u64, form: Functi
     f
 }
 
-fn JSContext.load_binding(ctx: JSContext, mut stack: Vec<JSValue>, scope: u64, name: str, pc: u64, at: u64) fails { JsError } {
-    let i = ctx.resolve(scope,name)
+// A with environment participates in ordinary name lookup, but cannot
+// intercept lexical this, private names or compiler-generated slots.
+fn JSContext.binding_scope(mut ctx: JSContext, scope: u64, name: str, depth: u64, at: u64) -> u64 fails { JsError } {
+    if name == "this" || name.starts_with("#") { return ctx.resolve(scope,name) }
+    let i = scope
+    while i != 0 && !ctx.scopes[i].vars.contains(name) {
+        let obj = ctx.scopes[i].with_object.clone()
+        if !(obj is .Undefined) && ctx.has_member(ctx.object_id(obj),name,depth,at)? {
+            let excluded = ctx.read_member(obj,ctx.well_known("unscopables"),depth,at)?
+            if !reference_value(excluded) || !truth(ctx.read_member(excluded,name,depth,at)?) { return i }
+        }
+        i = ctx.scopes[i].parent
+    }
+    i
+}
+
+fn JSContext.enter_with(mut ctx: JSContext, scope: u64, obj: JSValue, at: u64) -> u64 fails { JsError } {
+    if nullish(obj) { fail JsError { message: "Missing with object", offset: at } }
+    ctx.enter(Scope { parent: scope, with_object: obj.clone() })
+}
+
+fn JSContext.load_binding(mut ctx: JSContext, mut stack: Vec<JSValue>, scope: u64, name: str, pc: u64, depth: u64, at: u64) fails { JsError } {
+    let i = ctx.binding_scope(scope,name,depth,at)?
+    let obj = ctx.scopes[i].with_object.clone()
+    if ctx.code[pc-1].op is .LoadCall { .. } { stack.push(obj.clone()) }
+    if !(obj is .Undefined) {
+        stack.push(ctx.read_member(obj,name,depth,at)?)
+        return
+    }
     if name == "this" && ctx.scopes[i].pending_this { fail uninitialized_this(at) }
     if ctx.scopes[i].uninitialized.contains(name) { fail uninitialized_export(name,at) }
     if ctx.scopes[i].bindings.lookup(name) is .Some(b) {
@@ -666,6 +707,7 @@ fn JSContext.set_op(mut ctx: JSContext, ins: Instruction, mut stack: Vec<JSValue
     let v = pop_value(mut stack)?
     let key = ctx.property_key(pop_value(mut stack)?,depth,at)?
     let obj = pop_value(mut stack)?
+    if ins.op is .MethodSet && v is .Function { id } { ctx.functions[id].home = ctx.object_id(obj) }
     if ins.op is .LiteralSet && key == "__proto__" {
         let id = ctx.object_id(obj)
         let proto = ctx.object_id(v)
@@ -688,9 +730,15 @@ priv fn JSContext.define_binding(mut ctx: JSContext, mut stack: Vec<JSValue>, na
     if fixed { let _added = ctx.scopes[i].fixed.insert(name.clone()) }
 }
 
-fn JSContext.store_binding(mut ctx: JSContext, mut stack: Vec<JSValue>, name: str, scope: u64, strict: bool, at: u64) fails { JsError } {
+fn JSContext.store_binding(mut ctx: JSContext, mut stack: Vec<JSValue>, name: str, scope: u64, strict: bool, depth: u64, at: u64) fails { JsError } {
     let v = pop_value(mut stack)?
-    let i = ctx.resolve(scope,name)
+    let i = ctx.binding_scope(scope,name,depth,at)?
+    let obj = ctx.scopes[i].with_object.clone()
+    if !(obj is .Undefined) {
+        ctx.assign_property(obj,name,v,strict,depth,at)?
+        stack.push(v)
+        return
+    }
     if ctx.scopes[i].uninitialized.contains(name) { fail uninitialized_export(name,at) }
     if i == 0 && !ctx.scopes[0].vars.contains(name) && (strict || ctx.in_module(scope)) {
         fail JsError { category: "ReferenceError", message: "$name is not defined", offset: at }

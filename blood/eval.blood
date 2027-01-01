@@ -9,7 +9,7 @@ struct EvalDeclarations {
 // Only top-level lexical declarations belong to the eval scope. Variables
 // in blocks and loops still belong to the enclosing variable environment.
 fn Parser.eval_declaration(mut p: Parser, kind: str, name: str) fails { JsError } {
-    if !p.evaluating || p.in_function || !(p.enclosing is .Ordinary) { return }
+    if !p.evaluating || p.in_function { return }
     if kind == "var" {
         if p.declarations.lexical.contains(name) { fail p.error_at("Conflicting declaration: $name") }
         let _added = p.declarations.vars.insert(name.clone())
@@ -22,8 +22,8 @@ fn Parser.eval_declaration(mut p: Parser, kind: str, name: str) fails { JsError 
 
 struct EvalProgram { code: Vec<Instruction>, declarations: EvalDeclarations, strict: bool }
 
-fn eval_code(source: str, strict: bool, origin: str) -> EvalProgram fails { JsError } {
-    let p = Parser { tokens: lex(source)?, strict, origin: origin.clone(), evaluating: true }
+priv fn eval_code(source: str, strict: bool, origin: str, enclosing: FunctionKind, allow_target: bool) -> EvalProgram fails { JsError } {
+    let p = Parser { tokens: lex(source)?, strict, origin: origin.clone(), evaluating: true, enclosing, allow_target }
     p.declaration_body("")?
     // The entry jump carries effective strictness including source directives.
     let isolated = p.code[0].strict
@@ -64,7 +64,11 @@ fn JSContext.eval_source(mut ctx: JSContext, args: Vec<JSValue>, scope: u64, fra
     let source = JS_ToString(input)
     if source.len() > ctx.remaining { fail JsError { message: "Instruction limit", offset: at, fatal: true } }
     ctx.remaining -= source.len()
-    let program = match try eval_code(source,strict,origin) {
+    let owner = ctx.resolve(scope,"this")
+    let id = ctx.scopes[owner].function_id
+    let enclosing = FunctionKind.Ordinary
+    if id < ctx.functions.len() && ctx.code[ctx.functions[id].entry].op is .Function { form, .. } { enclosing = form }
+    let program = match try eval_code(source,strict,origin,enclosing,id < ctx.functions.len()) {
         .Ok(script) => script.clone()
         .Err(err) => { fail JsError { category: "SyntaxError", message: err.message.clone(), offset: err.offset, fatal: err.fatal } }
     }
