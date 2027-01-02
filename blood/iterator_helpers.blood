@@ -1,0 +1,182 @@
+namespace bloodjs
+
+// Iterator records cache next. The return method is deliberately looked up
+// only when closing a record. A wrapper forwards results without reading them.
+struct IteratorHelper {
+    op: str
+    outer: Cursor
+    inner: Option<Cursor> = .None
+    arg: JSValue = .Undefined
+    limit: u64 = 0
+    index: u64 = 0
+    partial: bool = false
+    buffer: Vec<JSValue> = []
+    inputs: Vec<JSValue> = []
+    records: Vec<Cursor> = []
+    keys: Vec<str> = []
+    mode: str = "shortest"
+}
+
+fn direct_iterator(source: JSValue) -> Cursor {
+    Cursor { source: source.clone(), values: true, scope: 0 }
+}
+
+fn exhausted() -> Step { Step { value: .Undefined, done: true } }
+
+fn JSContext.iterator_builtin(mut ctx: JSContext, proto: u64, key: str, op: str, label: str, length: f64) {
+    ctx.register_native_method("Iterator.$op",label,length)
+    ctx.heap[proto].fields.insert(key.clone(),.Native { name: "Iterator.$op" })
+}
+
+fn JSContext.init_iterator_helpers(mut ctx: JSContext) {
+    ctx.register_native_method("Iterator","Iterator",0.0)
+    let ctor = ctx.native_methods.lookup("Iterator") ?? NO_OBJECT
+    let root = ctx.with_proto(OBJECT_PROTO)
+    let proto = ctx.object_id(root)
+    ctx.iterator_root = proto
+    ctx.heap[ctor].fields.insert("prototype",root)
+    ctx.scopes[0].vars.insert("Iterator",.Native { name: "Iterator" })
+    for key in ["from","concat","zip","zipKeyed"] {
+        ctx.iterator_builtin(ctor,key,key,key,if key == "concat" { 0.0 } else { 1.0 })
+    }
+    for key in ["constructor","toStringTag"] {
+        let property = if key == "constructor" { key.clone() } else { ctx.well_known(key) }
+        let label = if key == "constructor" { key.clone() } else { "[Symbol.toStringTag]" }
+        for kind in ["get","set"] {
+            let name = "Iterator.$kind.$key"
+            ctx.register_native_method(name,"$kind $label",if kind == "get" { 0.0 } else { 1.0 })
+            ctx.accessor(proto,property,kind == "get",.Native { name })
+        }
+    }
+    for key in ["map","filter","take","drop","flatMap","chunks","windows","some","every","find",
+                "forEach","reduce","toArray","includes","join"] {
+        ctx.iterator_builtin(proto,key,key,key,if key == "toArray" { 0.0 } else { 1.0 })
+    }
+    ctx.iterator_builtin(proto,ctx.well_known("dispose"),"dispose","[Symbol.dispose]",0.0)
+    ctx.heap[proto].fields.insert(ctx.well_known("iterator"),.Native { name: "iteratorSelf" })
+    ctx.heap[ctx.iterator_proto].prototype = proto
+    ctx.heap[ctx.generator_proto].prototype = proto
+    ctx.string_iter_proto = ctx.store_object(Object { array: false, prototype: proto })
+    ctx.map_iter_proto = ctx.store_object(Object { array: false, prototype: proto })
+    ctx.set_iter_proto = ctx.store_object(Object { array: false, prototype: proto })
+    for label in ["Array","Map","Set","String"] {
+        let id = ctx.iterator_brand(label)
+        let key = ctx.well_known("toStringTag")
+        ctx.heap[id].fields.insert(key.clone(),string("$label Iterator"))
+        ctx.heap[id].flags.insert(key,Attributes { writable: false })
+        ctx.iterator_builtin(id,"next","next.$label","next",0.0)
+    }
+    ctx.helper_proto = ctx.store_object(Object { array: false, prototype: proto })
+    ctx.wrapper_proto = ctx.store_object(Object { array: false, prototype: proto })
+    let tag = ctx.well_known("toStringTag")
+    ctx.heap[ctx.helper_proto].fields.insert(tag.clone(),string("Iterator Helper"))
+    ctx.heap[ctx.helper_proto].flags.insert(tag,Attributes { writable: false })
+    for key in ["next","return"] {
+        ctx.iterator_builtin(ctx.helper_proto,key,"helper.$key",key,0.0)
+        ctx.iterator_builtin(ctx.wrapper_proto,key,"wrap.$key",key,0.0)
+    }
+}
+
+fn JSContext.iterable_record(mut ctx: JSContext, value: JSValue, strings: bool, depth: u64, at: u64) -> Cursor fails { JsError } {
+    if !reference_value(value) && !(strings && kind(value) == "string") { fail iterator_error(at) }
+    let factory = ctx.iterator_method(value,depth,at)?
+    if !nullish(factory) { return ctx.cursor_from(value,factory,0,depth,at)? }
+    let cursor = direct_iterator(value)
+    cursor.next = ctx.read_member(value,"next",depth,at)?
+    cursor
+}
+
+fn JSContext.store_helper(mut ctx: JSContext, move state: IteratorHelper) -> JSValue {
+    let wrapper = state.op == "from"
+    let prototype = if wrapper { ctx.wrapper_proto } else { ctx.helper_proto }
+    let id = ctx.store_object(Object { array: false, prototype, helper: [state] })
+    .Object { id }
+}
+
+fn JSContext.iterator_static(mut ctx: JSContext, op: str, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
+    if op == "from" {
+        let outer = ctx.iterable_record(args.get_cloned(0) ?? JSValue.Undefined,true,depth,at)?
+        if ctx.instance_of(outer.source,.Native { name: "Iterator" },depth,at)? { return outer.source.clone() }
+        return ctx.store_helper(IteratorHelper { op: "from", outer })
+    }
+    // Validate and cache each iterator method now, open its iterator lazily.
+    let state = IteratorHelper { op: "concat", outer: direct_iterator(.Undefined) }
+    state.outer.done = true
+    for item in args {
+        if !reference_value(item) { fail iterator_error(at) }
+        let factory = ctx.iterator_method(item,depth,at)?
+        if kind(factory) != "function" { fail iterator_error(at) }
+        state.inputs.push(item.clone())
+        state.inputs.push(factory)
+    }
+    // Pop in input order without copying the tail on each transition.
+    state.inputs.reverse()
+    ctx.store_helper(state)
+}
+
+fn JSContext.iterator_call(mut ctx: JSContext, op: str, receiver: JSValue, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
+    if op.starts_with("next.") {
+        let step = ctx.branded_step(op[5..op.len()],receiver,depth,at)?
+        return ctx.step_object(step)
+    }
+    if op == "zip" || op == "zipKeyed" { return ctx.zip_iterator(op,args,depth,at)? }
+    if op == "from" || op == "concat" { return ctx.iterator_static(op,args,depth,at)? }
+    if op == "get.constructor" { return .Native { name: "Iterator" } }
+    if op == "get.toStringTag" { return string("Iterator") }
+    if op == "asyncSelf" { return receiver.clone() }
+    if op == "ignore" { return .Undefined }
+    if op == "asyncDispose" {
+        let target = ctx.pending_promise()
+        if (try ctx.dispose_async_iterator(target,receiver,depth,at)) is .Err(err) { ctx.reject_error(target,err)? }
+        return .Object { id: target }
+    }
+    if op == "dispose" {
+        let method = ctx.read_member(receiver,"return",depth,at)?
+        if !nullish(method) { let _result = ctx.call_value(method,receiver,[],depth+1,at)? }
+        return .Undefined
+    }
+    if !reference_value(receiver) { fail iterator_error(at) }
+    let id = ctx.object_id(receiver)
+    if op.starts_with("set.") {
+        if id == ctx.iterator_root || id >= ctx.heap.len() { fail iterator_error(at) }
+        let key = if op == "set.constructor" { "constructor" } else { ctx.well_known("toStringTag") }
+        let value = args.get_cloned(0) ?? JSValue.Undefined
+        if ctx.owns(id,key) { ctx.write_member(receiver,key,value,depth,at)? }
+        else if !set_stored(mut ctx,receiver,key,value) { fail iterator_error(at) }
+        return .Undefined
+    }
+    if op.starts_with("wrap.") || op.starts_with("helper.") {
+        return ctx.resume_helper(id,op,depth,at)?
+    }
+    let state = IteratorHelper { op: op.clone(), outer: direct_iterator(receiver), arg: args.get_cloned(0) ?? JSValue.Undefined }
+    if (try state.validate(mut ctx,args,depth,at)) is .Err(err) {
+        state.outer.close_abrupt(mut ctx,depth,at,err)?
+    }
+    state.outer.next = ctx.read_member(receiver,"next",depth,at)?
+    match op {
+        "map" | "filter" | "take" | "drop" | "flatMap" | "chunks" | "windows" => ctx.store_helper(state)
+        _ => {
+            let result = try state.consume(mut ctx,args,depth,at)
+            if result is .Err(err) { state.outer.close_abrupt(mut ctx,depth,at,err)? }
+            result?
+        }
+    }
+}
+
+fn Cursor.close_abrupt(c: Cursor, mut ctx: JSContext, depth: u64, at: u64, err: JsError) fails { JsError } {
+    if !err.fatal {
+        let result = try c.close(mut ctx,depth,at)
+        if result is .Err(cleanup) && cleanup.fatal { fail cleanup.clone() }
+    }
+    fail err.clone()
+}
+
+// Async disposal waits for return() and discards its fulfillment
+// value. Failures from lookup, invocation and assimilation reject the result.
+fn JSContext.dispose_async_iterator(mut ctx: JSContext, target: u64, receiver: JSValue, depth: u64, at: u64) fails { JsError } {
+    let method = ctx.read_member(receiver,"return",depth,at)?
+    if nullish(method) { ctx.settle(target,.Undefined,false); return }
+    let value = ctx.call_value(method,receiver,[],depth+1,at)?
+    let source = ctx.as_promise(value,depth,at)?
+    ctx.subscribe(source,Reaction { target, action: .Then { success: .Native { name: "Iterator.ignore" }, failure: .Undefined } })
+}

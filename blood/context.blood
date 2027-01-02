@@ -55,6 +55,9 @@ struct Object {
     iter_input: JSValue = .Undefined
     iter_source: u64 = NO_OBJECT
     iter_kind: str = ""
+    iter_brand: u64 = NO_OBJECT
+    helper: Vec<IteratorHelper> = []
+    helper_busy: bool = false
     async_generator: bool = false
     requests: Vec<GeneratorRequest> = []
     request_head: u64 = 0
@@ -108,6 +111,12 @@ pub struct JSContext {
     tables: Vec<Collection> = []
     collection_ctors: Map<str,u64> = Map.new<str,u64>()
     iterator_proto: u64 = 0
+    string_iter_proto: u64 = NO_OBJECT
+    map_iter_proto: u64 = NO_OBJECT
+    set_iter_proto: u64 = NO_OBJECT
+    iterator_root: u64 = NO_OBJECT
+    helper_proto: u64 = NO_OBJECT
+    wrapper_proto: u64 = NO_OBJECT
     module_directory: str = ""
     async_generator_proto: u64 = 0
     generator_proto: u64 = 0
@@ -178,8 +187,8 @@ pub fn JS_NewContext() -> JSContext {
     ctx.init_descriptors()
     ctx.init_primitives()
     ctx.init_wrappers()
-    ctx.init_bigint()
     ctx.init_symbols()
+    ctx.init_bigint()
     ctx.init_errors()
     ctx.init_date()
     ctx.init_intl()

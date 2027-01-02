@@ -123,7 +123,7 @@ fn JSContext.object_call(mut ctx: JSContext, name: str, args: Vec<JSValue>, at: 
     let id = ctx.object_id(first)
     match name {
         "Object" => {
-            if first is .Number { .. } || first is .Bool { .. } || kind(first) == "string" { return ctx.box_primitive(first,at)? }
+            if first is .Big { .. } || first is .Number { .. } || first is .Bool { .. } || kind(first) == "string" { return ctx.box_primitive(first,at)? }
             if first is .Symbol { .. } {
                 let box_id = ctx.store_object(Object { array: false, prototype: ctx.symbol_proto, symbol_data: .Some(first) })
                 return .Object { id: box_id }
@@ -384,7 +384,7 @@ fn JSContext.invoke_base(mut ctx: JSContext, base: u64, receiver: JSValue, args:
         return ctx.invoke(.Function { id },receiver,args,depth,at,true,target)?
     }
     let name = ctx.heap[base].native_name.clone()
-    if name == "Object" { return receiver.clone() }
+    if name == "Object" || name == "Iterator" { return receiver.clone() }
     let result = ctx.invoke(.Native { name },receiver,args,depth,at,true)?
     if result is .Object { id: obj } && receiver is .Object { id: initial } {
         ctx.heap[obj].prototype = ctx.heap[initial].prototype

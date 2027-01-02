@@ -1,0 +1,105 @@
+namespace bloodjs
+
+fn JSContext.zip_iterator(mut ctx: JSContext, op: str, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
+    let source = args.get_cloned(0) ?? JSValue.Undefined
+    let options = args.get_cloned(1) ?? JSValue.Undefined
+    if !reference_value(source) { fail iterator_error(at) }
+    let h = IteratorHelper { op: op.clone(), outer: direct_iterator(.Undefined) }
+    h.outer.done = true
+    let padding = JSValue.Undefined
+    if !(options is .Undefined) {
+        if !reference_value(options) { fail iterator_error(at) }
+        let mode = ctx.read_member(options,"mode",depth,at)?
+        if !(mode is .Undefined) {
+            if !(mode is .Text { s: "shortest" | "longest" | "strict" }) { fail iterator_error(at) }
+            h.mode = JS_ToString(mode)
+        }
+        if h.mode == "longest" {
+            padding = ctx.read_member(options,"padding",depth,at)?
+            if !(padding is .Undefined) && !reference_value(padding) { fail iterator_error(at) }
+        }
+    }
+    if (try h.open_zip(mut ctx,source,padding,depth,at)) is .Err(err) { h.fail_iteration(mut ctx,depth,at,err)? }
+    ctx.store_helper(h)
+}
+
+fn IteratorHelper.open_zip(mut h: IteratorHelper, mut ctx: JSContext, source: JSValue, padding: JSValue, depth: u64, at: u64) fails { JsError } {
+    let keyed = h.op == "zipKeyed"
+    if keyed {
+        let keys = ctx.script_keys(source,.AllOwn,depth,at)?
+        for key in keys {
+            ctx.job_step(at)?
+            if !ctx.visible_key(source,key,true,depth,at)? { continue }
+            let value = ctx.read_member(source,key,depth,at)?
+            if value is .Undefined { continue }
+            h.keys.push(key.clone())
+            h.records.push(ctx.iterable_record(value,false,depth,at)?)
+        }
+    } else {
+        h.outer = ctx.open_cursor(source,0,depth,at)?
+        while h.outer.advance(mut ctx,depth,at)? {
+            ctx.job_step(at)?
+            h.records.push(ctx.iterable_record(h.outer.current,false,depth,at)?)
+        }
+    }
+    if h.mode != "longest" { return }
+    if !keyed && !(padding is .Undefined) { h.outer = ctx.open_cursor(padding,0,depth,at)? }
+    for i in 0..h.records.len() {
+        ctx.job_step(at)?
+        if padding is .Undefined { h.buffer.push(.Undefined) }
+        else if keyed { h.buffer.push(ctx.read_member(padding,h.keys[i],depth,at)?) }
+        else if h.outer.advance(mut ctx,depth,at)? { h.buffer.push(h.outer.current.clone()) }
+        else { h.buffer.push(.Undefined) }
+    }
+    let close = try h.outer.close(mut ctx,depth,at)
+    h.outer.done = true
+    close?
+}
+
+// Close in reverse opening order. Preserve the original abrupt completion
+// or, for a normal return, the first exception thrown during cleanup.
+fn IteratorHelper.close_records(mut h: IteratorHelper, mut ctx: JSContext, depth: u64, at: u64) fails { JsError } {
+    let first: Option<JsError> = .None
+    while (try h.records.pop()).ok() is .Some(c) {
+        if (try c.close(mut ctx,depth,at)) is .Err(err) {
+            if err.fatal { fail err.clone() }
+            if first.is_none() { first = .Some(err.clone()) }
+        }
+    }
+    if first is .Some(e) { fail e.clone() }
+}
+
+fn IteratorHelper.fail_iteration(mut h: IteratorHelper, mut ctx: JSContext, depth: u64, at: u64, err: JsError) fails { JsError } {
+    if err.fatal { fail err.clone() }
+    if (try h.close_records(mut ctx,depth,at)) is .Err(cleanup) && cleanup.fatal { fail cleanup.clone() }
+    h.outer.close_abrupt(mut ctx,depth,at,err)?
+}
+
+fn IteratorHelper.pull_zip(mut h: IteratorHelper, mut ctx: JSContext, depth: u64, at: u64) -> Step fails { JsError } {
+    let keyed = h.op == "zipKeyed"
+    let row = if keyed { ctx.with_proto(NO_OBJECT) } else { ctx.allocate(true) }
+    let any = false
+    for i in 0..h.records.len() {
+        ctx.job_step(at)?
+        let value = JSValue.Undefined
+        if h.records[i].advance(mut ctx,depth,at)? {
+            any = true
+            value = h.records[i].current.clone()
+        } else if h.mode == "longest" { value = h.buffer[i].clone() }
+        else {
+            if h.mode == "strict" {
+                if i > 0 { fail iterator_error(at) }
+                for j in 1..h.records.len() {
+                    if h.records[j].advance(mut ctx,depth,at,.Skip)? { fail iterator_error(at) }
+                }
+            }
+            h.close_records(mut ctx,depth,at)?
+            return exhausted()
+        }
+        if keyed { let _ok = set_stored(mut ctx,row,h.keys[i],value) }
+        else { ctx.append_item(row,value,at)? }
+    }
+    if !any { return exhausted() }
+    h.index += 1
+    Step { value: row, done: false }
+}

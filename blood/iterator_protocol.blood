@@ -8,9 +8,17 @@ fn JSContext.init_iterators(mut ctx: JSContext) {
     }
     ctx.heap[ARRAY_PROTO].fields.insert(key.clone(),.Native { name: "arrayIterator.values" })
     ctx.heap[ctx.string_proto].fields.insert(key.clone(),.Native { name: "stringIterator" })
-    ctx.heap[ctx.iterator_proto].fields.insert(key.clone(),.Native { name: "iteratorSelf" })
-    ctx.heap[ctx.generator_proto].fields.insert(key,.Native { name: "iteratorSelf" })
-    ctx.heap[ctx.async_generator_proto].fields.insert(async_key,.Native { name: "iteratorSelf" })
+    ctx.init_iterator_helpers()
+    let async_root = ctx.store_object(Object { array: false, prototype: OBJECT_PROTO })
+    ctx.heap[ctx.async_generator_proto].prototype = async_root
+    ctx.iterator_builtin(async_root,async_key,"asyncSelf","[Symbol.asyncIterator]",0.0)
+    ctx.iterator_builtin(async_root,ctx.well_known("asyncDispose"),"asyncDispose","[Symbol.asyncDispose]",0.0)
+    for id in [ctx.generator_proto,ctx.async_generator_proto] {
+        let label = if id == ctx.generator_proto { "Generator" } else { "AsyncGenerator" }
+        let tag = ctx.well_known("toStringTag")
+        ctx.heap[id].fields.insert(tag.clone(),string(label))
+        ctx.heap[id].flags.insert(tag,Attributes { writable: false })
+    }
 }
 
 fn JSContext.sequence_iterator(mut ctx: JSContext, name: str, receiver: JSValue, depth: u64, at: u64) -> JSValue fails { JsError } {
@@ -19,7 +27,8 @@ fn JSContext.sequence_iterator(mut ctx: JSContext, name: str, receiver: JSValue,
     let input = receiver.clone()
     if text && kind(input) != "string" { input = string(ctx.implicit_string(input,depth,at)?) }
     let mode = if text { "string" } else { name[14..name.len()].clone() }
-    let id = ctx.store_object(Object { array: false, prototype: ctx.iterator_proto, iter_kind: mode, iter_input: input })
+    let prototype = if text { ctx.string_iter_proto } else { ctx.iterator_proto }
+    let id = ctx.store_object(Object { array: false, prototype, iter_brand: prototype, iter_kind: mode, iter_input: input })
     .Object { id }
 }
 
@@ -121,7 +130,7 @@ fn Cursor.sync_step(cursor: Cursor, mut ctx: JSContext, method: str, args: Vec<J
         }
         return Step { value: args.get_cloned(0) ?? JSValue.Undefined, done: true }
     }
-    if f is .Native { name: "collectionNext" } { return ctx.builtin_step(cursor.source,depth,at)? }
+    if f is .Native { name } && name.starts_with("Iterator.next.") { return ctx.branded_step(name[14..name.len()],cursor.source,depth,at)? }
     if f is .Native { name } && name == method && cursor.source is .Object { id } && ctx.heap[id].generator {
         return ctx.generator_step(id,method,args.get_cloned(0) ?? JSValue.Undefined,depth,at)?
     }
@@ -135,4 +144,21 @@ fn Cursor.close(c: Cursor, mut ctx: JSContext, depth: u64, at: u64) fails { JsEr
     if nullish(f) { return }
     let result = ctx.call_value(f,c.source,[],depth+1,at)?
     if !reference_value(result) { fail iterator_error(at) }
+}
+
+// Store the original iterator brand separately from the mutable prototype.
+fn JSContext.iterator_brand(ctx: JSContext, label: str) -> u64 {
+    match label {
+        "Array" => ctx.iterator_proto
+        "String" => ctx.string_iter_proto
+        "Map" => ctx.map_iter_proto
+        "Set" => ctx.set_iter_proto
+        _ => NO_OBJECT
+    }
+}
+
+fn JSContext.branded_step(mut ctx: JSContext, label: str, receiver: JSValue, depth: u64, at: u64) -> Step fails { JsError } {
+    let id = ctx.object_id(receiver)
+    if id >= ctx.heap.len() || ctx.heap[id].iter_brand != ctx.iterator_brand(label) { fail iterator_error(at) }
+    ctx.builtin_step(receiver,depth,at)?
 }

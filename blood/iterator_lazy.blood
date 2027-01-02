@@ -1,0 +1,99 @@
+namespace bloodjs
+
+fn JSContext.resume_helper(mut ctx: JSContext, id: u64, op: str, depth: u64, at: u64) -> JSValue fails { JsError } {
+    let wrapper = op.starts_with("wrap.")
+    let closing = op.ends_with(".return")
+    if id >= ctx.heap.len() || ctx.heap[id].helper_busy || ctx.heap[id].helper.is_empty() ||
+        (ctx.heap[id].helper[0].op == "from") != wrapper { fail iterator_error(at) }
+    if wrapper {
+        let source = ctx.heap[id].helper[0].outer.source.clone()
+        let method = if closing { ctx.read_member(source,"return",depth,at)? } else { ctx.heap[id].helper[0].outer.next.clone() }
+        if closing && nullish(method) { return ctx.step_object(exhausted()) }
+        return ctx.call_value(method,source,[],depth+1,at)?
+    }
+    if ctx.heap[id].helper[0].op == "done" { return ctx.step_object(exhausted()) }
+    // Do not retain references into the heap across user code. A return
+    // before first next marks the helper completed before invoking cleanup.
+    let finished = IteratorHelper { op: "done", outer: direct_iterator(.Undefined) }
+    let state = std.mem.replace(mut ctx.heap[id].helper[0],finished)
+    ctx.heap[id].helper_busy = !closing || state.index != 0
+    defer { ctx.heap[id].helper_busy = false }
+    if closing {
+        if state.inner is .Some(inner) {
+            if (try inner.close(mut ctx,depth,at)) is .Err(err) { state.outer.close_abrupt(mut ctx,depth,at,err)? }
+        }
+        state.close_records(mut ctx,depth,at)?
+        state.outer.close(mut ctx,depth,at)?
+        return ctx.step_object(exhausted())
+    }
+    let result = try state.pull(mut ctx,depth,at)
+    if result is .Err(err) {
+        state.fail_iteration(mut ctx,depth,at,err)?
+    }
+    let step = result?
+    if !step.done { ctx.heap[id].helper[0] = state }
+    ctx.step_object(step)
+}
+
+fn IteratorHelper.pull(mut h: IteratorHelper, mut ctx: JSContext, depth: u64, at: u64) -> Step fails { JsError } {
+    if h.op == "zip" || h.op == "zipKeyed" { return h.pull_zip(mut ctx,depth,at)? }
+    if h.op == "windows" || h.op == "chunks" { return h.group(mut ctx,depth,at)? }
+    while true {
+        ctx.job_step(at)?
+        if h.op == "take" && h.index >= h.limit {
+            let close = try h.outer.close(mut ctx,depth,at)
+            h.outer.done = true
+            close?
+            return exhausted()
+        }
+        if h.inner is .Some(active) {
+            let inner = active.clone()
+            if inner.advance(mut ctx,depth,at)? {
+                let value = inner.current.clone()
+                h.inner = .Some(inner)
+                return Step { value, done: false }
+            }
+            h.inner = .None
+        }
+        let read = if h.op == "drop" && h.index < h.limit { StepRead.Skip } else { StepRead.Value }
+        if !h.outer.advance(mut ctx,depth,at,read)? {
+            if h.op != "concat" || h.inputs.is_empty() { return exhausted() }
+            let source = (try h.inputs.pop()).ok() ?? JSValue.Undefined
+            let factory = (try h.inputs.pop()).ok() ?? JSValue.Undefined
+            h.outer = ctx.cursor_from(source,factory,0,depth,at)?
+            continue
+        }
+        let value = h.outer.current.clone()
+        let i = h.index
+        h.index += 1
+        if h.op == "drop" && i < h.limit { continue }
+        if h.op == "map" || h.op == "filter" || h.op == "flatMap" {
+            let mapped = ctx.call_value(h.arg,.Undefined,[value.clone(),num(i.to_f64())],depth+1,at)?
+            if h.op == "map" { return Step { value: mapped, done: false } }
+            if h.op == "flatMap" { h.inner = .Some(ctx.iterable_record(mapped,false,depth,at)?); continue }
+            if !truth(mapped) { continue }
+        }
+        return Step { value, done: false }
+    }
+    exhausted()
+}
+
+fn IteratorHelper.group(mut h: IteratorHelper, mut ctx: JSContext, depth: u64, at: u64) -> Step fails { JsError } {
+    if h.op == "chunks" { h.buffer = [] }
+    else if h.buffer.len() == h.limit { h.buffer = h.buffer.slice(1,h.limit) }
+    while h.buffer.len() < h.limit {
+        ctx.job_step(at)?
+        if !h.outer.advance(mut ctx,depth,at)? {
+            if h.buffer.is_empty() || (h.op == "windows" && (!h.partial || h.index > 0)) { return exhausted() }
+            break
+        }
+        h.buffer.push(h.outer.current.clone())
+    }
+    let value = ctx.allocate(true)
+    for item in h.buffer {
+        ctx.job_step(at)?
+        ctx.append_item(value,item,at)?
+    }
+    h.index += 1
+    Step { value, done: false }
+}

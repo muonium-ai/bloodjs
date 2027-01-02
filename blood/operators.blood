@@ -67,7 +67,7 @@ fn nullish(v: JSValue) -> bool { v is .Null || v is .Undefined }
 fn reference_value(v: JSValue) -> bool { v is .Object { .. } || kind(v) == "function" }
 
 fn JSContext.object_tag(mut ctx: JSContext, v: JSValue, depth: u64, at: u64) -> JSValue fails { JsError } {
-    if reference_value(v) || v is .Symbol { .. } {
+    if reference_value(v) || v is .Symbol { .. } || v is .Big { .. } {
         let tag = ctx.read_member(v,ctx.well_known("toStringTag"),depth+1,at)?
         if kind(tag) == "string" { return string("[object ${JS_ToString(tag)}]") }
     }

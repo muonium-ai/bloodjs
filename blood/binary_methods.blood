@@ -165,7 +165,7 @@ fn JSContext.binary_method(mut ctx: JSContext, name: str, receiver: JSValue, arg
     let ctor = "${ctx.heap[id].format}Array"
     let second = args.get_cloned(1) ?? JSValue.Undefined
     if op == "keys" || op == "values" || op == "entries" {
-        let iter = ctx.store_object(Object { array: false, prototype: ctx.iterator_proto, iter_source: id, iter_kind: op.clone() })
+        let iter = ctx.store_object(Object { array: false, prototype: ctx.iterator_proto, iter_brand: ctx.iterator_proto, iter_source: id, iter_kind: op.clone() })
         return .Object { id: iter }
     }
     if op == "fill" {

@@ -63,3 +63,55 @@ test "suspended iterator records trace cached next and built-in sources" {
     while JS_ExecutePendingJob(mut ctx)? { let _step = JS_RunGC(mut ctx,[]) }
     assert JS_TakeOutput(mut ctx) == "1\n2\n"
 }
+
+test "iterator helpers share the abstract iterator prototype and preserve brands" {
+    assert evaluate("class I extends Iterator{};new I() instanceof Iterator && [].values() instanceof Iterator && (function*(){})() instanceof Iterator")? == "true"
+    assert evaluate("try{new Iterator()}catch(e){e instanceof TypeError}")? == "true"
+    assert evaluate("let i=[].values();Iterator.from(i)===i && Object.getPrototypeOf(Object.getPrototypeOf(i))===Iterator.prototype")? == "true"
+    assert evaluate("try{[].values().next.call(new Set().values())}catch(e){e instanceof TypeError}")? == "true"
+    assert evaluate("let i=new Set([2]).values(),n=i.next;Object.setPrototypeOf(i,null);n.call(i).value")? == "2"
+    assert evaluate("let o=Object(42n);o.valueOf()===42n && o.toString(16)==='2a' && Object.prototype.toString.call(o)==='[object BigInt]'")? == "true"
+}
+
+test "lazy transforms cache next, skip dropped values and close on early return" {
+    assert evaluate("let n=0,v=0,r=0,i={get next(){n++;return ()=>({get value(){return ++v}})},return(){r++;return {}}};let h=Iterator.from(i).drop(2).take(2);[n,v,h.join(),n,v,r,h.next().done].join()")? == "1,0,1,2,1,2,1,true"
+    assert evaluate("let log=[];function* g(x){try{yield x;yield x+1}finally{log.push(x)}}let i=g(1).flatMap(x=>g(x+2));i.next();i.return();log.join()")? == "3,1"
+    assert evaluate("let i=[1].values().map(()=>i.next());try{i.next()}catch(e){e instanceof TypeError && i.next().done}")? == "true"
+    assert evaluate("Iterator.from('a😀').map((x,i)=>x+i).join('-')")? == "a0-😀1"
+}
+
+test "iterator callback failures close once and preserve the first error" {
+    assert evaluate("let i={next(){return {value:1}},return(){throw 2}};try{Iterator.from(i).map(()=>{throw 1}).next()}catch(e){e}")? == "1"
+    assert evaluate("let n=0,i={next(){throw 1},return(){n++;return {}}};try{Iterator.from(i).toArray()}catch(e){n}")? == "0"
+    assert evaluate("let log='',i={get next(){log+='n'},return(){log+='r';return {}}};try{Iterator.prototype.filter.call(i,3)}catch(e){log}")? == "r"
+    assert evaluate("let i=[1,2].values(),j=i.take(0);j.next().done && i.next().value===1")? == "true"
+}
+
+test "eager iterator consumers and grouped output" {
+    assert evaluate("Iterator.concat([1,2],[3]).reduce((a,x,i)=>a+x*i,0)")? == "8"
+    assert evaluate("let a=[1,2,3];a.values().every(x=>x>0)&&a.values().some(x=>x===2)&&a.values().find(x=>x>2)===3&&[NaN].values().includes(NaN)")? == "true"
+    assert evaluate("[1,2,3].values().windows(2).map(a=>a.join()).join('|')")? == "1,2|2,3"
+    assert evaluate("[1,2,3].values().chunks(2).map(a=>a.join()).join('|')")? == "1,2|3"
+    assert evaluate("[1,2].values().windows(4,'allow-partial').toArray().join()")? == "1,2"
+}
+
+test "joint iteration supports padding, keyed rows and reverse cleanup" {
+    assert evaluate("Iterator.zip([[1,2],[3]],{mode:'longest',padding:[0,4]}).map(a=>a.join()).join('|')")? == "1,3|2,4"
+    assert evaluate("let s=Symbol(),v=Iterator.zipKeyed({[s]:[2],x:[1]}).next().value;Object.getPrototypeOf(v)===null && v[s]+v.x===3")? == "true"
+    assert evaluate("try{Iterator.zip([[1],[]],{mode:'strict'}).next()}catch(e){e instanceof TypeError}")? == "true"
+    assert evaluate("let log=[];function* g(n){try{yield n}finally{log.push(n)}}let it=Iterator.zip([g(1),g(2)]);it.next();it.return();log.join()")? == "2,1"
+}
+
+test "collector preserves suspended helpers and cached iterator references" {
+    let ctx = JS_NewContext()
+    let _setup = JS_Eval(mut ctx,"let h=Iterator.concat([1,2],[3]).flatMap(x=>[x,x+1]).map(x=>x*2);h.next();let z=Iterator.zip([[1,2],[3]]);0")?
+    let _gc = JS_RunGC(mut ctx,[])
+    assert JS_ToString(JS_Eval(mut ctx,"h.join()+'|'+z.toArray().join()")?) == "4,4,6,6,8|1,3"
+}
+
+test "async disposal calls return with no arguments and propagates rejection" {
+    let proto = "async function* g(){}let p=Object.getPrototypeOf(Object.getPrototypeOf(g.prototype)),it=Object.create(p);"
+    assert run_jobs("${proto}it.return=function(){print(arguments.length);return Promise.resolve(42)};it[Symbol.asyncDispose]().then(print)")? == "0\nundefined\n"
+    assert run_jobs("${proto}it.return=()=>Promise.reject(42);it[Symbol.asyncDispose]().catch(print)")? == "42\n"
+    assert run_jobs("${proto}Object.defineProperty(it,'return',{get(){throw 7}});it[Symbol.asyncDispose]().catch(print)")? == "7\n"
+}

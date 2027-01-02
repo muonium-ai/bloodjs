@@ -158,7 +158,7 @@ fn JSContext.json_part(mut ctx: JSContext, mut w: JsonWriter, holder: JSValue, k
 // Apply observable numeric and string coercion only after toJSON and the replacer.
 fn JSContext.json_unbox(mut ctx: JSContext, v: JSValue, depth: u64, at: u64) -> JSValue fails { JsError } {
     if v is .Object { id } && ctx.heap[id].boxed is .Some(raw) {
-        if raw is .Bool { .. } { return raw.clone() }
+        if raw is .Bool { .. } || raw is .Big { .. } { return raw.clone() }
         if raw is .Number { .. } { return num(number(ctx.numeric_argument(v,depth,at)?)) }
         let text = ctx.primitive(v,true,depth,at)?
         if text is .Symbol { .. } { fail symbol_error(at) }

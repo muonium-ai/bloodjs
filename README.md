@@ -247,6 +247,16 @@ budget for that isolated RegExp fixture. To compare an existing release build, r
   patterns call `return` when available. Arrays expose `keys`, `values` and
   `entries`. Explicit iterators share their position across calls to `next`,
   spread and loops.
+- [Synchronous iterator helpers](blood/iterator_helpers.blood) include
+  `Iterator.from`, `Iterator.concat`, `Iterator.zip` and `Iterator.zipKeyed`.
+  [Lazy transforms](blood/iterator_lazy.blood) support `map`, `filter`, `flatMap`,
+  `drop`, `take`, `chunks` and `windows`. [Consumers](blood/iterator_consume.blood)
+  include `forEach`, `reduce`, `some`, `every`, `find`, `includes`, `join` and
+  `toArray`. [Joint iteration](blood/iterator_zip.blood) supports shortest,
+  longest with padding, and strict modes. Iterator objects support
+  `Symbol.dispose` and custom iterators can extend `Iterator`. Async generator
+  iterators inherit `Symbol.asyncIterator` and `Symbol.asyncDispose`. Async disposal
+  waits for `return()` and propagates cleanup errors through its promise.
 - [Built-in function objects](blood/intrinsics.blood) expose configurable,
   non-writable `name` and `length` properties. Anonymous classes in variable
   initializers and binding defaults receive a name before static initialization.
@@ -427,7 +437,8 @@ budget for that isolated RegExp fixture. To compare an existing release build, r
   Number and BigInt literals accept underscores between digits, including
   fractional and exponent digits for decimal Numbers. String conversions
   keep their own grammar. Magnitudes are limited to 32,768 bits for BigInts.
-  Boxed BigInt objects are unsupported. Some native methods still use Number coercion.
+  `Object(1n)` boxes a BigInt and supports `valueOf` and `toString`. Some native
+  methods still use Number coercion.
 - [Syntax checks](blood/syntax_validation.blood) catch conflicting declarations
   across blocks and switch cases, strict-mode binding errors, invalid parameter
   lists and duplicate object literal prototype setters before execution.

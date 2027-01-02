@@ -213,6 +213,11 @@ fn JSContext.reflect_call(mut ctx: JSContext, name: str, args: Vec<JSValue>, dep
             let builtin = third is .Native { name: native } && (ctx.collection_ctors.contains(native) || ctx.binary_ctors.contains(native) || native == "TypedArray")
             let bound = third is .Bound { id: bid } && ctx.heap[bid].bound is .Some(call) && ctx.script_constructor(call.target,at)?
             let valid = builtin || bound || ctx.script_constructor(third,at)?
+            if valid && obj is .Native { name: "Iterator" } {
+                let _values = ctx.apply_args(list,depth+1,at)?
+                let proto = ctx.object_id(ctx.read_member(third,"prototype",depth+1,at)?)
+                return ctx.with_proto(if proto < ctx.heap.len() { proto } else { ctx.iterator_root })
+            }
             if valid && obj is .Native { name: view } && ctx.binary_ctors.contains(view) && view.ends_with("Array") {
                 let values = ctx.apply_args(list,depth+1,at)?
                 // The length overload performs ToIndex before reading newTarget.prototype.

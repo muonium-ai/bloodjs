@@ -23,7 +23,7 @@ fn JSContext.init_wrappers(mut ctx: JSContext) {
 }
 
 fn JSContext.box_primitive(mut ctx: JSContext, value: JSValue, at: u64) -> JSValue fails { JsError } {
-    let prototype = if value is .Number { .. } { ctx.number_proto }
+    let prototype = if value is .Big { .. } { ctx.big_proto } else if value is .Number { .. } { ctx.number_proto }
         else if value is .Bool { .. } { ctx.boolean_proto } else { ctx.string_proto }
     let id = ctx.store_object(Object { array: false, prototype, boxed: .Some(value.clone()) })
     if prototype == ctx.string_proto {

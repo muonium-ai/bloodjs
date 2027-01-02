@@ -10,6 +10,9 @@ fn JSContext.init_bigint(mut ctx: JSContext) {
     ctx.big_proto = ctx.object_id(proto)
     ctx.heap[id].fields.insert("prototype",proto)
     ctx.heap[ctx.big_proto].fields.insert("constructor",.Native { name: "BigInt" })
+    let tag = ctx.well_known("toStringTag")
+    ctx.heap[ctx.big_proto].fields.insert(tag.clone(),string("BigInt"))
+    ctx.heap[ctx.big_proto].flags.insert(tag,Attributes { writable: false })
     for name in ["toString","valueOf"] {
         ctx.heap[ctx.big_proto].fields.insert(name.clone(),.Native { name: "BigInt.$name" })
     }
@@ -55,8 +58,8 @@ fn JSContext.big_call(mut ctx: JSContext, name: str, receiver: JSValue, args: Ve
     let first = args.get_cloned(0) ?? JSValue.Undefined
     if name == "BigInt" { return to_big(ctx.primitive(first,false,depth,at)?,true,at)?.checked(at)? }
     if name == "BigInt.toString" || name == "BigInt.valueOf" {
-        let .Big { value } = receiver.clone() else { fail big_type(at) }
-        if name == "BigInt.valueOf" { return receiver.clone() }
+        let .Big { value } = ctx.unbox(receiver) else { fail big_type(at) }
+        if name == "BigInt.valueOf" { return ctx.unbox(receiver) }
         let radix = ctx.primitive(first,false,depth,at)?
         if radix is .Symbol { .. } { fail symbol_error(at) }
         if radix is .Big { .. } { fail big_type(at) }

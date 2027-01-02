@@ -79,7 +79,6 @@ fn Collection.erase(mut table: Collection, hash: str) -> bool {
 
 fn JSContext.init_collections(mut ctx: JSContext) {
     ctx.iterator_proto = ctx.store_object(Object { array: false, prototype: OBJECT_PROTO })
-    ctx.heap[ctx.iterator_proto].fields.insert("next",.Native { name: "collectionNext" })
     for name in ["Map","Set","WeakMap","WeakSet"] {
         let ctor = ctx.store_object(Object { native_name: name.clone(), array: false, prototype: OBJECT_PROTO })
         let proto = ctx.store_object(Object { array: false, prototype: OBJECT_PROTO })
@@ -177,7 +176,8 @@ fn JSContext.collection_method(mut ctx: JSContext, name: str, receiver: JSValue,
             .Undefined
         }
         "keys" | "values" | "entries" => {
-            let iter = ctx.store_object(Object { array: false, prototype: ctx.iterator_proto, iter_source: id, iter_kind: op.clone() })
+            let prototype = if ctx.tables[t].keyed { ctx.map_iter_proto } else { ctx.set_iter_proto }
+            let iter = ctx.store_object(Object { array: false, prototype, iter_brand: prototype, iter_source: id, iter_kind: op.clone() })
             .Object { id: iter }
         }
         "forEach" => {

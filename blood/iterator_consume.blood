@@ -1,0 +1,91 @@
+namespace bloodjs
+
+fn iterator_range(at: u64) -> JsError {
+    JsError { category: "RangeError", message: "Iterator limit out of range", offset: at }
+}
+
+// Argument checks precede GetIteratorDirect. Invalid arguments close the
+// receiver without touching next, even when coercion itself throws.
+fn IteratorHelper.validate(mut h: IteratorHelper, mut ctx: JSContext, args: Vec<JSValue>, depth: u64, at: u64) fails { JsError } {
+    let second = args.get_cloned(1) ?? JSValue.Undefined
+    match h.op {
+        "take" | "drop" => {
+            let n = number(ctx.numeric_argument(h.arg,depth,at)?)
+            if n == std.f64.INFINITY { h.limit = NO_OBJECT; return }
+            if n != n || n > 9007199254740991.0 || std.f64.trunc(n) < 0.0 { fail iterator_range(at) }
+            h.limit = std.f64.trunc(n).to_u64()
+        }
+        "chunks" | "windows" | "includes" => {
+            let skip = h.op == "includes"
+            if skip && second is .Undefined { return }
+            let value = if skip { second.clone() } else { h.arg.clone() }
+            let .Number { n } = value else { fail iterator_error(at) }
+            if skip && n == std.f64.INFINITY { h.limit = NO_OBJECT; return }
+            if n != std.f64.trunc(n) || (!skip && std.f64.is_infinite(n)) { fail iterator_error(at) }
+            if n < (if skip { 0.0 } else { 1.0 }) || n > (if skip { 9007199254740991.0 } else { 4294967295.0 }) {
+                fail iterator_range(at)
+            }
+            h.limit = n.to_u64()
+            if h.op == "windows" && !(second is .Undefined) {
+                if !(second is .Text { s: "allow-partial" | "only-full" }) { fail iterator_error(at) }
+                h.partial = second is .Text { s: "allow-partial" }
+            }
+        }
+        "join" => {
+            h.arg = if h.arg is .Undefined { string(",") } else { ctx.primitive(h.arg,true,depth,at)? }
+            if h.arg is .Symbol { .. } { fail symbol_error(at) }
+        }
+        "toArray" => {}
+        _ => if kind(h.arg) != "function" { fail JsError { message: "Expected iterator callback", offset: at } }
+    }
+}
+
+fn IteratorHelper.consume(mut h: IteratorHelper, mut ctx: JSContext, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
+    let output = if h.op == "toArray" { ctx.allocate(true) } else { JSValue.Undefined }
+    let joined = JoinBuffer {}
+    let acc = args.get_cloned(1) ?? JSValue.Undefined
+    let index = 0u64
+    while true {
+        ctx.job_step(at)?
+        if !h.outer.advance(mut ctx,depth,at)? { break }
+        let value = h.outer.current.clone()
+        let stop = false
+        let result = JSValue.Undefined
+        if h.op == "toArray" { ctx.append_item(output,value,at)? }
+        else if h.op == "join" {
+            if index > 0 { joined.add(h.arg,at)? }
+            if !nullish(value) { joined.add(ctx.primitive(value,true,depth,at)?,at)? }
+        } else if h.op == "includes" {
+            stop = index >= h.limit && (same_value(value,h.arg) || equal(value,h.arg,false))
+            result = boolean(true)
+        } else if h.op == "reduce" {
+            if index == 0 && args.len() < 2 { acc = value.clone() }
+            else { acc = ctx.call_value(h.arg,.Undefined,[acc.clone(),value.clone(),num(index.to_f64())],depth+1,at)? }
+        } else {
+            let matched = truth(ctx.call_value(h.arg,.Undefined,[value.clone(),num(index.to_f64())],depth+1,at)?)
+            stop = (matched && (h.op == "some" || h.op == "find")) || (!matched && h.op == "every")
+            result = if h.op == "find" { value.clone() } else { boolean(matched) }
+        }
+        if stop {
+            let close = try h.outer.close(mut ctx,depth,at)
+            h.outer.done = true
+            close?
+            return result
+        }
+        index += 1
+    }
+    match h.op {
+        "every" => boolean(true)
+        "some" | "includes" => boolean(false)
+        "reduce" => {
+            if index == 0 && args.len() < 2 { fail JsError { message: "Empty iterator", offset: at } }
+            acc
+        }
+        "join" => {
+            if joined.units.is_empty() { return string(joined.text) }
+            append_text(mut joined.units,joined.text)
+            unit_string(joined.units.clone())
+        }
+        _ => output
+    }
+}

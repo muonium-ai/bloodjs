@@ -604,6 +604,8 @@ fn JSContext.invoke_native(mut ctx: JSContext, name: str, receiver: JSValue, arg
         let value = ctx.call_value(.Native { name: name.clone() },.Undefined,args,depth,at)?
         return ctx.box_primitive(value,at)?
     }
+    if name == "Iterator" { fail JsError { message: "Abstract Iterator constructor", offset: at } }
+    if name.starts_with("Iterator.") { return ctx.iterator_call(name[9..name.len()].clone(),receiver,args,depth,at)? }
     if name == "arraySpecies" { return receiver.clone() }
     if name.starts_with("Array.") { return ctx.array_builtin(receiver,name[6..name.len()],args,depth,at)? }
     if name.starts_with("BoxNumber.") || name.starts_with("BoxBoolean.") {
@@ -666,10 +668,6 @@ fn JSContext.invoke_native(mut ctx: JSContext, name: str, receiver: JSValue, arg
     "iteratorSelf" => receiver.clone()
     "stringIterator" | "arrayIterator.values" | "arrayIterator.keys" | "arrayIterator.entries" =>
         ctx.sequence_iterator(name,receiver,depth,at)?
-    "collectionNext" => {
-        let step = ctx.builtin_step(receiver,depth,at)?
-        ctx.step_object(step)
-    }
     "Proxy" => { fail JsError { message: "Proxy requires new", offset: at } }
     "Proxy.revocable" => ctx.new_proxy(args,true,at)?
     "eval" => ctx.eval_source(args,0,0,false,"",depth,at)?

@@ -100,6 +100,16 @@ fn Marks.trace(mut m: Marks, ctx: JSContext) {
                 m.visit(.Object { id: ctx.heap[id].buffer })
                 m.visit(.Object { id: ctx.heap[id].resolver_target })
                 for record in ctx.heap[id].disposals { m.disposal(record) }
+                for h in ctx.heap[id].helper {
+                    m.value(h.outer.source)
+                    m.value(h.outer.next)
+                    m.value(h.arg)
+                    if h.inner is .Some(inner) { m.value(inner.source); m.value(inner.next) }
+                    for c in h.records { m.value(c.source); m.value(c.next) }
+                    for key in h.keys { if symbol_key(key) { m.visit(.Object { id: symbol_id(key) }) } }
+                    for item in h.inputs { m.value(item) }
+                    for item in h.buffer { m.value(item) }
+                }
                 m.value(ctx.heap[id].iter_input)
                 m.visit(.Object { id: ctx.heap[id].iter_source })
                 let t = ctx.heap[id].table
@@ -253,7 +263,13 @@ fn JSContext.mark_roots(ctx: JSContext, roots: Vec<JSValue>) -> Marks {
     marks.visit(.Object { id: ctx.string_proto })
     marks.visit(.Object { id: ctx.async_generator_proto })
     marks.visit(.Object { id: ctx.generator_proto })
+    marks.visit(.Object { id: ctx.iterator_root })
     marks.visit(.Object { id: ctx.iterator_proto })
+    marks.visit(.Object { id: ctx.map_iter_proto })
+    marks.visit(.Object { id: ctx.set_iter_proto })
+    marks.visit(.Object { id: ctx.string_iter_proto })
+    marks.visit(.Object { id: ctx.helper_proto })
+    marks.visit(.Object { id: ctx.wrapper_proto })
     marks.visit(.Object { id: ctx.segments_proto })
     marks.visit(.Object { id: ctx.segment_iterator_proto })
     for name in ctx.binary_ctors.keys_view() {

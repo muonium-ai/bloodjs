@@ -17,7 +17,7 @@ fn intrinsic_length(name: str, key: str) -> f64 {
         "Map.set" | "WeakMap.set" | "parseInt" | "parse" | "pow" | "hypot" | "imul" | "min" | "max" |
         "Proxy.revocable" => 2.0
         "BoxNumber.toString" | "Date.parse" | "keys" | "values" | "entries" => 1.0
-        "ArrayBuffer.transfer" | "ArrayBuffer.transferToFixedLength" | "of" | "Date.now" | "iteratorSelf" | "stringIterator" | "collectionNext" | "withResolvers" => 0.0
+        "ArrayBuffer.transfer" | "ArrayBuffer.transferToFixedLength" | "of" | "Date.now" | "iteratorSelf" | "stringIterator" | "withResolvers" => 0.0
         _ => match key {
             "adopt" | "register" | "slice" | "substring" | "split" | "replace" | "replaceAll" | "copyWithin" | "splice" |
             "toSpliced" | "with" => 2.0
