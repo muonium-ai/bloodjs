@@ -1,6 +1,6 @@
 namespace bloodjs
 
-struct Member { key: str, shared: bool, field: bool = false, accessor: str = "" }
+struct Member { key: str, shared: bool, computed: bool = false, field: bool = false, accessor: str = "" }
 
 @derive(Copy)
 enum FunctionKind { Ordinary, Method, Arrow, AsyncFunction, AsyncArrow, AsyncMethod, Generator, GeneratorMethod, AsyncGenerator, AsyncGeneratorMethod, Constructor, Derived }
@@ -624,7 +624,7 @@ fn Parser.compile_function(mut p: Parser, begin: u64, move single: Vec<str>, for
     p.generator = is_generator(form)
     p.in_async = is_async(form)
     if arrow && p.peek() != "{" { p.expr(1)? }
-    else { p.expect("{")?; p.declaration_body("}")?; p.expect("}")?; p.emit(.Push { value: .Undefined }) }
+    else { p.expect("{")?; p.declaration_body("}",pc)?; p.expect("}")?; p.emit(.Push { value: .Undefined }) }
     let source = p.source[begin..p.tokens[p.pos-1].end].clone()
     if params.body_offset > 1 {
         let body = pc + params.body_offset
@@ -659,13 +659,14 @@ fn Parser.compile_function(mut p: Parser, begin: u64, move single: Vec<str>, for
 // At script and function entry, run direct function declarations once in
 // source order. Link them with ordinary jumps so GC can relocate the code
 // just like any other branch. The main path skips their original sites.
-fn Parser.declaration_body(mut p: Parser, end: str) fails { JsError } {
+fn Parser.declaration_body(mut p: Parser, end: str, function_pc: u64 = NO_OBJECT) fails { JsError } {
     let outer_strict = p.strict
     defer { p.strict = outer_strict }
     if p.tokens[p.pos].literal && p.tokens[p.pos].text == "use strict" {
         let next = p.tokens[p.pos+1]
         if next.newline || next.text == ";" || next.text == end { p.strict = true }
     }
+    if function_pc != NO_OBJECT { p.code[function_pc].strict = p.strict || p.module }
     let first = p.code.len()
     let link = first
     let guards: Vec<ResourceGuard> = []
@@ -933,7 +934,7 @@ fn Parser.class_body(mut p: Parser, begin: u64, move name: str, expression: bool
     let ctor = std.u64.MAX
     while !p.eat("}") {
         if p.eat(";") { continue }
-        let shared = p.peek() == "static" && (p.tokens[p.pos+1].text == "{" || p.tokens[p.pos+1].text == "*" ||
+        let shared = p.peek() == "static" && (p.tokens[p.pos+1].text == "[" || p.tokens[p.pos+1].text == "{" || p.tokens[p.pos+1].text == "*" ||
             identifier_start(byte_at(p.tokens[p.pos+1].text,0)) || private_name(p.tokens[p.pos+1].text))
         if shared { p.pos += 1 }
         if shared && p.peek() == "{" {
@@ -946,7 +947,13 @@ fn Parser.class_body(mut p: Parser, begin: u64, move name: str, expression: bool
         if asynchronous { p.pos += 1 }
         let generator = p.eat("*")
         let accessor = p.accessor_kind()
-        let key = if private_name(p.peek()) {
+        let computed = p.eat("[")
+        let key = if computed {
+            p.expr(1)?
+            p.expect("]")?
+            p.emit(.Unary { op: "propertyKey" })
+            ""
+        } else if private_name(p.peek()) {
             let identifier = p.peek()
             p.pos += 1
             identifier
@@ -957,7 +964,7 @@ fn Parser.class_body(mut p: Parser, begin: u64, move name: str, expression: bool
         }
         if shared && key == "prototype" { fail p.error_at("Static prototype is reserved") }
         if p.peek() != "(" {
-            if generator || !accessor.is_empty() || key == "constructor" { fail p.error_at("Invalid class field") }
+            if computed || generator || !accessor.is_empty() || key == "constructor" { fail p.error_at("Invalid class field") }
             p.initializer(false)?
             members.push(Member { key, shared, field: true })
             continue
@@ -966,7 +973,7 @@ fn Parser.class_body(mut p: Parser, begin: u64, move name: str, expression: bool
             else if derived { FunctionKind.Derived } else { FunctionKind.Constructor }
         if ctor == members.len() { constructor_pc = p.code.len() }
         p.function_body(method_start,form,accessor)?
-        members.push(Member { key, shared, accessor })
+        members.push(Member { key, shared, accessor, computed })
     }
     p.close_private_scope(members)?
     let source = p.source[begin..p.tokens[p.pos-1].end].clone()

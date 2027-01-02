@@ -84,22 +84,28 @@ fn write_bytes(mut bytes: Vec<u8>, offset: u64, format: str, value: f64, little:
 
 fn JSContext.init_binary(mut ctx: JSContext) {
     let formats = ["Uint8","Int8","Uint8Clamped","Uint16","Int16","Uint32","Int32","Float16","Float32","Float64","ArrayBuffer","DataView"]
+    let typed_proto = ctx.store_object(Object { array: false, prototype: OBJECT_PROTO })
+    for key in ["length","byteLength","buffer","byteOffset"] {
+        ctx.register_native_method("typed.$key","get $key",0.0)
+        ctx.accessor(typed_proto,key,true,.Native { name: "typed.$key" })
+        let _hidden = ctx.heap[typed_proto].hidden.insert(key.clone())
+    }
     for format in formats {
         let width = element_width(format)
         let name = if width == 0 { format.clone() } else { "${format}Array" }
         let ctor = ctx.store_object(Object { array: false, native_name: name.clone(), prototype: OBJECT_PROTO })
-        let proto = ctx.store_object(Object { array: false, prototype: OBJECT_PROTO })
+        let proto = ctx.store_object(Object { array: false, prototype: if width > 0 { typed_proto } else { OBJECT_PROTO } })
         ctx.binary_ctors.insert(name.clone(),ctor)
         ctx.function_info(ctor,name,if format == "ArrayBuffer" { 1.0 } else { 3.0 })
         ctx.scopes[0].vars.insert(name.clone(),.Native { name: name.clone() })
         ctx.heap[ctor].fields.insert("prototype",.Object { id: proto })
         ctx.heap[proto].fields.insert("constructor",.Native { name: name.clone() })
-        let family = if width > 0 { "typed" } else { format.clone() }
-        for key in ["length","byteLength","buffer","byteOffset","detached"] {
-            if key == "length" && width == 0 { continue }
-            if key == "detached" && format != "ArrayBuffer" { continue }
-            if format == "ArrayBuffer" && key != "byteLength" && key != "detached" { continue }
-            ctx.accessor(proto,key,true,.Native { name: "$family.$key" })
+        if width == 0 {
+            for key in ["byteLength","buffer","byteOffset","detached"] {
+                if format == "ArrayBuffer" && key != "byteLength" && key != "detached" { continue }
+                if format == "DataView" && key == "detached" { continue }
+                ctx.accessor(proto,key,true,.Native { name: "$format.$key" })
+            }
         }
         if format == "ArrayBuffer" {
             ctx.heap[ctor].fields.insert("isView",.Native { name: "ArrayBuffer.isView" })

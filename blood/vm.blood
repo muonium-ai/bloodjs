@@ -193,11 +193,7 @@ fn JSContext.dispatch(mut ctx: JSContext, start: u64, end: u64, depth: u64, fram
             .Store { name } => {
                 ctx.store_binding(mut stack,name,scope,ins.strict,depth,at)?
             }
-            .Class { name, members, ctor, derived, implicit } => {
-                let parent = if derived { stack[stack.len()-members.len()-1].clone() } else { JSValue.Undefined }
-                if derived && parent is .Undefined { fail JsError { message: "Undefined base class", offset: at } }
-                ctx.link_class(mut stack,name,members,ctor,parent,implicit,scope,at)?
-            }
+            .Class { .. } => ctx.define_class(mut stack,ins,scope,depth)?
             .InitStatic => {
                 let ctor = stack[stack.len()-1].clone()
                 let class_id = ctx.object_id(ctor)
@@ -909,7 +905,10 @@ fn JSContext.enter_call(mut ctx: JSContext, id: u64, receiver: JSValue, args: Ve
         if !(form is .Arrow || form is .AsyncArrow) {
             frame.function_id = id
             frame.pending_this = closure.base_ctor != NO_OBJECT
-            frame.vars.insert("this",receiver.clone())
+            let binding = if nullish(receiver) && !ctx.code[entry].strict {
+                JSValue.Object { id: ctx.global_id }
+            } else { receiver.clone() }
+            frame.vars.insert("this",binding)
         }
         if arguments {
             let values = ctx.allocate(false)

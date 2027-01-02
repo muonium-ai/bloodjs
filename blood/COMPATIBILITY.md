@@ -1,8 +1,8 @@
 # BloodJS compatibility with QuickJS
 
-BloodJS matched QuickJS on all 47 selected probes and 206 comparison
+BloodJS matched QuickJS on all 47 selected probes and 207 comparison
 scripts, including all six complete upstream files exercised. **Full
-functional parity remains open.** Test262 coverage is unmeasured.
+functional parity remains open.** Test262 coverage currently includes only Set.
 
 The [earlier comparison](COMPARISON.md) records compatibility, performance
 and binary size at `36d7b06`. Its timing and size measurements apply to that revision.
@@ -12,10 +12,10 @@ and binary size at `36d7b06`. Its timing and size measurements apply to that rev
 | Check | Result |
 | --- | --- |
 | [Selected feature probes](feature_probes.py) | 47/47 matched |
-| [Comparison scripts](compare.py), including Muon JS fixtures | 206/206 matched |
-| BloodJS internal tests | 310/310 passed in each of development, release and AddressSanitizer builds |
+| [Comparison scripts](compare.py), including Muon JS fixtures | 207/207 matched |
+| BloodJS internal tests | 313/313 passed in each of development, release and AddressSanitizer builds |
 | Complete upstream QuickJS test files exercised | 6/6 passed |
-| ECMAScript Test262 | Unmeasured |
+| Test262 `built-ins/Set` | 762/764 runnable scenarios passed, 2 skipped |
 
 The comparison scripts include 14 functions extracted from the upstream
 language file. Running them separately covers tagged templates, function
@@ -124,12 +124,48 @@ JavaScript behavior that matches QuickJS.
 | [test_loop.js](../tests/test_loop.js) | Passed |
 | [test_intl.js](../tests/test_intl.js) | Passed with QuickJS `--experimental` |
 
+## Test262 Set results
+
+The [runner](test262_runner.py) uses the official harness from
+[Test262 revision 3bdf15a](https://github.com/tc39/test262/tree/3bdf15a6e251c469fea90cc613486b84272785a7/test/built-ins/Set).
+The 384 files yield 766 scenarios after applying strict-mode flags. Each
+scenario runs in a separate process with a five-second timeout. No feature
+filter was applied. Both engines skipped `proto-from-ctor-realm.js` in both
+modes because the runner lacks the `$262.createRealm` host hook.
+
+| Engine | Mode | Passed | Failed | Skipped | Timed out |
+| --- | --- | ---: | ---: | ---: | ---: |
+| BloodJS at `0fcee27` | Default | 193 | 189 | 1 | 0 |
+| BloodJS at `0fcee27` | Strict | 194 | 188 | 1 | 0 |
+| BloodJS with Set methods | Default | 381 | 1 | 1 | 0 |
+| BloodJS with Set methods | Strict | 381 | 1 | 1 | 0 |
+| QuickJS | Default | 382 | 0 | 1 | 0 |
+| QuickJS | Strict | 382 | 0 | 1 | 0 |
+
+All 372 scenarios under the seven new Set method directories pass.
+Both remaining failures are in `valid-values.js`, which constructs
+`BigInt64Array` and `BigUint64Array` before checking Set membership.
+
+To reproduce from the repository root, build both engines and install
+PyYAML in your Python environment. The runner exits nonzero on failures
+or timeouts and records the failing paths and diagnostics in JSON.
+It supports synchronous positive scripts and skips negative tests, modules,
+async tests, raw scripts and tests requiring unsupported host hooks.
+
+```sh
+make qjs blood-release
+git clone --filter=blob:none --sparse https://github.com/tc39/test262.git /tmp/bloodjs-test262
+git -C /tmp/bloodjs-test262 sparse-checkout set harness test/built-ins/Set
+git -C /tmp/bloodjs-test262 checkout 3bdf15a6e251c469fea90cc613486b84272785a7
+python3 blood/test262_runner.py /tmp/bloodjs-test262 --engine ./qjs --report /tmp/qjs-set.json
+python3 blood/test262_runner.py /tmp/bloodjs-test262 --report /tmp/bloodjs-set.json
+```
+
 ## Roadmap
 
-1. Establish a Test262 baseline. Record the suite revision, enabled features,
-   passes, failures, skips and timeouts so future runs are comparable.
+1. Expand Test262 coverage beyond Set and add support for negative tests.
 2. Use failures to prioritize ECMAScript work. Known gaps include computed
-   class members, destructuring targets, iterator helpers, BigInt typed
+   class fields, destructuring targets, iterator helpers, BigInt typed
    arrays, shared memory, strict mode, coercion and prototype behavior.
 3. Track QuickJS-specific compatibility separately. Cover the `std` and `os`
    host modules and the C embedding API with dedicated integration tests.

@@ -67,6 +67,16 @@ fn Collection.put(mut table: Collection, key: JSValue, value: JSValue, at: u64) 
     table.entries.push(CollectionEntry { key: stored, value: if table.keyed { value.clone() } else { .Undefined }, live: true })
 }
 
+fn Collection.erase(mut table: Collection, hash: str) -> bool {
+    if table.positions.lookup(hash) is .Some(i) {
+        table.entries[i] = CollectionEntry {}
+        let _old = table.positions.remove(hash)
+        if table.positions.len() == 0 { table.clear() }
+        return true
+    }
+    false
+}
+
 fn JSContext.init_collections(mut ctx: JSContext) {
     ctx.iterator_proto = ctx.store_object(Object { array: false, prototype: OBJECT_PROTO })
     ctx.heap[ctx.iterator_proto].fields.insert("next",.Native { name: "collectionNext" })
@@ -83,6 +93,10 @@ fn JSContext.init_collections(mut ctx: JSContext) {
         if !weak {
             let key = ctx.well_known("iterator")
             ctx.heap[proto].fields.insert(key,.Native { name: if keyed { "Map.entries" } else { "Set.values" } })
+        }
+        if name == "Set" {
+            ctx.init_set_methods(ctor,proto)
+            continue
         }
         for method in ["get","set","add","delete","has","clear","size","keys","values","entries","forEach"] {
             if (keyed && method == "add") || (!keyed && (method == "get" || method == "set")) { continue }
@@ -142,6 +156,7 @@ fn JSContext.add_entry(mut ctx: JSContext, obj: JSValue, adder: JSValue, item: J
 }
 
 fn JSContext.collection_method(mut ctx: JSContext, name: str, receiver: JSValue, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
+    if name == "Set.species" { return receiver.clone() }
     let id = ctx.object_id(receiver)
     if id >= ctx.heap.len() || ctx.heap[id].table == NO_OBJECT { fail JsError { message: "Expected collection", offset: at } }
     let t = ctx.heap[id].table
@@ -150,6 +165,8 @@ fn JSContext.collection_method(mut ctx: JSContext, name: str, receiver: JSValue,
     let op = name[prefix.len()..name.len()].clone()
     let key = args.get_cloned(0) ?? JSValue.Undefined
     match op {
+        "union" | "intersection" | "difference" | "symmetricDifference" |
+        "isSubsetOf" | "isSupersetOf" | "isDisjointFrom" => ctx.set_method(t,op,key,depth,at)?
         "size" => num(ctx.tables[t].positions.len().to_f64())
         "add" | "set" => {
             ctx.tables[t].put(key,args.get_cloned(1) ?? JSValue.Undefined,at)?
@@ -182,16 +199,9 @@ fn JSContext.collection_method(mut ctx: JSContext, name: str, receiver: JSValue,
         }
         _ => {
             let hash = collection_key(key)
+            if op == "delete" { return boolean(ctx.tables[t].erase(hash)) }
             let pos = ctx.tables[t].positions.lookup(hash)
             if op == "has" { return boolean(pos.is_some()) }
-            if op == "delete" {
-                if pos is .Some(i) {
-                    ctx.tables[t].entries[i] = CollectionEntry {}
-                    let _old = ctx.tables[t].positions.remove(hash)
-                    if ctx.tables[t].positions.len() == 0 { ctx.tables[t].clear() }
-                }
-                return boolean(pos.is_some())
-            }
             if pos is .Some(i) { return ctx.tables[t].entries[i].value.clone() }
             .Undefined
         }

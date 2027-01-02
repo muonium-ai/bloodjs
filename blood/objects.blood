@@ -243,6 +243,35 @@ fn JSContext.try_write(mut ctx: JSContext, base: u64, obj: JSValue, key: str, v:
     set_stored(mut ctx,obj,key,v)
 }
 
+fn JSContext.define_class(mut ctx: JSContext, mut stack: Vec<JSValue>, ins: Instruction, scope: u64, depth: u64) fails { JsError } {
+    let at = ins.at
+    let .Class { name, members: definitions, ctor, derived, implicit } = ins.op else {
+        fail JsError { message: "Expected class instruction", offset: at }
+    }
+    let members = definitions.clone()
+    // Computed keys precede their closures on the stack. Resolve
+    // them on this execution's copy and compact the method list.
+    let slots = members.len()
+    for member in members { if member.computed { slots += 1 } }
+    let start_slot = stack.len()-slots
+    let slot = start_slot
+    for i in 0..members.len() {
+        if members[i].computed {
+            members[i].key = ctx.property_key(stack[slot],depth,at)?
+            if members[i].shared && members[i].key == "prototype" {
+                fail JsError { message: "Static prototype is reserved", offset: at }
+            }
+            slot += 1
+        }
+        if slot != start_slot+i { stack[start_slot+i] = stack[slot].clone() }
+        slot += 1
+    }
+    while stack.len() > start_slot+members.len() { let _extra = pop_value(mut stack)? }
+    let parent = if derived { stack[stack.len()-members.len()-1].clone() } else { JSValue.Undefined }
+    if derived && parent is .Undefined { fail JsError { message: "Undefined base class", offset: at } }
+    ctx.link_class(mut stack,name,members,ctor,parent,implicit,scope,at)?
+}
+
 fn JSContext.link_class(mut ctx: JSContext, mut stack: Vec<JSValue>, name: str, members: Vec<Member>, ctor: u64, parent: JSValue, implicit: bool, scope: u64, at: u64) fails { JsError } {
     let base = stack.len()-members.len()
     let constructor = stack[base+ctor].clone()
@@ -267,7 +296,7 @@ fn JSContext.link_class(mut ctx: JSContext, mut stack: Vec<JSValue>, name: str, 
     }
     for i in 0..members.len() {
         let f = stack[base+i].clone()
-        let brand = if private_name(members[i].key) {
+        let brand = if !members[i].computed && private_name(members[i].key) {
             ctx.link_private(class_id,scope,members[i],f)
         } else { NO_OBJECT }
         if f is .Function { id } {
@@ -277,8 +306,12 @@ fn JSContext.link_class(mut ctx: JSContext, mut stack: Vec<JSValue>, name: str, 
                 else { ctx.heap[class_id].instance_fields.push(field) }
             }
             if !members[i].field && i != ctor && brand == NO_OBJECT {
-                let method_name = if members[i].accessor.is_empty() { members[i].key.clone() }
-                    else { "${members[i].accessor} ${members[i].key}" }
+                let label = key_text(members[i].key)
+                if ctx.key_value(members[i].key) is .Symbol { description, .. } {
+                    label = if description is .Some(s) { "[$s]" } else { "" }
+                }
+                let method_name = if members[i].accessor.is_empty() { label.clone() }
+                    else { "${members[i].accessor} $label" }
                 let method = ctx.functions[id].object
                 ctx.heap[method].fields.insert("name",string(method_name))
             }

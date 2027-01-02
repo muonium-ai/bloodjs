@@ -494,7 +494,9 @@ budget for that isolated RegExp fixture. To compare an existing release build, r
   Loops, destructuring, spread and `Array.from` consume them directly.
   `WeakMap` and `WeakSet` accept objects, functions and non-registered symbols. During
   `JS_RunGC`, a weak map keeps a value alive only when its key is reachable.
-  Set algebra methods are unsupported.
+  [Set methods](blood/set_methods.blood) include `union`, `intersection`,
+  `difference`, `symmetricDifference`, `isSubsetOf`, `isSupersetOf` and
+  `isDisjointFrom`. They accept set-like objects with `size`, `has` and `keys`.
 - [Weak references](blood/weak.blood) support `WeakRef.deref()` and
   `FinalizationRegistry` registration and cancellation. In embedded contexts,
   `JS_RunGC` clears unreachable targets and queues cleanup callbacks for live
@@ -550,7 +552,8 @@ primitive wrappers, built-in property metadata, strict mode and argument
 aliasing are incomplete.
 The host property helpers access data directly. Script property reads and
 writes invoke getters and setters through the VM. Property targets in
-destructuring assignments and computed binding and class keys are unsupported.
+destructuring assignments, computed binding keys and computed class fields
+are unsupported. Class methods and accessors support computed keys.
 Stack traces omit most native frames and async callers that have already
 returned. Error messages and some source positions differ from QuickJS.
 Resource declarations share the VM's handler nesting budget. Resource
@@ -582,7 +585,8 @@ combined call and handler depth are limited to 128. Syntax failures occur
 before execution. Instruction exhaustion bypasses script handlers and
 cleanup blocks. The VM reclaims heap slots between evaluations. There is
 no heap limit. Use trusted scripts. The comparison
-suite covers selected programs and does not measure Test262 conformance.
+suite covers selected programs. The [compatibility report](blood/COMPATIBILITY.md)
+also tracks a separate Test262 run for Set.
 
 The original `make`, `make qjs` and `make test` targets still build and
 test C QuickJS. See [the upstream documentation](doc/quickjs.texi).

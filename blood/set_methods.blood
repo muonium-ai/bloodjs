@@ -1,0 +1,115 @@
+namespace bloodjs
+
+fn JSContext.init_set_methods(mut ctx: JSContext, ctor: u64, proto: u64) {
+    ctx.heap[ctor].flags.insert("prototype",Attributes { writable: false, configurable: false })
+    let _prototype = ctx.heap[ctor].hidden.insert("prototype")
+    let _constructor = ctx.heap[proto].hidden.insert("constructor")
+    let _iter = ctx.heap[proto].hidden.insert(ctx.well_known("iterator"))
+    let tag = ctx.well_known("toStringTag")
+    ctx.heap[proto].fields.insert(tag.clone(),string("Set"))
+    ctx.heap[proto].flags.insert(tag.clone(),Attributes { writable: false })
+    let _tag = ctx.heap[proto].hidden.insert(tag)
+    let species = ctx.well_known("species")
+    ctx.register_native_method("Set.species","get [Symbol.species]",0.0)
+    ctx.set_function_attributes(ctx.native_methods.lookup("Set.species") ?? NO_OBJECT)
+    ctx.accessor(ctor,species,true,.Native { name: "Set.species" })
+    let _species = ctx.heap[ctor].hidden.insert(species)
+    for method in ["add","delete","has","clear","size","values","entries","forEach",
+                   "union","intersection","difference","symmetricDifference","isSubsetOf","isSupersetOf","isDisjointFrom"] {
+        let length = match method { "size" | "clear" | "values" | "entries" => 0.0, _ => 1.0 }
+        ctx.register_native_method("Set.$method",if method == "size" { "get size" } else { method.clone() },length)
+        ctx.set_function_attributes(ctx.native_methods.lookup("Set.$method") ?? NO_OBJECT)
+        let f = JSValue.Native { name: "Set.$method" }
+        if method == "size" { ctx.accessor(proto,method,true,f) }
+        else { ctx.heap[proto].fields.insert(method.clone(),f) }
+        let _hidden = ctx.heap[proto].hidden.insert(method.clone())
+    }
+    ctx.heap[proto].fields.insert("keys",.Native { name: "Set.values" })
+    let _keys = ctx.heap[proto].hidden.insert("keys")
+    ctx.set_function_attributes(ctor)
+}
+
+fn JSContext.set_function_attributes(mut ctx: JSContext, id: u64) {
+    ctx.heap[id].flags.insert("length",Attributes { writable: false })
+    ctx.heap[id].flags.insert("name",Attributes { writable: false })
+}
+
+fn JSContext.copy_set(mut ctx: JSContext, t: u64, at: u64) -> Collection fails { JsError } {
+    let result = Collection { name: "Set", weak: false, keyed: false }
+    for i in 0..ctx.tables[t].entries.len() {
+        ctx.job_step(at)?
+        let entry = ctx.tables[t].entries[i].clone()
+        if entry.live { result.put(entry.key,.Undefined,at)? }
+    }
+    result
+}
+
+fn JSContext.set_method(mut ctx: JSContext, t: u64, op: str, other: JSValue, depth: u64, at: u64) -> JSValue fails { JsError } {
+    // Read and validate the whole set-like record before taking size shortcuts.
+    if !reference_value(other) { fail JsError { message: "Expected set-like object", offset: at } }
+    let raw = ctx.read_member(other,"size",depth,at)?
+    let n = number(ctx.numeric_argument(raw,depth,at)?)
+    if n != n { fail JsError { message: "Invalid set size", offset: at } }
+    let size = std.f64.trunc(n)
+    if size < 0.0 { fail JsError { category: "RangeError", message: "Negative set size", offset: at } }
+    let has = ctx.read_member(other,"has",depth,at)?
+    if kind(has) != "function" { fail JsError { message: "Expected has method", offset: at } }
+    let keys = ctx.read_member(other,"keys",depth,at)?
+    if kind(keys) != "function" { fail JsError { message: "Expected keys method", offset: at } }
+    let count = ctx.tables[t].positions.len().to_f64()
+    if (op == "isSubsetOf" && count > size) || (op == "isSupersetOf" && count < size) { return boolean(false) }
+
+    let result = Collection { name: "Set", weak: false, keyed: false }
+    if op == "difference" { result = ctx.copy_set(t,at)? }
+    if op == "difference" && count <= size {
+        // has() may mutate the receiver. Difference visits its original keys.
+        for i in 0..result.entries.len() {
+            ctx.job_step(at)?
+            let item = result.entries[i].key.clone()
+            if truth(ctx.call_value(has,other,[item.clone()],depth+1,at)?) {
+                let _removed = result.erase(collection_key(item))
+            }
+        }
+    } else if op == "isSubsetOf" || (count <= size && (op == "intersection" || op == "isDisjointFrom")) {
+        // Absolute positions survive a clear followed by additions inside has().
+        let i = ctx.tables[t].base
+        while true {
+            i = std.num.max(i,ctx.tables[t].base)
+            let index = i-ctx.tables[t].base
+            if index >= ctx.tables[t].entries.len() { break }
+            ctx.job_step(at)?
+            let entry = ctx.tables[t].entries[index].clone()
+            i += 1
+            if !entry.live { continue }
+            let found = truth(ctx.call_value(has,other,[entry.key.clone()],depth+1,at)?)
+            if op == "isSubsetOf" && !found { return boolean(false) }
+            if found && op == "isDisjointFrom" { return boolean(false) }
+            if found && op == "intersection" { result.put(entry.key,.Undefined,at)? }
+        }
+    } else {
+        let cursor = ctx.cursor_from(other,keys,0,depth,at)?
+        // Union and symmetric difference snapshot only after obtaining the iterator.
+        if op == "union" || op == "symmetricDifference" { result = ctx.copy_set(t,at)? }
+        while cursor.advance(mut ctx,depth+1,at)? {
+            ctx.job_step(at)?
+            let item = cursor.current.clone()
+            let hash = collection_key(item)
+            let found = ctx.tables[t].positions.contains(hash)
+            if (op == "isSupersetOf" && !found) || (op == "isDisjointFrom" && found) {
+                cursor.close(mut ctx,depth,at)?
+                return boolean(false)
+            }
+            if op == "difference" || (op == "symmetricDifference" && found) {
+                let _removed = result.erase(hash)
+            } else if op == "union" || op == "symmetricDifference" || (op == "intersection" && found) {
+                result.put(item,.Undefined,at)?
+            }
+        }
+    }
+    if op.starts_with("is") { return boolean(true) }
+    let obj = ctx.new_collection("Set",.Undefined,[],depth,at)?
+    let id = ctx.object_id(obj)
+    let target = ctx.heap[id].table
+    ctx.tables[target] = result
+    obj
+}

@@ -69,3 +69,22 @@ test "Object.fromEntries converts keys, replaces duplicates and closes invalid i
     assert evaluate("let n=0;function* g(){try{yield 1}finally{n++}}try{Object.fromEntries(g())}catch(e){if(e instanceof TypeError)n++}n")? == "2"
     assert evaluate("[Object.is(NaN,NaN),Object.is(-0,0),Object.is('1',1),Object.is()].join()")? == "true,false,false,true"
 }
+
+test "Set operations preserve ordering and accept set-like maps" {
+    assert evaluate("let a=new Set([3,2,1]),b=new Map([[1,0],[3,0]]);[...a.intersection(b)].join()")? == "1,3"
+    assert evaluate("let a=new Set([NaN,0]),b=new Set([-0,2]);[a.union(b).size,a.symmetricDifference(b).size,a.isSupersetOf(b),a.isDisjointFrom(b),b.isSubsetOf(a)].join()")? == "3,2,false,false,false"
+    assert evaluate("let a=new Set([1,2]);[...a.difference({size:2,has(x){a.clear();return x===1},keys(){}})].join()")? == "2"
+    assert evaluate("let a=new Set([1]);[...a.intersection({size:1,has(x){if(x===1){a.clear();a.add(2)}return true},keys(){}})].join()")? == "1,2"
+}
+
+test "Set predicates validate records and close custom iterators on early exit" {
+    assert evaluate("let closed=0;let b={size:1,has(){},*keys(){try{yield 2}finally{closed++}}};new Set([1]).isSupersetOf(b);closed")? == "1"
+    assert evaluate("let log='';try{new Set([1]).isSubsetOf({get size(){log+='s';return 0},get has(){log+='h';return 1},get keys(){log+='k'}})}catch(e){log+=e.name}log")? == "shTypeError"
+    assert evaluate("try{new Set().union({size:-1})}catch(e){e.name}")? == "RangeError"
+}
+
+test "Set results ignore subclass species and computed methods resolve per class" {
+    assert evaluate("class S extends Set{static get [Symbol.species](){throw 1}}let s=new S([1]);Object.getPrototypeOf(s.union(s))===Set.prototype")? == "true"
+    assert evaluate("function make(k){return class { [k](){return k} static get [Symbol.species](){return k} }}let A=make('x'),B=make('y');new A().x()+new B().y()+A[Symbol.species]")? == "xyx"
+    assert evaluate("let a=[];new Set([1]).forEach(function(){a.push(this===globalThis)});new Set([1]).forEach(function(){'use strict';a.push(this===undefined)});a.join()")? == "true,true"
+}
