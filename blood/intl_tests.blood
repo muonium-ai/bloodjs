@@ -151,3 +151,22 @@ test "Intl Segmenter charges boundary scans to the instruction limit" {
     let result = try JS_Eval(mut ctx,"s.containing(499)")
     assert result is .Err(err) && err.fatal && err.message == "Instruction limit"
 }
+
+test "Intl DisplayNames reads options once in reference order" {
+    assert evaluate("let seen=[],opts=new Proxy({type:'region',style:'short'},{get(t,k){seen.push(k);return t[k]}}),f=new Intl.DisplayNames('en',opts);opts.style='long';f.of('GB')+' '+seen.join()")? == "UK localeMatcher,style,type,fallback,languageDisplay"
+}
+
+test "Intl DisplayNames validates codes before fallback and coerces once" {
+    assert evaluate("let n=0,f=new Intl.DisplayNames('fr',{type:'currency',fallback:'none'});f.of({toString(){n++;return 'USD'}})==='dollar des États-Unis'&&n===1&&f.of('ZZZ')===undefined")? == "true"
+    assert evaluate("try{new Intl.DisplayNames('de',{type:'currency',fallback:'none'}).of('usd')}catch(e){e instanceof RangeError}")? == "true"
+}
+
+test "Intl supported values are independent arrays" {
+    assert evaluate("let a=Intl.supportedValuesOf('calendar');a.length=0;Intl.supportedValuesOf('calendar').includes('gregory')")? == "true"
+    assert evaluate("try{Intl.supportedValuesOf('timezone')}catch(e){e instanceof RangeError}")? == "true"
+}
+
+test "Intl canonical lists preserve keyword order and skip duplicate tags" {
+    assert evaluate("Intl.getCanonicalLocales(['EN-us',,'en-US',new Intl.Locale('fr'), 'de-u-nu-latn-ca-gregory']).join()")? == "en-US,fr,de-u-nu-latn-ca-gregory"
+    assert evaluate("try{Intl.getCanonicalLocales('en-u')}catch(e){e instanceof RangeError}")? == "true"
+}

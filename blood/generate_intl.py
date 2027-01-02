@@ -1,10 +1,12 @@
-"""Extract calendar names and formatting patterns from the local QuickJS CLDR data."""
+"""Extract formatting patterns, locale metadata and display names from QuickJS."""
 import codecs
 import json
 import re
 from pathlib import Path
 import subprocess
 import sys
+
+from generate_unicode import pack
 
 HERE = Path(__file__).resolve().parent
 LOCALES = "en en-US en-GB de fr es ja zh zh-Hant ar ru pt pt-BR it ko nl".split()
@@ -132,13 +134,10 @@ def relative_data():
     return lines
 
 
-def check_locales(keys):
+def check_intl(keys, body, setup=""):
     for start in range(0, len(keys), 200):
         batch = keys[start:start + 200]
-        script = 'for (const key of ' + json.dumps(batch) + ''') {
-            const l = new Intl.Locale(key);
-            print(key, String(l), String(l.maximize()), String(l.minimize()), l.getTextInfo().direction);
-        }'''
+        script = setup + 'for (const key of ' + json.dumps(batch) + ') {' + body + '}'
         expected, actual = [
             subprocess.check_output([*command, "-e", script], timeout=15).splitlines()
             for command in ([HERE.parent / "qjs", "--experimental"], [HERE / "bloodjs"])
@@ -148,7 +147,6 @@ def check_locales(keys):
         for key, a, b in zip(batch, expected, actual):
             if a != b:
                 raise SystemExit(f"{key}: QuickJS {a!r}, BloodJS {b!r}")
-    print(f"{len(keys)} likely subtag keys matched QuickJS")
 
 
 def locale_data(source):
@@ -167,7 +165,11 @@ def locale_data(source):
     if len(entries) != count:
         raise ValueError("Incomplete likely subtag table")
     if "--check-locales" in sys.argv:
-        check_locales(sorted(entries))
+        check_intl(sorted(entries), """
+            const l = new Intl.Locale(key);
+            print(key, String(l), String(l.maximize()), String(l.minimize()), l.getTextInfo().direction);
+        """)
+        print(f"{len(entries)} likely subtag keys matched QuickJS")
     # Fixed-width ASCII records allow binary search without a runtime map.
     width = max(map(len, entries))
     size = width + max(map(len, entries.values()))
@@ -178,6 +180,53 @@ def locale_data(source):
     for bit, direction in enumerate(["ltr", "rtl"]):
         names = re.findall(r'("[A-Za-z]+"), ' + str(bit), array("script_dir_tab"))
         lines.append(f'        {" | ".join(names)} => "{direction}"')
+    lines.extend(['        _ => ""', '    }', '}', ''])
+    return lines
+
+
+def display_data(source):
+    # The reference stores pairs of NUL-delimited codes and UTF-8 labels.
+    # Keep fixed-width search keys separate from variable-width values.
+    kinds = {"languages": "language", "regions": "region", "regions_short": "shortRegion",
+             "calendars": "calendar", "scripts": "script", "currencies": "currency",
+             "dateTimeFields": "dateTimeField"}
+    lines = ["fn display_lookup(table: str, code: str) -> str {", "    match table {"]
+    tables = re.findall(r'static const char dn_([a-z]+)_(\w+)\[\] = "(.*)";', source)
+    if len(tables) != 2 * len(kinds):
+        raise ValueError("Unexpected DisplayNames tables")
+    checked = 0
+    for locale, name, raw in tables:
+        fields = raw.split(r"\000")
+        if fields.pop() or len(fields) % 2 or any("\\" in s for s in fields):
+            raise ValueError(name)
+        entries = dict(zip(fields[::2], fields[1::2]))
+        if "--check-locales" in sys.argv:
+            options = {"type": kinds[name], "fallback": "none"}
+            if name == "regions_short":
+                options.update(type="region", style="short")
+            codes = sorted(entries)
+            if name == "calendars":
+                codes.extend(["gregory", "ethioaa"])
+            check_intl(codes, "try { print(key, f.of(key)); } catch (e) { print(key, e.name); }",
+                       f'const f = new Intl.DisplayNames("{locale}", {json.dumps(options)});')
+            checked += len(codes)
+        width = max(map(len, entries))
+        index, labels = [], bytearray()
+        for key, label in sorted(entries.items()):
+            data = label.encode()
+            index.append(key.ljust(width) + pack(len(labels), 3) + pack(len(data), 2))
+            labels.extend(data)
+        values = json.dumps(labels.decode().replace("$", "$$"), ensure_ascii=False)
+        lines.append(f'        "{locale}.{kinds[name]}" => display_entry(code,{width},"{"".join(index)}",{values})')
+    lines.extend(['        _ => ""', '    }', '}', ''])
+    if checked:
+        print(f"{checked} display name lookups matched QuickJS")
+    keys = ["calendar", "collation", "currency", "numberingSystem", "timeZone", "unit"]
+    script = f'print(JSON.stringify({json.dumps(keys)}.map(k => Intl.supportedValuesOf(k))))'
+    arrays = json.loads(subprocess.check_output([HERE.parent / "qjs", "--experimental", "-e", script]))
+    lines.extend(["fn intl_supported_values(key: str) -> str {", "    match key {"])
+    for key, values in zip(keys, arrays):
+        lines.append(f'        "{key}" => {json.dumps("|".join(values))}')
     lines.extend(['        _ => ""', '    }', '}', ''])
     return lines
 
@@ -212,6 +261,7 @@ def generate():
     lines.extend(["        _ => 2", "    }", "}", ""])
     lines.extend(relative_data())
     lines.extend(locale_data(source))
+    lines.extend(display_data(source))
     return "\n".join(lines)
 
 

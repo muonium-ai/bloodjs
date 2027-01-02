@@ -609,7 +609,7 @@ fn JSContext.invoke_native(mut ctx: JSContext, name: str, receiver: JSValue, arg
     if name.starts_with("os.") { return ctx.timer_call(name,args,depth,at)? }
     if name.starts_with("Intl.") {
         if ctx.intl_ctors.contains(name) {
-            if !constructing && (name == "Intl.ListFormat" || name == "Intl.RelativeTimeFormat" || name == "Intl.PluralRules" || name == "Intl.Locale" || name == "Intl.Segmenter") { fail JsError { message: "$name requires new", offset: at } }
+            if !constructing && (name == "Intl.ListFormat" || name == "Intl.RelativeTimeFormat" || name == "Intl.PluralRules" || name == "Intl.Locale" || name == "Intl.Segmenter" || name == "Intl.DisplayNames") { fail JsError { message: "$name requires new", offset: at } }
             return ctx.new_intl(name,args,depth,at)?
         }
         return ctx.intl_method(name,receiver,args,depth,at)?

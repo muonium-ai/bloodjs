@@ -18,24 +18,29 @@ fn JSContext.locale_slot(ctx: JSContext, input: JSValue) -> Option<str> {
     .None
 }
 
-fn likely_lookup(key: str) -> str {
-    if key.len() > LIKELY_KEY { return "" }
+fn intl_record(table: str, width: u64, size: u64, key: str) -> Option<u64> {
+    if key.len() > width { return .None }
     let lo = 0u64
-    let hi = LIKELY_DATA.len()/LIKELY_SIZE
+    let hi = table.len()/size
     while lo < hi {
         let mid = (lo+hi)/2
-        let start = mid*LIKELY_SIZE
+        let start = mid*size
         let i = 0u64
-        while i < key.len() && key.byte(i) == LIKELY_DATA.byte(start+i) { i += 1 }
+        while i < key.len() && key.byte(i) == table.byte(start+i) { i += 1 }
         if i == key.len() {
-            if i == LIKELY_KEY || LIKELY_DATA.byte(start+i) == 32 {
-                return std.text.trim(LIKELY_DATA[start+LIKELY_KEY..start+LIKELY_SIZE])
+            if i == width || table.byte(start+i) == 32 {
+                return .Some(start+width)
             }
             hi = mid
-        } else if key.byte(i) < LIKELY_DATA.byte(start+i) { hi = mid }
+        } else if key.byte(i) < table.byte(start+i) { hi = mid }
         else { lo = mid+1 }
     }
-    ""
+    .None
+}
+
+fn likely_lookup(key: str) -> str {
+    let .Some(offset) = intl_record(LIKELY_DATA,LIKELY_KEY,LIKELY_SIZE,key) else { return "" }
+    std.text.trim(LIKELY_DATA[offset..offset+LIKELY_SIZE-LIKELY_KEY])
 }
 
 fn locale_base(language: str, script: str, territory: str) -> str {
@@ -127,7 +132,11 @@ fn locale_variants(parts: Vec<str>, at: u64) -> str fails { JsError } {
 }
 
 fn locale_keyword(key: str, value: str) -> str {
-    if value == "true" || (key == "kn" && value == "yes") { return "" }
+    if value == "true" { return "" }
+    if value == "yes" && (key == "kn" || key == "kb" || key == "kc" || key == "kh" || key == "kk") { return "" }
+    if key == "ms" && value == "imperial" { return "uksystem" }
+    if key == "ks" && value == "primary" { return "level1" }
+    if key == "ks" && value == "tertiary" { return "level3" }
     if key == "ca" && value == "islamicc" { return "islamic-civil" }
     if key == "ca" && value == "ethiopic-amete-alem" { return "ethioaa" }
     value.clone()
@@ -139,7 +148,31 @@ struct LocaleExtensions {
     other: Map<str,str> = Map.new<str,str>()
 }
 
-fn locale_extensions(parts: Vec<str>, at: u64) -> LocaleExtensions fails { JsError } {
+// QuickJS preserves the input keyword order in a canonical locale list.
+// Intl.Locale separately sorts its keywords after applying overrides.
+fn locale_list_extension(parts: Vec<str>, at: u64) -> str fails { JsError } {
+    let out: Vec<str> = []
+    let i = 0u64
+    while i < parts.len() {
+        let key = parts[i]
+        out.push(key.clone())
+        i += 1
+        if key.len() != 2 { continue }
+        if !std.text.is_ascii_alpha(key.byte(1)) { fail intl_range("Invalid locale key",at) }
+        if i == parts.len() { break }
+        if key == "ca" && i+2 < parts.len() && parts[i] == "ethiopic" && parts[i+1] == "amete" && parts[i+2] == "alem" {
+            out.push("ethioaa")
+            i += 3
+            continue
+        }
+        let value = locale_keyword(key,parts[i])
+        if !value.is_empty() { out.push(value) }
+        i += 1
+    }
+    std.text.join(out,"-")
+}
+
+fn locale_extensions(parts: Vec<str>, at: u64, list: bool) -> LocaleExtensions fails { JsError } {
     let ext = LocaleExtensions {}
     let i = 0u64
     let seen = Set.new<str>()
@@ -152,6 +185,10 @@ fn locale_extensions(parts: Vec<str>, at: u64) -> LocaleExtensions fails { JsErr
         while i < parts.len() && (id == "x" || parts[i].len() > 1) { i += 1 }
         if start == i { fail intl_range("Empty locale extension",at) }
         if id != "u" { ext.other.insert(id.clone(),std.text.join(parts.slice(start,i),"-")); continue }
+        if list {
+            ext.other.insert("u",locale_list_extension(parts.slice(start,i),at)?)
+            continue
+        }
         let j = start
         while j < i && parts[j].len() > 2 {
             if !ext.attributes.contains(parts[j]) { ext.attributes.push(parts[j].clone()) }
@@ -232,7 +269,7 @@ fn IntlOptions.finish_locale(mut opts: IntlOptions, mut ext: LocaleExtensions) {
     opts.locale = base.clone()
 }
 
-fn JSContext.locale_options(mut ctx: JSContext, args: Vec<JSValue>, depth: u64, at: u64) -> IntlOptions fails { JsError } {
+fn JSContext.locale_options(mut ctx: JSContext, args: Vec<JSValue>, depth: u64, at: u64, list: bool = false) -> IntlOptions fails { JsError } {
     let raw = args.get_cloned(0) ?? JSValue.Undefined
     if kind(raw) != "string" && !reference_value(raw) { fail JsError { message: "Expected locale tag", offset: at } }
     let tag = if ctx.locale_slot(raw) is .Some(slot) { slot.clone() } else { ctx.implicit_string(raw,depth,at)? }
@@ -253,7 +290,7 @@ fn JSContext.locale_options(mut ctx: JSContext, args: Vec<JSValue>, depth: u64, 
     let first = i
     while i < parts.len() && parts[i].len() > 1 { i += 1 }
     let variants = locale_variants(parts.slice(first,i),at)?
-    let ext = locale_extensions(parts.slice(i,parts.len()),at)?
+    let ext = locale_extensions(parts.slice(i,parts.len()),at,list)?
     if lang == "sh" && script.is_empty() { script = "latn" }
     if lang == "cnr" && territory.is_empty() { territory = "me" }
     if parts.len() == 1 && lang == "in" { lang = "id" }

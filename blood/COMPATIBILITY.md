@@ -1,6 +1,6 @@
 # BloodJS compatibility with QuickJS
 
-BloodJS matched QuickJS on all 47 selected probes and 201 comparison
+BloodJS matched QuickJS on all 47 selected probes and 203 comparison
 scripts. **Full functional parity remains open.** The upstream
 Intl suite still fails, and Test262 coverage is unmeasured.
 
@@ -12,8 +12,8 @@ and binary size at `36d7b06`. Its timing and size measurements apply to that rev
 | Check | Result |
 | --- | --- |
 | [Selected feature probes](feature_probes.py) | 47/47 matched |
-| [Comparison scripts](compare.py), including Muon JS fixtures | 201/201 matched |
-| BloodJS internal tests | 302/302 passed in each of development, release and AddressSanitizer builds |
+| [Comparison scripts](compare.py), including Muon JS fixtures | 203/203 matched |
+| BloodJS internal tests | 306/306 passed in each of development, release and AddressSanitizer builds |
 | Complete upstream QuickJS test files exercised | 5/6 passed |
 | ECMAScript Test262 | Unmeasured |
 
@@ -43,7 +43,7 @@ mode as a failure so exceptions in asynchronous assertions are visible.
 The comparison runner uses QuickJS's `--experimental` flag for Intl checks.
 The isolated `test_dateTimeFormat()`, `test_numberFormat()`, `test_collator()`,
 `test_listFormat()`, `test_relativeTimeFormat()`, `test_pluralRules()`,
-`test_locale()` and `test_segmenter()` functions all pass.
+`test_locale()`, `test_segmenter()` and `test_displayNames()` functions all pass.
 BloodJS enables Intl by default. Across 16
 locales the [date and list comparison](tests/intl.js) checks 768 dates and
 864 lists. The [number comparison](tests/intl_number.js) checks 1,920 formatted
@@ -85,6 +85,13 @@ together and treats nonempty sentence input as a single segment. Word
 lookup isolates lone surrogates while word iteration can group them
 with neighboring letters. BloodJS follows these rules.
 
+The [display name comparison](tests/intl_display.js) checks all six name
+types, region styles, code validation, fallback options, canonical locale
+lists and the six `Intl.supportedValuesOf()` keys. The generator's
+`--check-locales` mode also compares 2,982 display name lookups with
+QuickJS. The bundled data includes English and French labels. For other
+locales both engines return the code or `undefined` according to `fallback`.
+
 The bundled QuickJS applies an explicit maximum fraction digit count to
 rounding and an explicit minimum to padding even if the minimum exceeds the
 maximum. It also reports `trailingZeroDisplay: "stripIfInteger"` while retaining
@@ -107,14 +114,14 @@ JavaScript behavior that matches QuickJS.
 | [test_builtin.js](../tests/test_builtin.js) | Passed with `--std --max-steps 16000000` |
 | [test_closure.js](../tests/test_closure.js) | Passed |
 | [test_loop.js](../tests/test_loop.js) | Passed |
-| [test_intl.js](../tests/test_intl.js) | `new Intl.DisplayNames(…)` fails at byte 19225 |
+| [test_intl.js](../tests/test_intl.js) | `new Intl.DurationFormat(…)` fails at byte 23057 |
 
-The full Intl file stops at the first language display name test.
+The full Intl file stops at the first duration formatting test.
 
 ## Roadmap
 
-1. **Pass all six upstream files.** Next implement `Intl.DisplayNames`
-   and `Intl.DurationFormat`, then rerun the internationalization suite.
+1. **Pass all six upstream files.** Next implement `Intl.DurationFormat`
+   and rerun the internationalization suite.
 2. Establish a Test262 baseline. Record the suite revision, enabled features,
    passes, failures, skips and timeouts so future runs are comparable.
 3. Use failures to prioritize ECMAScript work. Known gaps include computed

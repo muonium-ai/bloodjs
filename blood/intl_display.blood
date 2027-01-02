@@ -1,0 +1,74 @@
+namespace bloodjs
+
+// Each index entry stores an ASCII code, a three-byte packed UTF-8
+// offset and a two-byte packed length in the label pool.
+fn display_entry(code: str, width: u64, index: str, labels: str) -> str {
+    if std.text.trim(code) != code { return "" }
+    let .Some(offset) = intl_record(index,width,width+5,code) else { return "" }
+    let start = uc_read(index,offset,3)
+    let length = uc_read(index,offset+3,2)
+    labels[start..start+length].clone()
+}
+
+fn JSContext.display_options(mut ctx: JSContext, mut opts: IntlOptions, input: JSValue, depth: u64, at: u64) fails { JsError } {
+    opts.locale = std.text.splitn(opts.locale,"-u-",2)[0].clone()
+    opts.fields.insert("locale",opts.locale.clone())
+    let _matcher = ctx.intl_option(input,"localeMatcher","lookup|best fit","best fit",depth,at)?
+    opts.fields.insert("style",ctx.intl_option(input,"style","narrow|short|long","long",depth,at)?)
+    let category = ctx.intl_option(input,"type","language|region|script|currency|calendar|dateTimeField","",depth,at)?
+    if category.is_empty() { fail JsError { message: "DisplayNames requires type", offset: at } }
+    opts.fields.insert("type",category.clone())
+    opts.fields.insert("fallback",ctx.intl_option(input,"fallback","code|none","code",depth,at)?)
+    let display = ctx.intl_option(input,"languageDisplay","dialect|standard","dialect",depth,at)?
+    if category == "language" { opts.fields.insert("languageDisplay",display) }
+}
+
+fn display_language(code: str, at: u64) fails { JsError } {
+    let parts = std.text.split(std.text.ascii_lower_str(code),"-")
+    if code.len() >= 512 || parts.is_empty() || parts.len() >= 64 || parts[0].len() < 2 ||
+        parts[0].len() == 4 || parts[0].len() > 8 || !locale_alpha(parts[0]) {
+        fail intl_range("Invalid language code",at)
+    }
+    let i = 1u64
+    if i < parts.len() && parts[i].len() == 4 && locale_alpha(parts[i]) { i += 1 }
+    if i < parts.len() && locale_region(parts[i]) { i += 1 }
+    // Only base names are valid here. No singleton extensions are allowed.
+    let _variants = locale_variants(parts.slice(i,parts.len()),at)?
+}
+
+fn IntlOptions.display_name(opts: IntlOptions, code: str, at: u64) -> JSValue fails { JsError } {
+    let category = opts.field("type")
+    let key = code.clone()
+    if category == "language" { display_language(code,at)? }
+    if category == "region" && !locale_region(code) { fail intl_range("Invalid region code",at) }
+    if category == "currency" && (code.len() != 3 || !locale_alpha(code) || std.text.ascii_upper_str(code) != code) {
+        fail intl_range("Invalid currency code",at)
+    }
+    if category == "calendar" {
+        if code.is_empty() { fail intl_range("Invalid calendar code",at) }
+        for part in std.text.split(code,"-") {
+            if !locale_subtag(part,3) { fail intl_range("Invalid calendar code",at) }
+        }
+        if code == "gregory" { key = "gregorian" }
+        if code == "ethioaa" { key = "ethiopic-amete-alem" }
+    }
+    if category == "dateTimeField" && display_lookup("en.dateTimeField",code).is_empty() {
+        fail intl_range("Invalid dateTimeField code",at)
+    }
+    let lang = if opts.locale.starts_with("en") { "en" } else if opts.locale.starts_with("fr") { "fr" } else { "" }
+    if !lang.is_empty() {
+        let label = ""
+        if category == "region" && opts.field("style") != "long" {
+            label = display_lookup("$lang.shortRegion",key)
+        }
+        if label.is_empty() { label = display_lookup("$lang.$category",key) }
+        if !label.is_empty() { return string(label) }
+        // The bundled engine supplies these two extra compound names.
+        if category == "language" {
+            if code == "zh-Hans-CN" { return string("Chinese (Simplified, China)") }
+            if code == "zh-Hant-TW" { return string("Chinese (Traditional, Taiwan)") }
+        }
+    }
+    if opts.field("fallback") == "none" { return .Undefined }
+    string(code)
+}

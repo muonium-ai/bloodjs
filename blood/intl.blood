@@ -16,12 +16,16 @@ fn JSContext.init_intl(mut ctx: JSContext) {
     ctx.scopes[0].vars.insert("Intl",intl.clone())
     let id = ctx.object_id(intl)
     ctx.heap[id].fields.insert(ctx.well_known("toStringTag"),string("Intl"))
-    for title in ["DateTimeFormat","NumberFormat","ListFormat","Collator","RelativeTimeFormat","PluralRules","Locale","Segmenter"] {
+    for key in ["getCanonicalLocales","supportedValuesOf"] {
+        ctx.register_native_method("Intl.$key",key,1.0)
+        ctx.heap[id].fields.insert(key.clone(),.Native { name: "Intl.$key" })
+    }
+    for title in ["DateTimeFormat","NumberFormat","ListFormat","Collator","RelativeTimeFormat","PluralRules","Locale","Segmenter","DisplayNames"] {
         let name = "Intl.$title"
         let ctor = ctx.store_object(Object { array: false, prototype: OBJECT_PROTO, native_name: name.clone() })
         let proto = ctx.store_object(Object { array: false, prototype: OBJECT_PROTO })
         ctx.intl_ctors.insert(name.clone(),ctor)
-        ctx.function_info(ctor,title,if title == "Locale" { 1.0 } else { 0.0 })
+        ctx.function_info(ctor,title,if title == "Locale" { 1.0 } else if title == "DisplayNames" { 2.0 } else { 0.0 })
         let native = JSValue.Native { name: name.clone() }
         let _ctor = JS_SetProperty(mut ctx,intl,title,native)
         ctx.heap[ctor].fields.insert("prototype",.Object { id: proto })
@@ -36,6 +40,11 @@ fn JSContext.init_intl(mut ctx: JSContext) {
         ctx.register_native_method("$name.resolvedOptions","resolvedOptions",0.0)
         ctx.heap[ctor].fields.insert("supportedLocalesOf",.Native { name: "$name.supportedLocalesOf" })
         ctx.heap[proto].fields.insert("resolvedOptions",.Native { name: "$name.resolvedOptions" })
+        if title == "DisplayNames" {
+            ctx.register_native_method("$name.of","of",1.0)
+            ctx.heap[proto].fields.insert("of",.Native { name: "$name.of" })
+            continue
+        }
         if title == "Segmenter" {
             ctx.init_segments(proto)
             continue
@@ -75,31 +84,6 @@ fn intl_range(message: str, at: u64) -> JsError {
     JsError { category: "RangeError", message: message.clone(), offset: at }
 }
 
-// Canonicalize language, script and region subtags before locale lookup.
-fn intl_tag(tag: str, at: u64) -> str fails { JsError } {
-    let items = std.text.split(std.text.ascii_lower_str(tag),"-")
-    if items.is_empty() || items[0].len() < 2 { fail intl_range("Invalid language tag",at) }
-    let extension = ""
-    let canonical: Vec<str> = []
-    for i in 0..items.len() {
-        let part = items[i].clone()
-        if part.is_empty() || part.len() > 8 || (i+1 == items.len() && part.len() == 1) {
-            fail intl_range("Invalid language tag",at)
-        }
-        for j in 0..part.len() {
-            if !std.text.is_ascii_alpha(part.byte(j)) && (i == 0 || !digit(part.byte(j))) {
-                fail intl_range("Invalid language tag",at)
-            }
-        }
-        if part.len() == 1 && extension != "x" { extension = part.clone() }
-        if extension == "u" && part == "true" && items[i-1] == "kn" { continue }
-        if extension.is_empty() && i > 0 && part.len() == 2 { items[i] = std.text.ascii_upper_str(part) }
-        if i == 1 && part.len() == 4 { items[i] = "${std.text.ascii_upper_str(part[0..1].clone())}${part[1..part.len()].clone()}" }
-        canonical.push(items[i].clone())
-    }
-    std.text.join(canonical,"-")
-}
-
 fn intl_match(tag: str) -> str {
     // The embedded tables currently have at most two subtags.
     let parts = std.text.splitn(tag,"-",3)
@@ -114,7 +98,7 @@ fn intl_match(tag: str) -> str {
 fn JSContext.intl_locales(mut ctx: JSContext, input: JSValue, depth: u64, at: u64) -> Vec<str> fails { JsError } {
     if input is .Undefined { return [] }
     if input is .Null { fail JsError { message: "Invalid locale list", offset: at } }
-    if kind(input) == "string" { return [intl_tag(JS_ToString(input),at)?] }
+    if kind(input) == "string" { return [ctx.locale_options([input.clone()],depth,at,true)?.locale] }
     let id = ctx.object_id(input)
     if ctx.locale_slot(input) is .Some(tag) { return [tag] }
     let tags: Vec<str> = []
@@ -125,7 +109,7 @@ fn JSContext.intl_locales(mut ctx: JSContext, input: JSValue, depth: u64, at: u6
         if !ctx.has_member(id,"$i",depth,at)? { continue }
         let value = ctx.read_member(input,"$i",depth,at)?
         if kind(value) != "string" && !reference_value(value) { fail JsError { message: "Invalid locale", offset: at } }
-        let tag = if ctx.locale_slot(value) is .Some(slot) { slot.clone() } else { intl_tag(ctx.implicit_string(value,depth,at)?,at)? }
+        let tag = ctx.locale_options([value.clone()],depth,at,true)?.locale
         if !tags.contains(tag) { tags.push(tag) }
     }
     tags
@@ -143,7 +127,7 @@ fn JSContext.intl_option(mut ctx: JSContext, obj: JSValue, name: str, allowed: s
 }
 
 fn intl_accepts_any_locale(name: str) -> bool {
-    name == "Intl.Collator" || name == "Intl.RelativeTimeFormat" || name == "Intl.PluralRules" || name == "Intl.Segmenter"
+    name == "Intl.Collator" || name == "Intl.RelativeTimeFormat" || name == "Intl.PluralRules" || name == "Intl.Segmenter" || name == "Intl.DisplayNames"
 }
 
 fn JSContext.intl_options(mut ctx: JSContext, name: str, args: Vec<JSValue>, depth: u64, at: u64) -> IntlOptions fails { JsError } {
@@ -161,6 +145,8 @@ fn JSContext.intl_options(mut ctx: JSContext, name: str, args: Vec<JSValue>, dep
     opts.fields.insert("locale",locale)
     if name == "Intl.Collator" {
         ctx.collator_options(mut opts,input,depth,at)?
+    } else if name == "Intl.DisplayNames" {
+        ctx.display_options(mut opts,input,depth,at)?
     } else if name == "Intl.Segmenter" {
         let _matcher = ctx.intl_option(input,"localeMatcher","lookup|best fit","best fit",depth,at)?
         opts.fields.insert("granularity",ctx.intl_option(input,"granularity","grapheme|word|sentence","grapheme",depth,at)?)
@@ -189,6 +175,17 @@ fn JSContext.new_intl(mut ctx: JSContext, name: str, args: Vec<JSValue>, depth: 
 
 fn JSContext.intl_method(mut ctx: JSContext, name: str, receiver: JSValue, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
     let input = args.get_cloned(0) ?? JSValue.Undefined
+    if name == "Intl.getCanonicalLocales" || name == "Intl.supportedValuesOf" {
+        let values = if name == "Intl.getCanonicalLocales" { ctx.intl_locales(input,depth,at)? } else {
+            let key = ctx.implicit_string(input,depth,at)?
+            let row = intl_supported_values(key)
+            if row.is_empty() { fail intl_range("Invalid Intl value key",at) }
+            std.text.split(row,"|")
+        }
+        let result = ctx.allocate(true)
+        for value in values { ctx.append_item(result,string(value),at)? }
+        return result
+    }
     if name.ends_with(".supportedLocalesOf") {
         let tags = ctx.intl_locales(input,depth,at)?
         let options = args.get_cloned(1) ?? JSValue.Undefined
@@ -224,6 +221,9 @@ fn JSContext.intl_method(mut ctx: JSContext, name: str, receiver: JSValue, args:
             let _ok = JS_SetProperty(mut ctx,out,key,value)
         }
         return out
+    }
+    if opts.brand == "Intl.DisplayNames" {
+        return opts.display_name(ctx.implicit_string(input,depth,at)?,at)?
     }
     if opts.brand == "Intl.Segmenter" {
         let source = ctx.intl_string(input,depth,at)?

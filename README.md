@@ -356,6 +356,13 @@ budget for that isolated RegExp fixture. To compare an existing release build, r
   alone, with `en-US` as the default. Locale validation is partial.
   Run `python3 blood/generate_intl.py` with the local QuickJS executable
   to refresh the tables. The BloodJS runtime uses the checked-in data.
+- [Intl.DisplayNames](blood/intl_display.blood) looks up language, region,
+  script, currency, calendar and date/time field names. The bundled QuickJS
+  provides English and French labels. Other locales use the requested
+  fallback. `Intl.getCanonicalLocales()` canonicalizes and deduplicates
+  locale lists. `Intl.supportedValuesOf()` returns QuickJS's lists of
+  calendars, collations, currencies, numbering systems, time zones and
+  units. Some formatters support only a subset of those values.
 - [Intl.Segmenter](blood/intl_segmenter.blood) provides iterable segments,
   UTF-16 indices, `containing()` lookups and word-like flags. Grapheme
   handling includes combining marks, Hangul jamo, Thai marks and emoji
