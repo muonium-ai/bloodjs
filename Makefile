@@ -591,3 +591,32 @@ blood-compare: blood-build qjs$(EXE)
 
 blood-muon-test: blood-build qjs$(EXE)
 	python3 blood/compare.py "$(MUON_JS)"
+
+.PHONY: blood-test262-hosts
+blood-test262-hosts: blood-release $(OBJDIR)/qjs-test262
+
+$(OBJDIR)/test262_quickjs.o: blood/test262_quickjs.c | $(OBJDIR)
+	$(CC) $(CFLAGS_OPT) -I. -c -o $@ $<
+
+$(OBJDIR)/qjs-test262: $(OBJDIR)/test262_quickjs.o $(QJS_LIB_OBJS)
+	$(CC) $(LDFLAGS) -o $@ $^ $(LIBS)
+
+# Collect both reports even when individual scenarios fail.
+TEST262_DIR ?= test262
+TEST262_SCOPE ?= .
+TEST262_JOBS ?= 6
+.PHONY: blood-test262 blood-test262-check
+blood-test262-check: blood-test262-hosts
+	python3 -B blood/test_test262.py
+
+blood-test262: blood-test262-check
+	@set -e; status=0; \
+	for host in blood/bloodjs $(OBJDIR)/qjs-test262; do \
+	    report="$(OBJDIR)/$${host##*/}-results.json"; \
+	    python3 -B blood/test262_runner.py "$(TEST262_DIR)" "$(TEST262_SCOPE)" \
+	        --jobs "$(TEST262_JOBS)" --engine "$$host" --report "$$report.tmp" || { \
+	            code=$$?; if [ $$code -ne 1 ]; then exit $$code; fi; status=1; }; \
+	    mv "$$report.tmp" "$$report"; \
+	done; \
+	python3 -B blood/test262_compare.py "$(OBJDIR)/bloodjs-results.json" "$(OBJDIR)/qjs-test262-results.json"; \
+	exit $$status

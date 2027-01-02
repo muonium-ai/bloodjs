@@ -1,0 +1,73 @@
+namespace bloodjs
+
+// Test262 harness files are separate global scripts. In particular, strict
+// test code must not change the strictness of assert.js or hide its globals.
+fn JSContext.test262_error(ctx: JSContext, phase: str, err: JsError) needs { std.sys.Stdio } {
+    let category = err.category.clone()
+    let detail = err.message.clone()
+    if err.fatal { category = "HostError" }
+    else if phase == "parse" { category = "SyntaxError" }
+    else if err.thrown is .Some(v) {
+        category = "ThrownValue"
+        if reference_value(v) {
+            let ctor = JS_GetProperty(ctx,v,"constructor")
+            if JS_GetProperty(ctx,ctor,"name") is .Text { s } { category = s.clone() }
+            if JS_GetProperty(ctx,v,"message") is .Text { s } { detail = s.clone() }
+        }
+    }
+    std.sys.Stdio.eprintln("Test262ErrorPhase $phase $category at byte ${err.offset}: $detail")
+}
+
+// --test262 MODE EXPECTED_PHASE FILE [HARNESS ...]
+// Stop parse and resolution negatives before executing any test body.
+fn JSContext.test262_run(mut ctx: JSContext, args: Vec<str>) -> JSValue needs { std.sys.Fs, std.sys.Stdio } fails { JsError } {
+    let mode = args[1]
+    let phase = args[2]
+    let path = args[3]
+    for i in 4..args.len() {
+        let .Some(harness) = (try std.sys.Fs.read_text(args[i])).ok() else { fail JsError { message: "Cannot read harness", offset: 0 } }
+        if (try JS_EvalScript(mut ctx,harness,args[i])) is .Err(err) {
+            ctx.test262_error("harness",err)
+            fail err.clone()
+        }
+    }
+    let .Some(source) = (try std.sys.Fs.read_text(path)).ok() else { fail JsError { message: "Cannot read test", offset: 0 } }
+    ctx.remaining = ctx.instruction_limit
+    if mode == "module" {
+        if (try parse_module(source,path)) is .Err(err) {
+            ctx.test262_error("parse",err)
+            fail err.clone()
+        }
+        if phase == "parse" { return .Undefined }
+        let graph = ModuleGraph { main: true }
+        let loaded = try graph.load(mut ctx,path,"js",0)
+        if loaded is .Err(err) {
+            ctx.test262_error("resolution",err)
+            fail err.clone()
+        }
+        if (try graph.link(mut ctx)) is .Err(err) {
+            ctx.test262_error("resolution",err)
+            fail err.clone()
+        }
+        if phase == "resolution" { return .Undefined }
+        let entry = loaded?
+        let started = try graph.evaluate(mut ctx,entry)
+        if started is .Err(err) {
+            ctx.test262_error("runtime",err)
+            fail err.clone()
+        }
+        let result = try ctx.finish_module(path,started?)
+        if result is .Err(err) { ctx.test262_error("runtime",err) }
+        return result?
+    }
+    let compiled = try compile_script(source,path,mode == "strict")
+    if compiled is .Err(err) {
+        ctx.test262_error("parse",err)
+        fail err.clone()
+    }
+    if phase == "parse" { return .Undefined }
+    let code = compiled?
+    let result = try ctx.run_script(code,0,0,0)
+    if result is .Err(err) { ctx.test262_error("runtime",err) }
+    result?
+}

@@ -178,21 +178,29 @@ fn ModuleGraph.link(graph: ModuleGraph, mut ctx: JSContext) fails { JsError } {
 pub fn JS_EvalModule(mut ctx: JSContext, path: str) -> JSValue needs { std.sys.Fs } fails { JsError } {
     ctx.remaining = ctx.instruction_limit
     let file = std.path.normalize(path)
-    let key = module_key(file,"js")
     let ns = ctx.begin_module(file,"js",true)?
+    ctx.finish_module(file,ns)?
+}
+
+fn JSContext.finish_module(mut ctx: JSContext, file: str, ns: JSValue) -> JSValue needs { std.sys.Fs } fails { JsError } {
+    let key = module_key(file,"js")
     while ctx.module_pending.contains(key) {
         if !JS_ExecuteModuleJob(mut ctx)? {
             fail JsError { message: "Unsettled top-level await in $file", offset: 0 }
         }
     }
     if ctx.module_errors.lookup(key) is .Some(err) { fail err.clone() }
-    ns
+    ns.clone()
 }
 
 fn JSContext.begin_module(mut ctx: JSContext, path: str, format: str, main: bool) -> JSValue needs { std.sys.Fs } fails { JsError } {
     let graph = ModuleGraph { main }
     let entry = graph.load(mut ctx,path,format,0)?
     graph.link(mut ctx)?
+    graph.evaluate(mut ctx,entry)?
+}
+
+fn ModuleGraph.evaluate(mut graph: ModuleGraph, mut ctx: JSContext, entry: u64) -> JSValue fails { JsError } {
     for id in graph.order {
         let scope = graph.nodes[id].scope
         // A suspended body uses the same relocatable code range as a closure.

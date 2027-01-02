@@ -586,7 +586,7 @@ before execution. Instruction exhaustion bypasses script handlers and
 cleanup blocks. The VM reclaims heap slots between evaluations. There is
 no heap limit. Use trusted scripts. The comparison
 suite covers selected programs. The [compatibility report](blood/COMPATIBILITY.md)
-also tracks a separate Test262 run for Set.
+also tracks a [full Test262 run](blood/TEST262.md) against QuickJS.
 
 The original `make`, `make qjs` and `make test` targets still build and
 test C QuickJS. See [the upstream documentation](doc/quickjs.texi).

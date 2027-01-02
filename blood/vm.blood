@@ -317,11 +317,16 @@ pub fn JS_Eval(mut ctx: JSContext, source: str) -> JSValue fails { JsError } {
 }
 
 pub fn JS_EvalScript(mut ctx: JSContext, source: str, path: str) -> JSValue fails { JsError } {
-    let p = Parser { source: source.clone(), tokens: lex(source)?, origin: path.clone() }
+    let code = compile_script(source,path,false)?
+    ctx.remaining = ctx.instruction_limit
+    ctx.run_script(code,0,0,0)?
+}
+
+fn compile_script(source: str, path: str, strict: bool) -> Vec<Instruction> fails { JsError } {
+    let p = Parser { source: source.clone(), tokens: lex(source)?, origin: path.clone(), strict }
     p.declaration_body("")?
     p.locate(if path.is_empty() { "<cmdline>" } else { path.clone() })
-    ctx.remaining = ctx.instruction_limit
-    ctx.run_script(p.code,0,0,0)?
+    p.code
 }
 
 // Keep argument materialization and receiver temporaries out of the

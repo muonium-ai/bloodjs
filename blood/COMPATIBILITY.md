@@ -2,7 +2,7 @@
 
 BloodJS matched QuickJS on all 47 selected probes and 207 comparison
 scripts, including all six complete upstream files exercised. **Full
-functional parity remains open.** Test262 coverage currently includes only Set.
+functional parity remains open.** The [Test262 baseline](TEST262.md) covers the full pinned test tree.
 
 The [earlier comparison](COMPARISON.md) records compatibility, performance
 and binary size at `36d7b06`. Its timing and size measurements apply to that revision.
@@ -15,6 +15,7 @@ and binary size at `36d7b06`. Its timing and size measurements apply to that rev
 | [Comparison scripts](compare.py), including Muon JS fixtures | 207/207 matched |
 | BloodJS internal tests | 313/313 passed in each of development, release and AddressSanitizer builds |
 | Complete upstream QuickJS test files exercised | 6/6 passed |
+| [Full Test262 tree](TEST262.md) | BloodJS 62,042 and QuickJS 102,150 passes out of 103,010 attempted scenarios each |
 | Test262 `built-ins/Set` | 762/764 runnable scenarios passed, 2 skipped |
 
 The comparison scripts include 14 functions extracted from the upstream
@@ -124,7 +125,7 @@ JavaScript behavior that matches QuickJS.
 | [test_loop.js](../tests/test_loop.js) | Passed |
 | [test_intl.js](../tests/test_intl.js) | Passed with QuickJS `--experimental` |
 
-## Test262 Set results
+## Historical Test262 Set results
 
 The [runner](test262_runner.py) uses the official harness from
 [Test262 revision 3bdf15a](https://github.com/tc39/test262/tree/3bdf15a6e251c469fea90cc613486b84272785a7/test/built-ins/Set).
@@ -146,24 +147,13 @@ All 372 scenarios under the seven new Set method directories pass.
 Both remaining failures are in `valid-values.js`, which constructs
 `BigInt64Array` and `BigUint64Array` before checking Set membership.
 
-To reproduce from the repository root, build both engines and install
-PyYAML in your Python environment. The runner exits nonzero on failures
-or timeouts and records the failing paths and diagnostics in JSON.
-It supports synchronous positive scripts and skips negative tests, modules,
-async tests, raw scripts and tests requiring unsupported host hooks.
-
-```sh
-make qjs blood-release
-git clone --filter=blob:none --sparse https://github.com/tc39/test262.git /tmp/bloodjs-test262
-git -C /tmp/bloodjs-test262 sparse-checkout set harness test/built-ins/Set
-git -C /tmp/bloodjs-test262 checkout 3bdf15a6e251c469fea90cc613486b84272785a7
-python3 blood/test262_runner.py /tmp/bloodjs-test262 --engine ./qjs --report /tmp/qjs-set.json
-python3 blood/test262_runner.py /tmp/bloodjs-test262 --report /tmp/bloodjs-set.json
-```
+For current results and reproduction commands see the [full Test262 report](TEST262.md).
+Use `TEST262_SCOPE=built-ins/Set` to run this subset with the new hosts.
 
 ## Roadmap
 
-1. Expand Test262 coverage beyond Set and add support for negative tests.
+1. Extend the Test262 hosts with missing realm and agent hooks and track
+   regressions against the [pinned baseline](TEST262.md).
 2. Use failures to prioritize ECMAScript work. Known gaps include computed
    class fields, destructuring targets, iterator helpers, BigInt typed
    arrays, shared memory, strict mode, coercion and prototype behavior.
