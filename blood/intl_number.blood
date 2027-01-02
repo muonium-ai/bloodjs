@@ -164,8 +164,13 @@ fn intl_text_digits(raw: str) -> Option<DecimalDigits> {
     .Some(d)
 }
 
-fn IntlOptions.number_parts(opts: IntlOptions, raw: JSValue) -> Vec<IntlPart> {
+fn IntlOptions.number_parts(opts: IntlOptions, raw: JSValue, separators: str = "") -> Vec<IntlPart> {
     let symbols = std.text.split(intl_data(opts.locale,"number"),"|")
+    if !separators.is_empty() {
+        let pair = std.text.split(separators,"|")
+        symbols[0] = pair[0].clone()
+        symbols[1] = pair[1].clone()
+    }
     let style = opts.field("style")
     if opts.field("currencySign") == "accounting" { style = "accounting" }
     let magnitude = DecimalDigits { digits: "0", exponent: 0 }

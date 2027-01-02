@@ -356,6 +356,13 @@ budget for that isolated RegExp fixture. To compare an existing release build, r
   alone, with `en-US` as the default. Locale validation is partial.
   Run `python3 blood/generate_intl.py` with the local QuickJS executable
   to refresh the tables. The BloodJS runtime uses the checked-in data.
+- [Intl.DurationFormat](blood/intl_duration.blood) formats duration records
+  and ISO 8601 duration strings in long, short, narrow and digital styles.
+  It supports per-unit display options, `formatToParts` and up to nine
+  fractional digits. The formatter uses integer arithmetic when combining
+  subsecond units. The generated labels cover the 16 formatter locales
+  above. As in the bundled QuickJS, some units use bare English names
+  and formatted parts retain Latin digits.
 - [Intl.DisplayNames](blood/intl_display.blood) looks up language, region,
   script, currency, calendar and date/time field names. The bundled QuickJS
   provides English and French labels. Other locales use the requested

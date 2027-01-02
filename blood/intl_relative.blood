@@ -1,35 +1,7 @@
 namespace bloodjs
 
 fn JSContext.relative_options(mut ctx: JSContext, mut opts: IntlOptions, input: JSValue, depth: u64, at: u64) fails { JsError } {
-    let tags = std.text.split(opts.locale,"-")
-    let i = 0u64
-    while i < tags.len() && tags[i].len() > 1 { i += 1 }
-    opts.locale = std.text.join(tags.slice(0,i),"-")
-    let extension = ""
-    if i < tags.len() && tags[i] == "u" {
-        i += 1
-        while i+1 < tags.len() && tags[i].len() > 1 {
-            if tags[i] == "nu" && !relative_digits(tags[i+1]).is_empty() { extension = tags[i+1].clone(); break }
-            i += 1
-        }
-    }
-    let _matcher = ctx.intl_option(input,"localeMatcher","lookup|best fit","best fit",depth,at)?
-    let system = if extension.is_empty() { "latn" } else { extension.clone() }
-    if !(input is .Undefined) {
-        let value = ctx.read_member(input,"numberingSystem",depth,at)?
-        if !(value is .Undefined) {
-            let name = ctx.implicit_string(value,depth,at)?
-            for segment in std.text.split(name,"-") {
-                if segment.len() < 3 || segment.len() > 8 { fail intl_range("Invalid numbering system",at) }
-                for j in 0..segment.len() {
-                    if !std.text.is_ascii_alnum(segment.byte(j)) { fail intl_range("Invalid numbering system",at) }
-                }
-            }
-            if !relative_digits(name).is_empty() { system = name.clone() }
-        }
-    }
-    let locale = if system == extension { "${opts.locale}-u-nu-$system" } else { opts.locale.clone() }
-    opts.fields.insert("locale",locale)
+    let system = ctx.intl_numbering(mut opts,input,depth,at)?
     opts.fields.insert("style",ctx.intl_option(input,"style","long|short|narrow","long",depth,at)?)
     opts.fields.insert("numeric",ctx.intl_option(input,"numeric","always|auto","always",depth,at)?)
     opts.fields.insert("numberingSystem",system)
@@ -93,9 +65,7 @@ fn JSContext.intl_relative(mut ctx: JSContext, opts: IntlOptions, input: JSValue
         if digits[0] != "0" && (item.label == "integer" || item.label == "fraction") {
             // The reference parts scanner recognizes only ASCII digit runs.
             if parts { continue }
-            let localized = ""
-            for j in 0..text.len() { localized.push(digits[(text.byte(j)-48).to_u64()]) }
-            text = localized.clone()
+            text = intl_localize_digits(text,digits)
         }
         items.push(IntlPart { label: item.label.clone(), value: string(text), unit: unit.clone() })
     }

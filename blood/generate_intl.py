@@ -39,6 +39,16 @@ function data(locale) {
         });
     }
     for (const style of ["long","short","narrow"]) {
+        // Unit suffixes include the locale-specific spacing before the label.
+        const duration = new Intl.DurationFormat(locale, {style});
+        const units = ["years","months","weeks","days","hours","minutes","seconds",
+                       "milliseconds","microseconds","nanoseconds"];
+        out["duration."+style] = units.flatMap(unit => [1,2].map(n => {
+            const parts = duration.formatToParts({[unit]:n});
+            if (parts[0].type !== "integer" || parts[parts.length-1].type !== "unit")
+                throw Error(locale+" "+unit);
+            return parts.slice(1).map(p=>p.value).join("");
+        }));
         for (const type of ["conjunction","disjunction","unit"]) {
             const f = new Intl.ListFormat(locale,{style,type});
             const separators = a => f.formatToParts(a).filter(p=>p.type==="literal").map(p=>p.value);

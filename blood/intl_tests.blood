@@ -170,3 +170,23 @@ test "Intl canonical lists preserve keyword order and skip duplicate tags" {
     assert evaluate("Intl.getCanonicalLocales(['EN-us',,'en-US',new Intl.Locale('fr'), 'de-u-nu-latn-ca-gregory']).join()")? == "en-US,fr,de-u-nu-latn-ca-gregory"
     assert evaluate("try{Intl.getCanonicalLocales('en-u')}catch(e){e instanceof RangeError}")? == "true"
 }
+
+test "Intl duration formatting preserves nanoseconds and truncates decimal digits" {
+    assert evaluate("new Intl.DurationFormat('en',{style:'digital'}).format('PT1H2M3.004005006S')")? == "1:02:03.004005006"
+    assert evaluate("new Intl.DurationFormat('de',{style:'digital',fractionalDigits:2}).format({seconds:-1,milliseconds:-999})")? == "-0:00:01,99"
+}
+
+test "Intl duration combines numeric units and attaches unit names to parts" {
+    assert evaluate("let f=new Intl.DurationFormat('en',{minutes:'numeric'});f.format({hours:1,minutes:2,seconds:3})")? == "1 hr, 2:03"
+    assert evaluate("let f=new Intl.DurationFormat('en',{style:'digital'});f.formatToParts({seconds:2}).map(x=>x.unit||x.value).join()")? == "hour,:,minute,:,second"
+}
+
+test "Intl duration input reads properties in alphabetical order" {
+    assert evaluate("let keys=[],d=new Proxy({minutes:1},{get(t,k){keys.push(k);return t[k]}});new Intl.DurationFormat('en').format(d);keys.join()")? == "days,hours,microseconds,milliseconds,minutes,months,nanoseconds,seconds,weeks,years"
+}
+
+test "Intl duration rejects invalid records and combined time overflow" {
+    assert evaluate("try{new Intl.DurationFormat().format({minutes:1,seconds:-1})}catch(e){e instanceof RangeError}")? == "true"
+    assert evaluate("try{new Intl.DurationFormat().format({seconds:9007199254740991,nanoseconds:1000000000})}catch(e){e instanceof RangeError}")? == "true"
+    assert evaluate("try{new Intl.DurationFormat().format({})}catch(e){e instanceof TypeError}")? == "true"
+}

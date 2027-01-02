@@ -1,8 +1,8 @@
 # BloodJS compatibility with QuickJS
 
-BloodJS matched QuickJS on all 47 selected probes and 203 comparison
-scripts. **Full functional parity remains open.** The upstream
-Intl suite still fails, and Test262 coverage is unmeasured.
+BloodJS matched QuickJS on all 47 selected probes and 206 comparison
+scripts, including all six complete upstream files exercised. **Full
+functional parity remains open.** Test262 coverage is unmeasured.
 
 The [earlier comparison](COMPARISON.md) records compatibility, performance
 and binary size at `36d7b06`. Its timing and size measurements apply to that revision.
@@ -12,9 +12,9 @@ and binary size at `36d7b06`. Its timing and size measurements apply to that rev
 | Check | Result |
 | --- | --- |
 | [Selected feature probes](feature_probes.py) | 47/47 matched |
-| [Comparison scripts](compare.py), including Muon JS fixtures | 203/203 matched |
-| BloodJS internal tests | 306/306 passed in each of development, release and AddressSanitizer builds |
-| Complete upstream QuickJS test files exercised | 5/6 passed |
+| [Comparison scripts](compare.py), including Muon JS fixtures | 206/206 matched |
+| BloodJS internal tests | 310/310 passed in each of development, release and AddressSanitizer builds |
+| Complete upstream QuickJS test files exercised | 6/6 passed |
 | ECMAScript Test262 | Unmeasured |
 
 The comparison scripts include 14 functions extracted from the upstream
@@ -43,7 +43,8 @@ mode as a failure so exceptions in asynchronous assertions are visible.
 The comparison runner uses QuickJS's `--experimental` flag for Intl checks.
 The isolated `test_dateTimeFormat()`, `test_numberFormat()`, `test_collator()`,
 `test_listFormat()`, `test_relativeTimeFormat()`, `test_pluralRules()`,
-`test_locale()`, `test_segmenter()` and `test_displayNames()` functions all pass.
+`test_locale()`, `test_segmenter()`, `test_displayNames()` and `test_durationFormat()`
+functions all pass. The runner also checks the complete Intl file.
 BloodJS enables Intl by default. Across 16
 locales the [date and list comparison](tests/intl.js) checks 768 dates and
 864 lists. The [number comparison](tests/intl_number.js) checks 1,920 formatted
@@ -92,6 +93,13 @@ lists and the six `Intl.supportedValuesOf()` keys. The generator's
 QuickJS. The bundled data includes English and French labels. For other
 locales both engines return the code or `undefined` according to `fallback`.
 
+The [duration comparison](tests/intl_duration.js) checks 448 formatted
+strings and their part arrays across 16 locales and four styles. Additional
+cases cover individual unit styles, regional separators, ISO 8601 strings,
+mixed signs, invalid inputs and nanosecond precision. The bundled engine
+uses Latin digits in duration parts even when the formatted string uses
+a different numbering system. The formatter follows that behavior.
+
 The bundled QuickJS applies an explicit maximum fraction digit count to
 rounding and an explicit minimum to padding even if the minimum exceeds the
 maximum. It also reports `trailingZeroDisplay: "stripIfInteger"` while retaining
@@ -105,7 +113,7 @@ Each probe exercises one example. Each upstream file contains many checks
 and can stop at the first error. Neither count estimates the percentage of
 JavaScript behavior that matches QuickJS.
 
-## Upstream results and first failures
+## Upstream results
 
 | Test file | BloodJS result |
 | --- | --- |
@@ -114,22 +122,18 @@ JavaScript behavior that matches QuickJS.
 | [test_builtin.js](../tests/test_builtin.js) | Passed with `--std --max-steps 16000000` |
 | [test_closure.js](../tests/test_closure.js) | Passed |
 | [test_loop.js](../tests/test_loop.js) | Passed |
-| [test_intl.js](../tests/test_intl.js) | `new Intl.DurationFormat(…)` fails at byte 23057 |
-
-The full Intl file stops at the first duration formatting test.
+| [test_intl.js](../tests/test_intl.js) | Passed with QuickJS `--experimental` |
 
 ## Roadmap
 
-1. **Pass all six upstream files.** Next implement `Intl.DurationFormat`
-   and rerun the internationalization suite.
-2. Establish a Test262 baseline. Record the suite revision, enabled features,
+1. Establish a Test262 baseline. Record the suite revision, enabled features,
    passes, failures, skips and timeouts so future runs are comparable.
-3. Use failures to prioritize ECMAScript work. Known gaps include computed
+2. Use failures to prioritize ECMAScript work. Known gaps include computed
    class members, destructuring targets, iterator helpers, BigInt typed
    arrays, shared memory, strict mode, coercion and prototype behavior.
-4. Track QuickJS-specific compatibility separately. Cover the `std` and `os`
+3. Track QuickJS-specific compatibility separately. Cover the `std` and `os`
    host modules and the C embedding API with dedicated integration tests.
-5. Repeat the performance and binary size comparison under the same build
+4. Repeat the performance and binary size comparison under the same build
    conditions and prioritize measured bottlenecks.
 
 ## Reproduce the checks

@@ -20,7 +20,7 @@ fn JSContext.init_intl(mut ctx: JSContext) {
         ctx.register_native_method("Intl.$key",key,1.0)
         ctx.heap[id].fields.insert(key.clone(),.Native { name: "Intl.$key" })
     }
-    for title in ["DateTimeFormat","NumberFormat","ListFormat","Collator","RelativeTimeFormat","PluralRules","Locale","Segmenter","DisplayNames"] {
+    for title in ["DateTimeFormat","NumberFormat","ListFormat","Collator","RelativeTimeFormat","PluralRules","Locale","Segmenter","DisplayNames","DurationFormat"] {
         let name = "Intl.$title"
         let ctor = ctx.store_object(Object { array: false, prototype: OBJECT_PROTO, native_name: name.clone() })
         let proto = ctx.store_object(Object { array: false, prototype: OBJECT_PROTO })
@@ -61,7 +61,9 @@ fn JSContext.init_intl(mut ctx: JSContext) {
             continue
         }
         for method in ["formatToParts","format"] {
-            if title == "RelativeTimeFormat" {
+            if title == "DurationFormat" {
+                ctx.register_native_method("$name.$method",method,1.0)
+            } else if title == "RelativeTimeFormat" {
                 ctx.register_native_method("$name.$method",method,2.0)
             }
             if method == "format" && (title == "DateTimeFormat" || title == "NumberFormat") {
@@ -127,7 +129,7 @@ fn JSContext.intl_option(mut ctx: JSContext, obj: JSValue, name: str, allowed: s
 }
 
 fn intl_accepts_any_locale(name: str) -> bool {
-    name == "Intl.Collator" || name == "Intl.RelativeTimeFormat" || name == "Intl.PluralRules" || name == "Intl.Segmenter" || name == "Intl.DisplayNames"
+    name == "Intl.Collator" || name == "Intl.RelativeTimeFormat" || name == "Intl.PluralRules" || name == "Intl.Segmenter" || name == "Intl.DisplayNames" || name == "Intl.DurationFormat"
 }
 
 fn JSContext.intl_options(mut ctx: JSContext, name: str, args: Vec<JSValue>, depth: u64, at: u64) -> IntlOptions fails { JsError } {
@@ -145,6 +147,8 @@ fn JSContext.intl_options(mut ctx: JSContext, name: str, args: Vec<JSValue>, dep
     opts.fields.insert("locale",locale)
     if name == "Intl.Collator" {
         ctx.collator_options(mut opts,input,depth,at)?
+    } else if name == "Intl.DurationFormat" {
+        ctx.duration_options(mut opts,input,depth,at)?
     } else if name == "Intl.DisplayNames" {
         ctx.display_options(mut opts,input,depth,at)?
     } else if name == "Intl.Segmenter" {
@@ -249,6 +253,10 @@ fn JSContext.intl_method(mut ctx: JSContext, name: str, receiver: JSValue, args:
         return opts.collate(a,b,mut ctx.remaining,at)?
     }
     let parts = name.ends_with(".formatToParts")
+    if opts.brand == "Intl.DurationFormat" {
+        let values = ctx.duration_input(input,depth,at)?
+        return ctx.intl_result(opts.duration_parts(values,parts,at)?,parts,at)?
+    }
     if opts.brand == "Intl.RelativeTimeFormat" {
         return ctx.intl_relative(opts,input,args.get_cloned(1) ?? JSValue.Undefined,parts,depth,at)?
     }
@@ -285,6 +293,54 @@ fn JSContext.intl_result(mut ctx: JSContext, items: Vec<IntlPart>, parts: bool, 
     unit_string(buf.units.clone())
 }
 
+fn JSContext.intl_numbering(mut ctx: JSContext, mut opts: IntlOptions, input: JSValue, depth: u64, at: u64) -> str fails { JsError } {
+    let tags = std.text.split(opts.locale,"-")
+    let i = 0u64
+    while i < tags.len() && tags[i].len() > 1 { i += 1 }
+    opts.locale = std.text.join(tags.slice(0,i),"-")
+    let extension = ""
+    if i < tags.len() && tags[i] == "u" {
+        i += 1
+        while i+1 < tags.len() && tags[i].len() > 1 {
+            if tags[i] == "nu" && !relative_digits(tags[i+1]).is_empty() { extension = tags[i+1].clone(); break }
+            i += 1
+        }
+    }
+    let _matcher = ctx.intl_option(input,"localeMatcher","lookup|best fit","best fit",depth,at)?
+    let system = if extension.is_empty() { "latn" } else { extension.clone() }
+    if !(input is .Undefined) {
+        let value = ctx.read_member(input,"numberingSystem",depth,at)?
+        if !(value is .Undefined) {
+            let name = ctx.implicit_string(value,depth,at)?
+            if opts.brand == "Intl.DurationFormat" && !locale_subtag(name,3) { fail intl_range("Invalid numbering system",at) }
+            for segment in std.text.split(name,"-") {
+                if segment.len() < 3 || segment.len() > 8 { fail intl_range("Invalid numbering system",at) }
+                for j in 0..segment.len() {
+                    if !std.text.is_ascii_alnum(segment.byte(j)) { fail intl_range("Invalid numbering system",at) }
+                }
+            }
+            if !relative_digits(name).is_empty() { system = name.clone() }
+        }
+    }
+    let locale = if system == extension { "${opts.locale}-u-nu-$system" } else { opts.locale.clone() }
+    opts.fields.insert("locale",locale)
+    system
+}
+
+fn intl_localize_digits(text: str, digits: Vec<str>) -> str {
+    let localized = ""
+    for j in 0..text.len() { localized.push(digits[(text.byte(j)-48).to_u64()]) }
+    localized
+}
+
+fn intl_separator(mut items: Vec<IntlPart>, separators: Vec<str>, i: u64, count: u64) {
+    if i == 0 { return }
+    let slot = if count == 2 { 0u64 } else if i+1 == count { 3u64 } else if i == 1 { 1u64 } else { 2u64 }
+    if slot < separators.len() && !separators[slot].is_empty() {
+        items.push(IntlPart { label: "literal", value: string(separators[slot]) })
+    }
+}
+
 fn JSContext.intl_list(mut ctx: JSContext, opts: IntlOptions, input: JSValue, parts: bool, depth: u64, at: u64) -> JSValue fails { JsError } {
     let values: Vec<JSValue> = []
     if !(input is .Undefined) {
@@ -302,12 +358,7 @@ fn JSContext.intl_list(mut ctx: JSContext, opts: IntlOptions, input: JSValue, pa
     let separators = std.text.split(intl_data(opts.locale,key),"|")
     let items: Vec<IntlPart> = []
     for i in 0..values.len() {
-        if i > 0 {
-            let slot = if values.len() == 2 { 0u64 } else if i+1 == values.len() { 3u64 } else if i == 1 { 1u64 } else { 2u64 }
-            if slot < separators.len() && !separators[slot].is_empty() {
-                items.push(IntlPart { label: "literal", value: string(separators[slot]) })
-            }
-        }
+        intl_separator(mut items,separators,i,values.len())
         items.push(IntlPart { label: "element", value: values[i].clone() })
     }
     ctx.intl_result(items,parts,at)?

@@ -1,0 +1,240 @@
+namespace bloodjs
+
+fn duration_units() -> Vec<str> {
+    ["years","months","weeks","days","hours","minutes","seconds","milliseconds","microseconds","nanoseconds"]
+}
+
+fn duration_numeric(style: str) -> bool {
+    style == "numeric" || style == "2-digit"
+}
+
+fn JSContext.duration_options(mut ctx: JSContext, mut opts: IntlOptions, input: JSValue, depth: u64, at: u64) fails { JsError } {
+    let system = ctx.intl_numbering(mut opts,input,depth,at)?
+    opts.fields.insert("numberingSystem",system)
+    let base = ctx.intl_option(input,"style","long|short|narrow|digital","short",depth,at)?
+    opts.fields.insert("style",base.clone())
+    let units = duration_units()
+    let clock = false
+    for i in 0..units.len() {
+        let key = units[i]
+        let allowed = if i < 4 { "long|short|narrow" } else if i < 7 { "long|short|narrow|numeric|2-digit" } else { "long|short|narrow|numeric" }
+        let style = ctx.intl_option(input,key,allowed,"",depth,at)?
+        let display = "always"
+        if style.is_empty() {
+            if base == "digital" || clock {
+                style = if i < 4 { "short" } else { "numeric" }
+                if i < 4 || i > 6 { display = "auto" }
+            } else {
+                style = base.clone()
+                display = "auto"
+            }
+        }
+        let fractional = i > 6 && style == "numeric"
+        if fractional { display = "auto" }
+        let slot = "${key}Display"
+        display = ctx.intl_option(input,slot,"auto|always",display,depth,at)?
+        if (fractional && display == "always") || (clock && !duration_numeric(style)) {
+            fail intl_range("Incompatible duration unit options",at)
+        }
+        if clock && (i == 5 || i == 6) { style = "2-digit" }
+        clock = duration_numeric(style)
+        opts.fields.insert(key.clone(),style)
+        opts.fields.insert(slot,display)
+    }
+    if ctx.intl_digits(input,"fractionalDigits",0,9,depth,at)? is .Some(n) {
+        opts.fields.insert("fractionalDigits","$n")
+    }
+}
+
+fn duration_zero() -> Vec<f64> {
+    [0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0]
+}
+
+// Parse ordered ISO duration fields. A fraction is permitted only on the
+// last time field. Split its nine decimal places into smaller integer units.
+fn duration_iso(raw: str, at: u64) -> Vec<f64> fails { JsError } {
+    let s = std.text.ascii_lower_str(raw)
+    let error = intl_range("Invalid duration string",at)
+    let negative = s.starts_with("-")
+    let i = if negative || s.starts_with("+") { 1u64 } else { 0u64 }
+    if byte_at(s,i) != 112 { fail error }
+    i += 1
+    let values = duration_zero()
+    let time = false
+    let next = 0u64
+    while i < s.len() {
+        if s.byte(i) == 116 && !time { time = true; i += 1 }
+        let start = i
+        while digit(byte_at(s,i)) { i += 1 }
+        if i == start { fail error }
+        let n = numeric_text(s[start..i].clone())
+        let fraction = 0u64
+        let decimal = byte_at(s,i) == 46 || byte_at(s,i) == 44
+        if decimal {
+            i += 1
+            let begin = i
+            while digit(byte_at(s,i)) { i += 1 }
+            if !time || i == begin || i-begin > 9 || i+1 != s.len() { fail error }
+            for j in begin..begin+9 {
+                fraction *= 10
+                if j < i { fraction += (s.byte(j)-48).to_u64() }
+            }
+        }
+        // Time fields H/M/S and date fields Y/M/W/D share the M designator.
+        let marker = byte_at(s,i)
+        let field = if time {
+            match marker { 104 => 4u64, 109 => 5u64, 115 => 6u64, _ => 10u64 }
+        } else {
+            match marker { 121 => 0u64, 109 => 1u64, 119 => 2u64, 100 => 3u64, _ => 10u64 }
+        }
+        if field == 10 || field < next { fail error }
+        values[field] = n
+        next = field+1
+        i += 1
+        if decimal {
+            for j in next..10 {
+                fraction *= if j < 7 { 60 } else { 1000 }
+                values[j] = (fraction/1000000000).to_f64()
+                fraction %= 1000000000
+            }
+        }
+    }
+    if next == 0 { fail error }
+    if negative { for j in 0..10 { values[j] = -values[j] } }
+    values
+}
+
+// Accumulate using integer arithmetic so subsecond digits survive even
+// when the number of seconds is close to the duration limit.
+fn duration_total(values: Vec<f64>, start: u64, at: u64) -> BigInteger fails { JsError } {
+    let total = BigInteger {}
+    for i in start..10 {
+        let factor = if i == 4 { 24u64 } else if i < 7 { 60u64 } else { 1000u64 }
+        total.accumulate(factor,0)
+        total = total.plus(big_number(std.f64.abs(values[i]),at)?)
+    }
+    total
+}
+
+fn JSContext.duration_input(mut ctx: JSContext, input: JSValue, depth: u64, at: u64) -> Vec<f64> fails { JsError } {
+    let values = duration_zero()
+    if kind(input) == "string" {
+        values = duration_iso(JS_ToString(input),at)?
+    } else {
+        if !reference_value(input) { fail JsError { message: "Expected duration", offset: at } }
+        let units = duration_units()
+        let found = false
+        // Duration-like property reads are observable in alphabetical order.
+        for i in [3u64,4u64,8u64,7u64,5u64,1u64,9u64,6u64,2u64,0u64] {
+            let v = ctx.read_member(input,units[i],depth,at)?
+            if v is .Undefined { continue }
+            found = true
+            let n = number(ctx.numeric_argument(v,depth,at)?)
+            if !std.f64.is_finite(n) || std.f64.trunc(n) != n { fail intl_range("Expected integer duration",at) }
+            values[i] = n
+        }
+        if !found { fail JsError { message: "No duration properties", offset: at } }
+    }
+    let positive = false
+    let negative = false
+    for i in 0..10 {
+        let v = values[i]
+        if !std.f64.is_finite(v) || (i < 3 && std.f64.abs(v) >= 4294967296.0) { fail intl_range("Duration out of range",at) }
+        if v < 0.0 { negative = true }
+        if v > 0.0 { positive = true }
+    }
+    if negative && positive { fail intl_range("Mixed duration signs",at) }
+    let limit = big_small(9007199254740992)
+    limit.accumulate(1000000000,0)
+    if duration_total(values,3,at)?.order(limit) >= 0 { fail intl_range("Duration out of range",at) }
+    values
+}
+
+fn duration_nonzero(values: Vec<f64>, start: u64) -> bool {
+    for i in start..values.len() { if values[i] != 0.0 { return true } }
+    false
+}
+
+fn IntlOptions.duration_parts(opts: IntlOptions, values: Vec<f64>, parts: bool, at: u64) -> Vec<IntlPart> fails { JsError } {
+    let units = duration_units()
+    let locale = intl_match(opts.locale)
+    // The reference falls back to bare English unit identifiers for
+    // unknown locales, with default number and list punctuation.
+    let labels = locale.clone()
+    if locale.is_empty() { locale = "en" }
+    let separators = relative_separators(opts.locale)
+    if separators.is_empty() { separators = relative_separators(std.text.splitn(opts.locale,"-",2)[0]) }
+    let digits = std.text.split(relative_digits(opts.field("numberingSystem")),"|")
+    let negative = false
+    for value in values { if value < 0.0 { negative = true } }
+    let groups: Vec<Vec<IntlPart>> = []
+    let clock = false
+    for i in 0..10 {
+        let key = units[i]
+        let style = opts.field(key)
+        let numeric = duration_numeric(style)
+        let combine = i >= 6 && i < 9 && opts.field(units[i+1]) == "numeric"
+        let bridge = i == 5 && clock && (opts.field("secondsDisplay") == "always" || duration_nonzero(values,6))
+        if values[i] == 0.0 && opts.field("${key}Display") == "auto" && !bridge && !(combine && duration_nonzero(values,i+1)) {
+            continue
+        }
+        let sign = negative && groups.is_empty()
+        if !clock { groups.push([]) }
+        let group = groups.len()-1
+        if clock { groups[group].push(IntlPart { label: "literal", value: string(":") }) }
+        let unit = key[0..key.len()-1].clone()
+        let text = JS_ToString(num(std.f64.abs(values[i])))
+        let minimum = "0"
+        if combine {
+            let coefficient = duration_total(values,i,at)?.format(10)
+            let scale = 3*(9-i)
+            text = decimal_point(coefficient,coefficient.len().to_i64()-scale.to_i64())
+            // The reference truncates fractional seconds to the requested precision.
+            if opts.fields.contains("fractionalDigits") {
+                minimum = opts.field("fractionalDigits")
+                let places = numeric_text(minimum).to_u64()
+                if places < scale { text = text[0..text.len()-scale+places].clone() }
+            }
+            if coefficient.len() <= scale { sign = false }
+        }
+        let singular = numeric_text(text) == 1.0
+        if sign { text = "-$text" }
+        let format = IntlOptions { brand: "Intl.NumberFormat", locale: locale.clone() }
+        format.fields.insert("style","decimal")
+        format.fields.insert("notation","standard")
+        format.fields.insert("signDisplay","auto")
+        format.fields.insert("minimumIntegerDigits",if style == "2-digit" { "2" } else { "1" })
+        format.fields.insert("useGrouping",if numeric { "false" } else { "auto" })
+        format.fields.insert("minimumFractionDigits",minimum)
+        format.fields.insert("maximumFractionDigits","9")
+        for item in format.number_parts(string(text),separators) {
+            let value = item.value.clone()
+            // QuickJS localizes formatted strings but keeps ASCII digits in parts.
+            if !parts && digits[0] != "0" && (item.label == "integer" || item.label == "fraction") {
+                value = string(intl_localize_digits(JS_ToString(value),digits))
+            }
+            groups[group].push(IntlPart { label: item.label.clone(), value, unit: unit.clone() })
+        }
+        if !numeric {
+            let suffix = " $unit"
+            if !labels.is_empty() {
+                let row = std.text.split(intl_data(labels,"duration.$style"),"|")
+                suffix = row[2*i+(if singular { 0u64 } else { 1u64 })].clone()
+            }
+            if suffix.starts_with(" ") {
+                groups[group].push(IntlPart { label: "literal", value: string(" "), unit: unit.clone() })
+            }
+            groups[group].push(IntlPart { label: "unit", value: string(std.text.trim(suffix)), unit: unit.clone() })
+        }
+        clock = numeric
+        if combine { break }
+    }
+    let width = if opts.field("style") == "digital" { "short" } else { opts.field("style") }
+    let list_separators = std.text.split(intl_data(locale,"unit.$width"),"|")
+    let items: Vec<IntlPart> = []
+    for i in 0..groups.len() {
+        intl_separator(mut items,list_separators,i,groups.len())
+        for item in groups[i] { items.push(item.clone()) }
+    }
+    items
+}
