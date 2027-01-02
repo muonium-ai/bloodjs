@@ -213,7 +213,7 @@ fn JSContext.collection_step(mut ctx: JSContext, id: u64, at: u64) -> Step fails
     let done = Step { done: true, value: .Undefined }
     if source == NO_OBJECT { return done }
     if ctx.heap[source].width > 0 {
-        if ctx.heap[ctx.heap[source].buffer].detached { fail JsError { message: "Detached buffer", offset: at } }
+        if ctx.heap[source].out_of_bounds || ctx.heap[ctx.heap[source].buffer].detached { fail JsError { message: "Detached buffer", offset: at } }
         let index = ctx.heap[id].length
         if index >= ctx.heap[source].length {
             ctx.heap[id].iter_source = NO_OBJECT

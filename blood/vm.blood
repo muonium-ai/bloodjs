@@ -604,6 +604,8 @@ fn JSContext.invoke_native(mut ctx: JSContext, name: str, receiver: JSValue, arg
         let value = ctx.call_value(.Native { name: name.clone() },.Undefined,args,depth,at)?
         return ctx.box_primitive(value,at)?
     }
+    if name == "arraySpecies" { return receiver.clone() }
+    if name.starts_with("Array.") { return ctx.array_builtin(receiver,name[6..name.len()],args,depth,at)? }
     if name.starts_with("BoxNumber.") || name.starts_with("BoxBoolean.") {
         return ctx.wrapper_method(receiver,name,args,at)?
     }

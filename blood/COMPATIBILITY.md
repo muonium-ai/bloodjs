@@ -1,8 +1,8 @@
 # BloodJS compatibility with QuickJS
 
-BloodJS matched QuickJS on all 47 selected probes and 208 comparison
+BloodJS matched QuickJS on all 47 selected probes and 210 comparison
 scripts, including all six complete upstream files exercised. **Full
-functional parity remains open.** The [Test262 update](TEST262_PROGRESS.md) compares the full pinned test tree with the [original baseline](TEST262.md).
+functional parity remains open.** The [Test262 update](TEST262_ARRAYS.md) compares the full pinned tree with the [previous run](TEST262_PROGRESS.md).
 
 The [earlier comparison](COMPARISON.md) records compatibility, performance
 and binary size at `36d7b06`. Its timing and size measurements apply to that revision.
@@ -12,10 +12,10 @@ and binary size at `36d7b06`. Its timing and size measurements apply to that rev
 | Check | Result |
 | --- | --- |
 | [Selected feature probes](feature_probes.py) | 47/47 matched |
-| [Comparison scripts](compare.py), including Muon JS fixtures | 208/208 matched |
-| BloodJS internal tests | 319/319 passed in each of development, release and AddressSanitizer builds |
+| [Comparison scripts](compare.py), including Muon JS fixtures | 210/210 matched |
+| BloodJS internal tests | 329/329 passed in each of development, release and AddressSanitizer builds |
 | Complete upstream QuickJS test files exercised | 6/6 passed |
-| [Full Test262 tree](TEST262_PROGRESS.md) | BloodJS 66,970 and QuickJS 102,150 passes out of 103,010 attempted scenarios each |
+| [Full Test262 tree](TEST262_ARRAYS.md) | BloodJS 72,574 and QuickJS 102,150 passes out of 103,010 attempted scenarios each |
 | Test262 `built-ins/Set` | 764/764 runnable scenarios passed, 2 skipped |
 
 The comparison scripts include 14 functions extracted from the upstream
@@ -147,7 +147,7 @@ All 372 scenarios under the seven new Set method directories pass.
 The two failures before BigInt view support were in `valid-values.js`, which constructs
 `BigInt64Array` and `BigUint64Array` before checking Set membership.
 
-For current results and reproduction commands see the [Test262 update](TEST262_PROGRESS.md).
+For current results and reproduction commands see the [Test262 update](TEST262_ARRAYS.md).
 Use `TEST262_SCOPE=built-ins/Set` to run this subset with the new hosts.
 
 ## Roadmap

@@ -1,0 +1,29 @@
+namespace bloodjs
+
+// Preserve fixed extents and original offsets while a view is out of bounds.
+// Growth can make the view valid again, but discarded bytes stay discarded.
+fn JSContext.resize_buffer(mut ctx: JSContext, id: u64, size: u64, at: u64) fails { JsError } {
+    if ctx.heap[id].detached { fail JsError { message: "Detached buffer", offset: at } }
+    if size > ctx.heap[id].maximum { fail binary_range(at) }
+    let old = ctx.heap[id].bytes.len()
+    if old == size { return }
+    let cost = size/64+ctx.heap[id].views.len()
+    if cost > ctx.remaining { fail JsError { message: "Instruction limit", fatal: true, offset: at } }
+    ctx.remaining -= cost
+    let bytes = Vec.filled<u8>(size,0)
+    for i in 0..std.num.min(old,size) { bytes[i] = ctx.heap[id].bytes[i] }
+    ctx.heap[id].bytes = bytes
+    // View handles are weak. Discard collected or reused slots and
+    // charge only for views of this buffer, independent of other objects.
+    let views = std.mem.replace(mut ctx.heap[id].views,Vec.new<u64>())
+    for i in views {
+        if i >= ctx.heap.len() || ctx.heap[i].buffer != id { continue }
+        ctx.heap[id].views.push(i)
+        let start = ctx.heap[i].offset
+        let width = std.num.max(1u64,ctx.heap[i].width)
+        let fixed = ctx.heap[i].extent
+        let invalid = start > size || (fixed != NO_OBJECT && fixed > (size-start)/width)
+        ctx.heap[i].out_of_bounds = invalid
+        ctx.heap[i].length = if invalid { 0 } else if fixed == NO_OBJECT { (size-start)/width } else { fixed }
+    }
+}

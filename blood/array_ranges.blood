@@ -13,10 +13,12 @@ fn JSContext.array_copy(mut ctx: JSContext, src: u64, start: u64, dst: u64, targ
 }
 
 fn JSContext.array_slice(mut ctx: JSContext, id: u64, start: u64, count: u64, depth: u64, at: u64) -> JSValue fails { JsError } {
-    let result = ctx.allocate(true)
-    let dst = ctx.object_id(result)
-    ctx.array_copy(id,start,dst,0,count,depth,at)?
-    ctx.heap[dst].length = count
+    let result = ctx.array_species(.Object { id },count,depth,at)?
+    for i in 0..count {
+        ctx.job_step(at)?
+        if ctx.array_item(id,start+i,depth,at)? is .Some(v) { ctx.create_index(result,i,v,depth,at)? }
+    }
+    ctx.write_member(result,"length",num(count.to_f64()),depth,at)?
     result
 }
 
@@ -24,7 +26,11 @@ fn JSContext.array_slice(mut ctx: JSContext, id: u64, start: u64, count: u64, de
 // receiver even when the method was found on its target's prototype.
 fn generic_array_method(name: str) -> bool {
     match name {
-        "push" | "pop" | "slice" | "fill" | "copyWithin" | "reverse" => true
+        "push" | "pop" | "slice" | "fill" | "copyWithin" | "reverse" |
+        "map" | "filter" | "every" | "some" | "forEach" | "reduce" | "reduceRight" |
+        "find" | "findLast" | "findIndex" | "findLastIndex" | "flat" | "flatMap" |
+        "at" | "includes" | "indexOf" | "lastIndexOf" | "sort" | "join" |
+        "splice" | "shift" | "unshift" | "with" | "toReversed" | "toSorted" | "toSpliced" => true
         _ => false
     }
 }
@@ -40,20 +46,6 @@ fn JSContext.array_like_length(mut ctx: JSContext, id: u64, depth: u64, at: u64)
 
 fn JSContext.array_range(mut ctx: JSContext, id: u64, length: u64, name: str, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
     let obj = JSValue.Object { id }
-    if name == "concat" {
-        let result = ctx.array_slice(id,0,length,depth,at)?
-        let dst = ctx.object_id(result)
-        for item in args {
-            if item is .Object { id: src } && ctx.heap[src].array {
-                let target = ctx.heap[dst].length
-                let n = ctx.heap[src].length
-                if target+n > 4294967295 { fail array_length_error(at) }
-                ctx.array_copy(src,0,dst,target,n,depth,at)?
-                ctx.heap[dst].length = target+n
-            } else { ctx.append_item(result,item,at)? }
-        }
-        return result
-    }
     if name == "reverse" {
         for i in 0..length/2 {
             ctx.job_step(at)?
@@ -90,17 +82,17 @@ fn JSContext.array_range(mut ctx: JSContext, id: u64, length: u64, name: str, ar
 @derive(Copy)
 struct SpliceRange { start: u64, count: u64, skip: u64, added: u64, size: u64 }
 
-fn splice_range(length: u64, name: str, args: Vec<JSValue>, at: u64) -> SpliceRange fails { JsError } {
+fn JSContext.splice_range(mut ctx: JSContext, length: u64, name: str, args: Vec<JSValue>, depth: u64, at: u64) -> SpliceRange fails { JsError } {
     let start = 0u64
     let count = 0u64
     let skip = args.len()
     if name == "unshift" { skip = 0 }
     else if name == "shift" { count = std.num.min(1u64,length) }
     else if !args.is_empty() {
-        start = array_position(args[0],length)
+        start = array_position(ctx.numeric_argument(args[0],depth,at)?,length)
         count = length-start
         if args.len() > 1 {
-            let requested = integer(args[1])
+            let requested = integer(ctx.numeric_argument(args[1],depth,at)?)
             if requested <= 0.0 { count = 0 }
             else if requested < count.to_f64() { count = requested.to_u64() }
             skip = 2
@@ -108,19 +100,21 @@ fn splice_range(length: u64, name: str, args: Vec<JSValue>, at: u64) -> SpliceRa
     }
     let added = args.len()-skip
     let size = length-count+added
-    if size > 4294967295 { fail array_length_error(at) }
+    if size > 9007199254740991 { fail JsError { message: "Array-like length exceeded", offset: at } }
+    if name == "splice" && count > 4294967295 { fail array_length_error(at) }
     SpliceRange { start, count, skip, added, size }
 }
 
-fn JSContext.array_splice(mut ctx: JSContext, id: u64, name: str, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
-    let length = ctx.heap[id].length
-    let range = splice_range(length,name,args,at)?
+fn JSContext.array_splice(mut ctx: JSContext, id: u64, length: u64, name: str, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
+    let range = ctx.splice_range(length,name,args,depth,at)?
     let start = range.start
     let count = range.count
     let added = range.added
     let skip = range.skip
     let size = range.size
-    let removed = ctx.array_slice(id,start,count,depth,at)?
+    let removed = if name == "splice" { ctx.array_slice(id,start,count,depth,at)? }
+        else if name == "shift" && count > 0 { ctx.read_member(.Object { id },"0",depth,at)? }
+        else { JSValue.Undefined }
     if added != count {
         ctx.array_copy(id,start+count,id,start+added,length-start-count,depth,at)?
         if size < length {
@@ -129,28 +123,28 @@ fn JSContext.array_splice(mut ctx: JSContext, id: u64, name: str, args: Vec<JSVa
     }
     for i in 0..added { ctx.write_member(.Object { id },"${start+i}",args[skip+i],depth,at)? }
     ctx.write_member(.Object { id },"length",num(size.to_f64()),depth,at)?
-    if name == "shift" { return JS_GetProperty(ctx,removed,"0") }
     if name == "unshift" { return num(size.to_f64()) }
     removed
 }
 
 // Copying methods create a dense result. Avoid reading replaced or
 // deleted entries because those reads could invoke inherited getters.
-fn JSContext.array_copying(mut ctx: JSContext, id: u64, name: str, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
-    let length = ctx.heap[id].length
+fn JSContext.array_copying(mut ctx: JSContext, id: u64, length: u64, name: str, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
     let first = args.get_cloned(0) ?? JSValue.Undefined
     let range = SpliceRange { start: length, count: 0, skip: 0, added: 0, size: length }
-    if name == "toSpliced" { range = splice_range(length,name,args,at)? }
+    if name == "toSpliced" { range = ctx.splice_range(length,name,args,depth,at)? }
     if name == "with" {
-        let pos = integer(first)
+        let index = ctx.numeric_argument(first,depth,at)?
+        let pos = integer(index)
         if pos < -length.to_f64() || pos >= length.to_f64() {
             fail JsError { category: "RangeError", message: "Array index out of range", offset: at }
         }
-        range = SpliceRange { start: array_position(first,length), count: 1, skip: 1, added: 1, size: length }
+        range = SpliceRange { start: array_position(index,length), count: 1, skip: 1, added: 1, size: length }
     }
     if name == "toSorted" && !(first is .Undefined) && kind(first) != "function" {
         fail JsError { message: "Expected comparator", offset: at }
     }
+    if range.size > 4294967295 { fail array_length_error(at) }
     let out = ctx.allocate(true)
     for i in 0..range.size {
         ctx.job_step(at)?
@@ -164,6 +158,6 @@ fn JSContext.array_copying(mut ctx: JSContext, id: u64, name: str, args: Vec<JSV
             ctx.append_item(out,value,at)?
         }
     }
-    if name == "toSorted" { return ctx.array_sort(ctx.object_id(out),first,depth,at)? }
+    if name == "toSorted" { return ctx.array_sort(ctx.object_id(out),range.size,first,depth,at)? }
     out
 }

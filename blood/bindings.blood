@@ -18,11 +18,11 @@ fn Parser.group_end(p: Parser, start: u64) -> u64 {
     p.tokens.len()-1
 }
 
-fn Parser.binding_default(mut p: Parser) fails { JsError } {
+fn Parser.binding_default(mut p: Parser, name: str = "") fails { JsError } {
     if p.eat("=") {
         let branch = p.code.len()
         p.emit(.DefaultValue)
-        p.expr(1)?
+        p.named_expression(name)?
         p.patch(branch)
     }
 }
@@ -53,7 +53,7 @@ fn Parser.binding_target(mut p: Parser, kind: str, mut names: Vec<str>) fails { 
         p.pos = after
     } else {
         let name = p.name_token()?
-        p.binding_default()?
+        p.binding_default(name)?
         p.bind_name(kind,name,mut names)?
     }
 }
@@ -102,7 +102,7 @@ fn Parser.binding_pattern(mut p: Parser, kind: str, mut names: Vec<str>) fails {
             if p.eat(":") { p.binding_target(kind,mut names)? }
             else {
                 if !plain { fail p.error_at("Expected binding name") }
-                p.binding_default()?
+                p.binding_default(key)?
                 p.bind_name(kind,key,mut names)?
             }
             if !p.eat(",") { p.expect("}")?; break }
@@ -186,7 +186,7 @@ fn Parser.parameters(mut p: Parser, end: str) -> Parameters fails { JsError } {
             p.emit(.Load { name: slot })
             if pattern { p.binding_target("let",mut args.pending)? }
             else {
-                p.binding_default()?
+                p.binding_default(param)?
                 p.bind_name("let",param,mut args.pending)?
             }
         }
@@ -265,5 +265,21 @@ fn JSContext.binding_op(mut ctx: JSContext, ins: Instruction, mut stack: Vec<JSV
             else { ctx.append_item(dest,item,at)? }
         }
         _ => { fail JsError { message: "Invalid binding operation", fatal: true, offset: at } }
+    }
+}
+
+// NamedEvaluation gives an anonymous class its display name before static
+// initialization. Leave the lexical environment anonymous so references
+// inside the body still resolve to the surrounding binding.
+fn Parser.named_expression(mut p: Parser, name: str) fails { JsError } {
+    let start = p.code.len()
+    let token = p.pos
+    while !p.tokens[token].literal && p.tokens[token].text == "(" { token += 1 }
+    p.expr(1)?
+    if name.is_empty() || p.tokens[token].text != "class" || p.code.len() < start+3 { return }
+    let i = p.code.len()-3
+    if p.code[i+1].op is .InitStatic && p.code[i+2].op is .Leave &&
+        p.code[i].op.clone() is .Class { name: "", members, ctor, derived, implicit } {
+        p.code[i].op = .Class { name: name.clone(), members, ctor, derived, implicit }
     }
 }

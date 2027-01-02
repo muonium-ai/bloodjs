@@ -1,0 +1,61 @@
+namespace bloodjs
+
+fn JSContext.is_array_value(ctx: JSContext, value: JSValue, at: u64) -> bool fails { JsError } {
+    let base = ctx.proxy_base(ctx.object_id(value),at)?
+    base < ctx.heap.len() && ctx.heap[base].array
+}
+
+// Only arrays consult constructor and @@species. Ordinary array-like
+// receivers always use the intrinsic Array constructor.
+fn JSContext.array_species(mut ctx: JSContext, source: JSValue, length: u64, depth: u64, at: u64) -> JSValue fails { JsError } {
+    if ctx.is_array_value(source,at)? {
+        let ctor = ctx.read_member(source,"constructor",depth,at)?
+        if reference_value(ctor) {
+            ctor = ctx.read_member(ctor,ctx.well_known("species"),depth,at)?
+            if ctor is .Null { ctor = .Undefined }
+        }
+        if !(ctor is .Undefined) && !(ctor is .Native { name: "Array" }) {
+            return ctx.construct(ctor,[num(length.to_f64())],depth+1,at)?
+        }
+    }
+    if length > 4294967295 { fail array_length_error(at) }
+    let out = ctx.allocate(true)
+    ctx.heap[ctx.object_id(out)].length = length
+    out
+}
+
+fn JSContext.create_index(mut ctx: JSContext, out: JSValue, index: u64, value: JSValue, depth: u64, at: u64) fails { JsError } {
+    let desc = Map.new<str,JSValue>()
+    desc.insert("value",value.clone())
+    for key in ["writable","enumerable","configurable"] { desc.insert(key.clone(),boolean(true)) }
+    if !ctx.define_property(out,"$index",desc,depth,at)? {
+        fail JsError { message: "Cannot define array element", offset: at }
+    }
+}
+
+fn JSContext.array_concat(mut ctx: JSContext, source: JSValue, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
+    let out = ctx.array_species(source,0,depth,at)?
+    let index = ctx.concat_item(out,source,0,depth,at)?
+    for item in args { index = ctx.concat_item(out,item,index,depth,at)? }
+    ctx.write_member(out,"length",num(index.to_f64()),depth,at)?
+    out
+}
+
+fn JSContext.concat_item(mut ctx: JSContext, out: JSValue, item: JSValue, index: u64, depth: u64, at: u64) -> u64 fails { JsError } {
+    let spread = false
+    if reference_value(item) {
+        let flag = ctx.read_member(item,ctx.well_known("isConcatSpreadable"),depth,at)?
+        spread = if flag is .Undefined { ctx.is_array_value(item,at)? } else { truth(flag) }
+    }
+    let id = ctx.object_id(item)
+    let count = if spread { ctx.array_like_length(id,depth,at)? } else { 1u64 }
+    if index+count > 9007199254740991 { fail JsError { message: "Array-like length exceeded", offset: at } }
+    if !spread { ctx.create_index(out,index,item,depth,at)? }
+    else {
+        for i in 0..count {
+            ctx.job_step(at)?
+            if ctx.array_item(id,i,depth,at)? is .Some(v) { ctx.create_index(out,index+i,v,depth,at)? }
+        }
+    }
+    index+count
+}

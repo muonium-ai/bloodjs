@@ -87,3 +87,33 @@ test "typed factories use a shared prototype and convert each mapped result befo
     assert evaluate("let log=[];BigInt64Array.from([1,2],n=>{log.push(n);return {valueOf(){log.push(n*10);return BigInt(n)}}});log.join()")? == "1,10,2,20"
     assert evaluate("let a=new BigUint64Array(2);function C(){return a}BigInt64Array.of.call(C,-1n)===a && a[0]===2n**64n-1n")? == "true"
 }
+
+test "resizing updates tracking views and restores fixed bounds without discarded data" {
+    assert evaluate("let b=new ArrayBuffer(8,{maxByteLength:16}),a=new Uint16Array(b,2),f=new Uint16Array(b,2,2);f.set([1,2]);b.resize(4);let x=[a.length,f.length,f.byteOffset];b.resize(11);x.concat([a.length,f.length,f.byteOffset,f.join()]).join()")? == "1,0,0,4,2,2,1,0"
+    assert evaluate("let b=new ArrayBuffer(8,{maxByteLength:16}),a=new Uint8Array(b),s=a.subarray(2),f=a.subarray(2,4);b.resize(12);[s.length,f.length].join()")? == "10,2"
+    assert evaluate("let b=new ArrayBuffer(4,{maxByteLength:8}),d=new DataView(b,2,2);b.resize(1);d.byteOffset===0 && d.byteLength===0")? == "true"
+}
+
+test "resizing during argument conversion rechecks bounds and respects length snapshots" {
+    assert evaluate("let b=new ArrayBuffer(4,{maxByteLength:8}),a=new Uint8Array(b);a.fill(1);a.indexOf(0,{valueOf(){b.resize(8);return 0}})")? == "-1"
+    assert evaluate("let b=new ArrayBuffer(4,{maxByteLength:8}),d=new DataView(b);try{d.setInt32(0,{valueOf(){b.resize(1);return 1}})}catch(e){e instanceof RangeError}")? == "true"
+    assert evaluate("let b=new ArrayBuffer(8,{maxByteLength:16});new Uint8Array(b).fill(3);let c=b.slice({valueOf(){b.resize(3);return 1}});new Uint8Array(c).join()")? == "3,3,0,0,0,0,0"
+}
+
+test "buffer transfer preserves or drops the resize limit" {
+    assert evaluate("let b=new ArrayBuffer(2,{maxByteLength:8});b.transfer();b.maxByteLength")? == "0"
+    assert evaluate("let b=new ArrayBuffer(4,{maxByteLength:8}),a=b.transfer(6),c=a.transferToFixedLength(7);[b.detached,a.detached,c.resizable,c.maxByteLength].join()")? == "true,true,false,7"
+    assert evaluate("let b=new ArrayBuffer(2,{maxByteLength:3});try{b.transfer(4)}catch(e){e instanceof RangeError&&!b.detached}")? == "true"
+}
+
+test "typed callbacks read every original index when the buffer shrinks" {
+    assert evaluate("let b=new ArrayBuffer(3,{maxByteLength:4}),a=new Uint8Array(b);a.reduce((s,x,i)=>{if(!i)b.resize(1);return s+String(x)},'')")? == "0undefinedundefined"
+    assert evaluate("let b=new ArrayBuffer(2,{maxByteLength:4}),a=new Uint8Array(b);Object.defineProperty(a,'length',{value:10});a.reduce((n,x)=>n+1,0)")? == "2"
+}
+
+test "resizable buffer view tracking tolerates collected and reused slots" {
+    let ctx = JS_NewContext()
+    let _init = JS_Eval(mut ctx,"let b=new ArrayBuffer(4,{maxByteLength:8});new Uint8Array(b);let live=new Uint16Array(b);0")?
+    let _gc = JS_RunGC(mut ctx,[])
+    assert JS_ToString(JS_Eval(mut ctx,"let other=new Uint8Array(1);b.resize(8);[live.length,other.length].join()")?) == "4,1"
+}

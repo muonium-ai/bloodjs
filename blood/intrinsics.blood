@@ -1,0 +1,83 @@
+namespace bloodjs
+
+// Dispatch keys identify functions across aliases. The property key supplies
+// the public name except for symbol methods and renamed legacy aliases.
+fn intrinsic_length(name: str, key: str) -> f64 {
+    if name.starts_with("Date.get") { return 0.0 }
+    match name {
+        "Date.UTC" => 7.0
+        "Date.setHours" | "Date.setUTCHours" => 4.0
+        "Date.setMinutes" | "Date.setUTCMinutes" | "Date.setFullYear" | "Date.setUTCFullYear" |
+        "Object.defineProperty" | "Reflect.defineProperty" | "Reflect.apply" | "Reflect.set" | "stringify" => 3.0
+        "Date.setMonth" | "Date.setUTCMonth" | "Date.setSeconds" | "Date.setUTCSeconds" |
+        "Reflect.get" | "Reflect.has" | "Reflect.deleteProperty" | "Reflect.construct" |
+        "Object.getOwnPropertyDescriptor" | "Reflect.getOwnPropertyDescriptor" |
+        "Object.setPrototypeOf" | "Reflect.setPrototypeOf" | "Object.defineProperties" |
+        "BigInt.asIntN" | "BigInt.asUintN" | "apply" | "assign" | "is" | "hasOwn" | "then" |
+        "Map.set" | "WeakMap.set" | "parseInt" | "parse" | "pow" | "hypot" | "imul" | "min" | "max" |
+        "Proxy.revocable" => 2.0
+        "BoxNumber.toString" | "Date.parse" | "keys" | "values" | "entries" => 1.0
+        "ArrayBuffer.transfer" | "ArrayBuffer.transferToFixedLength" | "of" | "Date.now" | "iteratorSelf" | "stringIterator" | "collectionNext" | "withResolvers" => 0.0
+        _ => match key {
+            "adopt" | "register" | "slice" | "substring" | "split" | "replace" | "replaceAll" | "copyWithin" | "splice" |
+            "toSpliced" | "with" => 2.0
+            "valueOf" | "toString" | "toDateString" | "toTimeString" | "toISOString" | "toUTCString" |
+            "toGMTString" | "toUpperCase" | "toLowerCase" | "trim" | "trimStart" | "trimEnd" |
+            "isWellFormed" | "toWellFormed" | "normalize" | "keys" | "values" | "entries" | "clear" |
+            "deref" | "pop" | "shift" | "reverse" | "toReversed" | "flat" | "dispose" | "disposeAsync" | "move" => 0.0
+            _ => 1.0
+        }
+    }
+}
+
+fn JSContext.install_intrinsic(mut ctx: JSContext, value: JSValue, key: str, prefix: str) {
+    let .Native { name } = value else { return }
+    if ctx.object_id(value) < ctx.heap.len() { return }
+    let label = match name {
+        "iteratorSelf" | "stringIterator" => "[Symbol.iterator]"
+        "arrayIterator.values" | "Map.values" => "values"
+        "Map.entries" => "entries"
+        "Symbol.valueOf" => "valueOf"
+        "Symbol.toPrimitive" => "[Symbol.toPrimitive]"
+        "arraySpecies" => "[Symbol.species]"
+        _ => key.clone()
+    }
+    let length = if prefix == "get " { 0.0 } else if prefix == "set " { 1.0 } else { intrinsic_length(name,label) }
+    ctx.register_native_method(name,"$prefix$label",length)
+}
+
+// Run once after bootstrap. Keep one ordinary function object per native
+// dispatch key so descriptors, mutations and prototype changes are shared.
+fn JSContext.init_intrinsics(mut ctx: JSContext) {
+    ctx.function_info(ctx.object_ctor,"Object",1.0)
+    ctx.accessor(ctx.array_ctor,ctx.well_known("species"),true,.Native { name: "arraySpecies" })
+    let _species = ctx.heap[ctx.array_ctor].hidden.insert(ctx.well_known("species"))
+    ctx.function_info(ctx.array_ctor,"Array",1.0)
+    ctx.function_info(ctx.regex_ctor,"RegExp",2.0)
+    ctx.function_info(ctx.promise_ctor,"Promise",1.0)
+    for key in ["isNaN","isFinite"] { ctx.register_native_method(key,key,1.0) }
+    let excluded = ctx.store_object(Object { array: false })
+    for key in ["at","copyWithin","entries","fill","find","findIndex","findLast","findLastIndex","flat",
+                "flatMap","includes","keys","toReversed","toSorted","toSpliced","values"] {
+        ctx.heap[excluded].fields.insert(key.clone(),boolean(true))
+    }
+    let unscopables = ctx.well_known("unscopables")
+    ctx.heap[ARRAY_PROTO].fields.insert(unscopables.clone(),.Object { id: excluded })
+    ctx.heap[ARRAY_PROTO].flags.insert(unscopables.clone(),Attributes { writable: false })
+    let _hidden = ctx.heap[ARRAY_PROTO].hidden.insert(unscopables)
+    let count = ctx.heap.len()
+    for id in 0..count {
+        if !ctx.heap[id].native_name.is_empty() && ctx.heap[id].fields.contains("prototype") {
+            ctx.heap[id].flags.insert("prototype",Attributes { writable: false, configurable: false })
+        }
+        let keys = ctx.heap[id].fields.keys_view().to_vec()
+        for key in keys {
+            if ctx.heap[id].fields.lookup(key) is .Some(v) && v is .Native { .. } {
+                let _hidden = ctx.heap[id].hidden.insert(key.clone())
+                ctx.install_intrinsic(v,key,"")
+            }
+            if ctx.heap[id].getters.lookup(key) is .Some(getter) { ctx.install_intrinsic(getter,key,"get ") }
+            if ctx.heap[id].setters.lookup(key) is .Some(setter) { ctx.install_intrinsic(setter,key,"set ") }
+        }
+    }
+}

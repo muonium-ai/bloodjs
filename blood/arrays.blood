@@ -61,10 +61,13 @@ fn JSContext.append_item(mut ctx: JSContext, dest: JSValue, value: JSValue, at: 
     if !JS_SetProperty(mut ctx,dest,"$i",value) { fail JsError { message: "Cannot append array item", offset: at } }
 }
 
-fn JSContext.array_method(mut ctx: JSContext, id: u64, name: str, args: Vec<JSValue>, at: u64, depth: u64) -> JSValue fails { JsError } {
+fn JSContext.array_method(mut ctx: JSContext, id: u64, name: str, args: Vec<JSValue>, at: u64, depth: u64, typed: bool = false) -> JSValue fails { JsError } {
     let obj = JSValue.Object { id }
-    let length = if generic_array_method(name) { ctx.array_like_length(id,depth,at)? } else { ctx.heap[id].length }
     let first = args.get_cloned(0) ?? JSValue.Undefined
+    if (name == "sort" || name == "toSorted") && !(first is .Undefined) && kind(first) != "function" {
+        fail JsError { message: "Expected comparator", offset: at }
+    }
+    let length = if !typed && generic_array_method(name) { ctx.array_like_length(id,depth,at)? } else { ctx.heap[id].length }
     match name {
         "push" => {
             if length+args.len() > 9007199254740991 { fail JsError { message: "Array-like length exceeded", offset: at } }
@@ -80,36 +83,48 @@ fn JSContext.array_method(mut ctx: JSContext, id: u64, name: str, args: Vec<JSVa
             ctx.write_member(obj,"length",num((length-1).to_f64()),depth,at)?
             v
         }
-        "join" | "toString" => {
-            let sep = if name == "toString" || first is .Undefined { string(",") } else { first.clone() }
-            let parents: Vec<u64> = []
-            ctx.array_text(id,sep,mut parents,depth,at)?
+        "toString" => {
+            let join = ctx.read_member(obj,"join",depth,at)?
+            if kind(join) == "function" { return ctx.call_value(join,obj,[],depth+1,at)? }
+            ctx.object_tag(obj,depth,at)?
         }
-        "at" | "indexOf" | "lastIndexOf" | "includes" => ctx.array_search(id,name,args,depth,at)?
-        "slice" | "concat" | "fill" | "copyWithin" | "reverse" => ctx.array_range(id,length,name,args,depth,at)?
-        "shift" | "unshift" | "splice" => ctx.array_splice(id,name,args,depth,at)?
-        "with" | "toReversed" | "toSorted" | "toSpliced" => ctx.array_copying(id,name,args,depth,at)?
-        "sort" => ctx.array_sort(id,first,depth,at)?
+        "join" => {
+            let sep = if first is .Undefined { string(",") } else { ctx.primitive(first,true,depth,at)? }
+            if sep is .Symbol { .. } { fail symbol_error(at) }
+            let parents: Vec<u64> = []
+            ctx.array_text(id,length,sep,mut parents,depth,at)?
+        }
+        "at" | "indexOf" | "lastIndexOf" | "includes" => ctx.array_search(id,length,name,args,depth,at)?
+        "concat" => ctx.array_concat(obj,args,depth,at)?
+        "slice" | "fill" | "copyWithin" | "reverse" => ctx.array_range(id,length,name,args,depth,at)?
+        "shift" | "unshift" | "splice" => ctx.array_splice(id,length,name,args,depth,at)?
+        "with" | "toReversed" | "toSorted" | "toSpliced" => ctx.array_copying(id,length,name,args,depth,at)?
+        "sort" => ctx.array_sort(id,length,first,depth,at,typed)?
         "flat" => {
-            let out = ctx.allocate(true)
-            let levels = if first is .Undefined { 1.0 } else { integer(first) }
-            ctx.flatten_into(out,obj,std.num.max(0.0,levels)+1.0,depth,at)?
+            let levels = if first is .Undefined { 1.0 } else { integer(ctx.numeric_argument(first,depth,at)?) }
+            let out = ctx.array_species(obj,0,depth,at)?
+            let index = 0u64
+            for i in 0..length {
+                ctx.job_step(at)?
+                if ctx.array_item(id,i,depth,at)? is .Some(item) { ctx.flatten_into(out,mut index,item,levels,depth,at)? }
+            }
             out
         }
-        _ => ctx.array_callback(id,name,args,depth,at)?
+        _ => ctx.array_callback(id,length,name,args,depth,at,typed)?
     }
 }
 
-fn JSContext.array_search(mut ctx: JSContext, id: u64, name: str, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
-    let length = ctx.heap[id].length
+fn JSContext.array_search(mut ctx: JSContext, id: u64, length: u64, name: str, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
     let first = args.get_cloned(0) ?? JSValue.Undefined
     if name == "at" {
-        let pos = integer(first)
+        let index = ctx.numeric_argument(first,depth,at)?
+        let pos = integer(index)
         if pos < -length.to_f64() || pos >= length.to_f64() { return .Undefined }
-        return ctx.read_member(.Object { id },"${array_position(first,length)}",depth,at)?
+        return ctx.read_member(.Object { id },"${array_position(index,length)}",depth,at)?
     }
     let reverse = name == "lastIndexOf"
-    let from = args.get_cloned(1) ?? JSValue.Undefined
+    if length == 0 { return if name == "includes" { boolean(false) } else { num(-1.0) } }
+    let from = ctx.numeric_argument(args.get_cloned(1) ?? JSValue.Undefined,depth,at)?
     let start = array_position(from,length)
     let count = length-start
     if reverse {
@@ -119,7 +134,7 @@ fn JSContext.array_search(mut ctx: JSContext, id: u64, name: str, args: Vec<JSVa
     for k in 0..count {
         ctx.job_step(at)?
         let i = if reverse { count-1-k } else { start+k }
-        let item = ctx.array_item(id,i,depth,at)?
+        let item: Option<JSValue> = if name == "includes" { .Some(ctx.read_member(.Object { id },"$i",depth,at)?) } else { ctx.array_item(id,i,depth,at)? }
         if item.is_none() && name != "includes" { continue }
         let value = item ?? JSValue.Undefined
         let both_nan = first is .Number { n: a } && a != a && value is .Number { n: b } && b != b
@@ -148,22 +163,32 @@ fn JoinBuffer.add(mut buf: JoinBuffer, value: JSValue, at: u64) fails { JsError 
     }
 }
 
-fn JSContext.array_text(mut ctx: JSContext, id: u64, sep: JSValue, mut parents: Vec<u64>, depth: u64, at: u64) -> JSValue fails { JsError } {
+fn JSContext.array_text(mut ctx: JSContext, id: u64, length: u64, sep: JSValue, mut parents: Vec<u64>, depth: u64, at: u64) -> JSValue fails { JsError } {
     if parents.contains(id) { return string("") }
     if depth >= 128 { fail JsError { category: "RangeError", message: "Array nesting limit", offset: at } }
     parents.push(id)
     let out = JoinBuffer {}
-    let length = ctx.heap[id].length
     for i in 0..length {
         ctx.job_step(at)?
         if i != 0 { out.add(sep,at)? }
         let value = ctx.read_member(.Object { id },"$i",depth,at)?
         if value is .Object { id: child } && ctx.heap[child].array {
-            out.add(ctx.array_text(child,string(","),mut parents,depth+1,at)?,at)?
-        } else if !(value is .Null || value is .Undefined) { out.add(value,at)? }
+            out.add(ctx.array_text(child,ctx.heap[child].length,string(","),mut parents,depth+1,at)?,at)?
+        } else if !(value is .Null || value is .Undefined) { out.add(ctx.primitive(value,true,depth,at)?,at)? }
     }
     let _last = try parents.pop()
     if out.units.is_empty() { return string(out.text) }
     append_text(mut out.units,out.text)
     unit_string(out.units.clone())
+}
+
+fn JSContext.array_builtin(mut ctx: JSContext, receiver: JSValue, name: str, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
+    if nullish(receiver) { fail JsError { message: "Missing array receiver", offset: at } }
+    let obj = receiver.clone()
+    if receiver is .Big { .. } || receiver is .Symbol { .. } {
+        obj = ctx.with_proto(if receiver is .Big { .. } { ctx.big_proto } else { ctx.symbol_proto })
+    } else if !reference_value(receiver) { obj = ctx.box_primitive(receiver,at)? }
+    let id = ctx.object_id(obj)
+    if id >= ctx.heap.len() { fail JsError { message: "Expected array-like object", offset: at } }
+    ctx.array_method(id,name,args,at,depth)?
 }

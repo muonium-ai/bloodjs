@@ -11,8 +11,12 @@ fn JSContext.array_after(mut ctx: JSContext, a: JSValue, b: JSValue, compare: JS
         return x > y
     }
     if compare is .Undefined {
-        if a is .Units { .. } || b is .Units { .. } { return unit_compare(a,b) > 0 }
-        return utf16_after(JS_ToString(a),JS_ToString(b))
+        let left = ctx.primitive(a,true,depth,at)?
+        if left is .Symbol { .. } { fail symbol_error(at) }
+        let right = ctx.primitive(b,true,depth,at)?
+        if right is .Symbol { .. } { fail symbol_error(at) }
+        if left is .Units { .. } || right is .Units { .. } { return unit_compare(left,right) > 0 }
+        return utf16_after(JS_ToString(left),JS_ToString(right))
     }
     let result = ctx.call_value(compare,.Undefined,[a.clone(),b.clone()],depth+1,at)?
     number(ctx.numeric_argument(result,depth,at)?) > 0.0
@@ -20,10 +24,8 @@ fn JSContext.array_after(mut ctx: JSContext, a: JSValue, b: JSValue, compare: JS
 
 // Sort a snapshot by merging adjacent runs. Taking the left item on a
 // tie preserves input order. Undefined entries precede holes at the end.
-fn JSContext.array_sort(mut ctx: JSContext, id: u64, compare: JSValue, depth: u64, at: u64) -> JSValue fails { JsError } {
+fn JSContext.array_sort(mut ctx: JSContext, id: u64, length: u64, compare: JSValue, depth: u64, at: u64, numeric: bool = false) -> JSValue fails { JsError } {
     if !(compare is .Undefined) && kind(compare) != "function" { fail JsError { message: "Expected comparator", offset: at } }
-    let numeric = ctx.heap[id].width > 0
-    let length = ctx.heap[id].length
     let items: Vec<JSValue> = []
     let missing = 0u64
     for i in 0..length {

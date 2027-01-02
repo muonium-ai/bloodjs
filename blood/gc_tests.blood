@@ -42,7 +42,7 @@ test "compaction relocates nested closures jumps and exception regions" {
 
 test "collector traces accessors prototypes super and bound arrays" {
     let ctx = JS_NewContext()
-    let _setup = JS_Eval(mut ctx,"class A{get x(){return 7}}class B extends A{get x(){return super.x+1}}const b=new B();const join=[2,3].join")?
+    let _setup = JS_Eval(mut ctx,"class A{get x(){return 7}}class B extends A{get x(){return super.x+1}}const b=new B();const join=Array.prototype.join.bind([2,3])")?
     let _live = JS_RunGC(mut ctx,[])
     assert JS_ToString(JS_Eval(mut ctx,"b.x+join('-')")?) == "82-3"
 }

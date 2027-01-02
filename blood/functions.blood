@@ -42,6 +42,8 @@ fn JSContext.register_native_method(mut ctx: JSContext, name: str, label: str, l
 fn JSContext.function_info(mut ctx: JSContext, id: u64, name: str, length: f64) {
     ctx.heap[id].fields.insert("name",string(name))
     ctx.heap[id].fields.insert("length",num(length))
+    ctx.heap[id].flags.insert("length",Attributes { writable: false })
+    ctx.heap[id].flags.insert("name",Attributes { writable: false })
     let _name = ctx.heap[id].hidden.insert("name")
     let _length = ctx.heap[id].hidden.insert("length")
 }

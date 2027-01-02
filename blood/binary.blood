@@ -1,6 +1,6 @@
 namespace bloodjs
 
-// Fixed-size storage. Views keep a heap handle, never a pointer into a Vec.
+// Views keep a heap handle, never a pointer into a Vec.
 const MAX_BUFFER: u64 = 16777216
 
 fn binary_range(at: u64) -> JsError {
@@ -104,7 +104,6 @@ fn write_bytes(mut bytes: Vec<u8>, offset: u64, format: str, value: u64, little:
 
 fn JSContext.binary_function(mut ctx: JSContext, name: str, label: str, length: f64) -> JSValue {
     ctx.register_native_method(name,label,length)
-    ctx.set_function_attributes(ctx.native_methods.lookup(name) ?? NO_OBJECT)
     .Native { name: name.clone() }
 }
 
@@ -157,11 +156,10 @@ fn JSContext.init_binary(mut ctx: JSContext) {
         let ctor = ctx.store_object(Object { array: false, native_name: name.clone(), prototype: if width > 0 { parent } else { OBJECT_PROTO } })
         let proto = ctx.store_object(Object { array: false, prototype: if width > 0 { typed_proto } else { OBJECT_PROTO } })
         ctx.binary_ctors.insert(name.clone(),ctor)
-        ctx.function_info(ctor,name,if format == "ArrayBuffer" { 1.0 } else { 3.0 })
+        ctx.function_info(ctor,name,if width == 0 { 1.0 } else { 3.0 })
         ctx.scopes[0].vars.insert(name.clone(),.Native { name: name.clone() })
         ctx.heap[ctor].fields.insert("prototype",.Object { id: proto })
         ctx.heap[proto].fields.insert("constructor",.Native { name: name.clone() })
-        ctx.set_function_attributes(ctor)
         ctx.heap[ctor].flags.insert("prototype",locked)
         let _prototype = ctx.heap[ctor].hidden.insert("prototype")
         let _constructor = ctx.heap[proto].hidden.insert("constructor")
@@ -174,7 +172,10 @@ fn JSContext.init_binary(mut ctx: JSContext) {
         }
         if format == "ArrayBuffer" {
             ctx.heap[ctor].fields.insert("isView",.Native { name: "ArrayBuffer.isView" })
-            for key in ["slice","transfer","transferToFixedLength"] {
+            for key in ["resizable","maxByteLength"] {
+                ctx.accessor(proto,key,true,.Native { name: "ArrayBuffer.$key" })
+            }
+            for key in ["slice","transfer","transferToFixedLength","resize"] {
                 ctx.heap[proto].fields.insert(key.clone(),.Native { name: "ArrayBuffer.$key" })
             }
         } else if format == "DataView" {
@@ -220,7 +221,16 @@ fn JSContext.new_binary(mut ctx: JSContext, name: str, args: Vec<JSValue>, depth
     let first = args.get_cloned(0) ?? JSValue.Undefined
     if name == "ArrayBuffer" {
         let size = ctx.binary_index(first,depth,at)?
-        return .Object { id: ctx.allocate_buffer(size,at)? }
+        let options = args.get_cloned(1) ?? JSValue.Undefined
+        let maximum = NO_OBJECT
+        if reference_value(options) {
+            let limit = ctx.read_member(options,"maxByteLength",depth+1,at)?
+            if !(limit is .Undefined) { maximum = ctx.binary_index(limit,depth,at)? }
+        }
+        if size > maximum { fail binary_range(at) }
+        let id = ctx.allocate_buffer(size,at)?
+        ctx.heap[id].maximum = maximum
+        return .Object { id }
     }
     let data = name == "DataView"
     let format = if data { "DataView" } else { name[0..name.len()-5].clone() }
@@ -229,6 +239,7 @@ fn JSContext.new_binary(mut ctx: JSContext, name: str, args: Vec<JSValue>, depth
     let offset = 0u64
     let count = 0u64
     let source = JSValue.Undefined
+    let tracking = false
     if buffer < ctx.heap.len() && ctx.heap[buffer].format == "ArrayBuffer" {
         offset = ctx.binary_index(args.get_cloned(1) ?? JSValue.Undefined,depth,at)?
         let explicit = args.len() > 2 && !(args[2] is .Undefined)
@@ -237,7 +248,8 @@ fn JSContext.new_binary(mut ctx: JSContext, name: str, args: Vec<JSValue>, depth
         let size = ctx.heap[buffer].bytes.len()
         if offset > size || offset%width != 0 { fail binary_range(at) }
         if !explicit {
-            if (size-offset)%width != 0 { fail binary_range(at) }
+            tracking = ctx.heap[buffer].maximum != NO_OBJECT
+            if !tracking && (size-offset)%width != 0 { fail binary_range(at) }
             count = (size-offset)/width
         }
         if count > (size-offset)/width { fail binary_range(at) }
@@ -263,7 +275,8 @@ fn JSContext.new_binary(mut ctx: JSContext, name: str, args: Vec<JSValue>, depth
         buffer = ctx.allocate_buffer(count*width,at)?
     }
     let prototype = ctx.binary_proto(name)
-    let id = ctx.store_object(Object { array: false, prototype, buffer, offset, format, width: if data { 0 } else { width }, length: count })
+    let id = ctx.store_object(Object { array: false, prototype, buffer, offset, format, extent: if tracking { NO_OBJECT } else { count }, width: if data { 0 } else { width }, length: count })
+    if ctx.heap[buffer].maximum != NO_OBJECT { ctx.heap[buffer].views.push(id) }
     if !(source is .Undefined) { ctx.copy_elements(id,source,0,count,depth,at)? }
     .Object { id }
 }

@@ -41,7 +41,8 @@ fn Parser.assignment(mut p: Parser, start: u64, op: str) fails { JsError } {
     let logical = op == "&&=" || op == "||=" || op == "??="
     let operation = op[0..op.len()-1].clone()
     if logical { p.emit(.ShortCircuit { op: operation.clone(), discard }) }
-    p.expr(1)?
+    if (logical || op == "=") && store is .Store { name } { p.named_expression(name)? }
+    else { p.expr(1)? }
     if !logical && op != "=" {
         p.emit(.Binary { op: operation })
         p.code[p.code.len()-1].at = operator_at

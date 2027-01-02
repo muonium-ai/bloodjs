@@ -4,7 +4,7 @@ fn JSContext.source_count(mut ctx: JSContext, source: JSValue, depth: u64, at: u
     let id = ctx.object_id(source)
     // Typed-array copies use internal bounds even when a script shadows length.
     if id < ctx.heap.len() && ctx.heap[id].width > 0 {
-        if ctx.heap[ctx.heap[id].buffer].detached { fail JsError { message: "Detached buffer", offset: at } }
+        if ctx.heap[id].out_of_bounds || ctx.heap[ctx.heap[id].buffer].detached { fail JsError { message: "Detached buffer", offset: at } }
         return ctx.heap[id].length
     }
     let value = ctx.read_member(source,"length",depth+1,at)?
@@ -18,6 +18,8 @@ fn JSContext.copy_elements(mut ctx: JSContext, dest: u64, source: JSValue, start
     if src < ctx.heap.len() && ctx.heap[src].width > 0 {
         let buffer = ctx.heap[src].buffer
         if ctx.heap[buffer].detached { fail JsError { message: "Detached buffer", offset: at } }
+        if ctx.heap[src].out_of_bounds || ctx.heap[dest].out_of_bounds || start+count > ctx.heap[dest].length ||
+            count > ctx.heap[src].length { fail binary_range(at) }
         let offset = ctx.heap[src].offset
         let format = ctx.heap[src].format.clone()
         let width = ctx.heap[src].width
@@ -60,6 +62,7 @@ fn JSContext.view_method(mut ctx: JSContext, id: u64, op: str, args: Vec<JSValue
     let little = truth(args.get_cloned(if writing { 2 } else { 1 }) ?? JSValue.Undefined)
     // Value conversion may itself transfer the buffer.
     if ctx.heap[buffer].detached { fail JsError { message: "Detached buffer", offset: at } }
+    if ctx.heap[id].out_of_bounds { fail JsError { message: "View out of bounds", offset: at } }
     if index+width > ctx.heap[id].length { fail binary_range(at) }
     let offset = ctx.heap[id].offset+index
     if !writing { return read_bytes(ctx.heap[buffer].bytes,offset,format,little) }
@@ -69,7 +72,13 @@ fn JSContext.view_method(mut ctx: JSContext, id: u64, op: str, args: Vec<JSValue
 
 fn JSContext.buffer_method(mut ctx: JSContext, id: u64, op: str, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
     let size = ctx.heap[id].bytes.len()
-    if op == "byteLength" || op == "detached" { return ctx.binary_metadata(id,op) }
+    if op == "byteLength" || op == "detached" || op == "maxByteLength" || op == "resizable" { return ctx.binary_metadata(id,op) }
+    if op == "resize" {
+        if ctx.heap[id].maximum == NO_OBJECT { fail JsError { message: "Fixed buffer", offset: at } }
+        let requested = ctx.binary_index(args.get_cloned(0) ?? JSValue.Undefined,depth,at)?
+        ctx.resize_buffer(id,requested,at)?
+        return .Undefined
+    }
     if ctx.heap[id].detached { fail JsError { message: "Detached buffer", offset: at } }
     let first = args.get_cloned(0) ?? JSValue.Undefined
     let start = 0u64
@@ -81,8 +90,14 @@ fn JSContext.buffer_method(mut ctx: JSContext, id: u64, op: str, args: Vec<JSVal
         count = std.num.max(start,stop)-start
     } else if !(first is .Undefined) { count = ctx.binary_index(first,depth,at)? }
     if ctx.heap[id].detached { fail JsError { message: "Detached buffer", offset: at } }
+    let maximum = if op == "transfer" { ctx.heap[id].maximum } else { NO_OBJECT }
+    if count > maximum { fail binary_range(at) }
     let out = ctx.allocate_buffer(count,at)?
-    for i in 0..std.num.min(size,count) { ctx.heap[out].bytes[i] = ctx.heap[id].bytes[start+i] }
+    ctx.heap[out].maximum = maximum
+    // Argument coercion may have resized the source.
+    let available = ctx.heap[id].bytes.len()
+    let copy = if start >= available { 0u64 } else { std.num.min(available-start,count) }
+    for i in 0..copy { ctx.heap[out].bytes[i] = ctx.heap[id].bytes[start+i] }
     if op != "slice" {
         ctx.heap[id].bytes = []
         ctx.heap[id].detached = true
@@ -100,7 +115,12 @@ fn JSContext.binary_metadata(ctx: JSContext, id: u64, key: str) -> JSValue {
     match key {
         "buffer" => .Object { id: ctx.heap[id].buffer }
         "length" => num(ctx.heap[id].length.to_f64())
-        "byteOffset" => num(ctx.heap[id].offset.to_f64())
+        "byteOffset" => num(if ctx.heap[id].out_of_bounds { 0.0 } else { ctx.heap[id].offset.to_f64() })
+        "resizable" => boolean(ctx.heap[id].maximum != NO_OBJECT)
+        "maxByteLength" => {
+            let max = ctx.heap[id].maximum
+            num(if ctx.heap[id].detached || max == NO_OBJECT { ctx.heap[id].bytes.len().to_f64() } else { max.to_f64() })
+        }
         "detached" => boolean(ctx.heap[id].detached)
         "byteLength" => {
             if ctx.heap[id].format == "ArrayBuffer" { return num(ctx.heap[id].bytes.len().to_f64()) }
@@ -141,6 +161,7 @@ fn JSContext.binary_method(mut ctx: JSContext, name: str, receiver: JSValue, arg
     let width = ctx.heap[id].width
     if ctx.heap[buffer].detached { fail JsError { message: "Detached buffer", offset: at } }
     if data { return ctx.view_method(id,op,args,depth,at)? }
+    if ctx.heap[id].out_of_bounds && op != "subarray" { fail JsError { message: "View out of bounds", offset: at } }
     let ctor = "${ctx.heap[id].format}Array"
     let second = args.get_cloned(1) ?? JSValue.Undefined
     if op == "keys" || op == "values" || op == "entries" {
@@ -154,6 +175,7 @@ fn JSContext.binary_method(mut ctx: JSContext, name: str, receiver: JSValue, arg
         let end = args.get_cloned(2) ?? JSValue.Undefined
         let stop = if end is .Undefined { length } else { array_position(ctx.numeric_argument(end,depth+1,at)?,length) }
         if ctx.heap[buffer].detached { fail JsError { message: "Detached buffer", offset: at } }
+        if ctx.heap[id].out_of_bounds { fail JsError { message: "View out of bounds", offset: at } }
         for i in start..stop {
             ctx.job_step(at)?
             ctx.write_element(id,i,bits)
@@ -174,11 +196,14 @@ fn JSContext.binary_method(mut ctx: JSContext, name: str, receiver: JSValue, arg
         let end = if second is .Undefined { length } else { array_position(ctx.numeric_argument(second,depth+1,at)?,length) }
         let offset = ctx.heap[id].offset+start*width
         let count = std.num.max(start,end)-start
+        if op == "subarray" && second is .Undefined && ctx.heap[id].extent == NO_OBJECT {
+            return ctx.new_binary(ctor,[JSValue.Object { id: buffer },num(offset.to_f64())],depth,at)?
+        }
         let view = ctx.new_binary(ctor,[JSValue.Object { id: buffer },num(offset.to_f64()),num(count.to_f64())],depth,at)?
         if op == "subarray" { return view }
         return ctx.new_binary(ctor,[view],depth,at)?
     }
-    let result = ctx.array_method(id,op,args,at,depth)?
+    let result = ctx.array_method(id,op,args,at,depth,true)?
     if op == "map" || op == "filter" { return ctx.new_binary(ctor,[result],depth,at,true)? }
     result
 }

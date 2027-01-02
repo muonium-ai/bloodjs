@@ -42,6 +42,10 @@ struct Object {
     bytes: Vec<u8> = []
     buffer: u64 = NO_OBJECT
     detached: bool = false
+    maximum: u64 = NO_OBJECT
+    views: Vec<u64> = []
+    extent: u64 = NO_OBJECT
+    out_of_bounds: bool = false
     offset: u64 = 0
     width: u64 = 0
     format: str = ""
@@ -211,7 +215,11 @@ pub fn JS_NewContext() -> JSContext {
     for name in ["abs","floor","ceil","round","sqrt","pow","hypot","sumPrecise","min","max","imul","fround","trunc","sign","cbrt","log","log2","log10","exp","sin","cos","tan"] {
         let _method = JS_SetProperty(mut ctx,math,name,.Native { name: name.clone() })
     }
+    let math_id = ctx.object_id(math)
+    let _hidden_pi = ctx.heap[math_id].hidden.insert("PI")
+    ctx.heap[math_id].flags.insert("PI",Attributes { writable: false, configurable: false })
     ctx.scopes[0].vars.insert("Math",math)
+    ctx.init_intrinsics()
     ctx.init_global()
     ctx
 }

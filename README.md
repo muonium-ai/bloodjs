@@ -247,6 +247,9 @@ budget for that isolated RegExp fixture. To compare an existing release build, r
   patterns call `return` when available. Arrays expose `keys`, `values` and
   `entries`. Explicit iterators share their position across calls to `next`,
   spread and loops.
+- [Built-in function objects](blood/intrinsics.blood) expose configurable,
+  non-writable `name` and `length` properties. Anonymous classes in variable
+  initializers and binding defaults receive a name before static initialization.
 - [Arrays](blood/arrays.blood) support sparse literals, writable `length`,
   `at`, `includes`, `indexOf`, `lastIndexOf`, `push`, `pop` and nested joins.
   `includes` treats holes as `undefined` and can find `NaN`. Index searches
@@ -257,8 +260,11 @@ budget for that isolated RegExp fixture. To compare an existing release build, r
   `Array.from` accepts synchronous iterables and array-like objects.
 - [Range operations](blood/array_ranges.blood) include `slice`, `splice`,
   `shift`, `unshift`, `reverse`, `concat`, `fill` and `copyWithin`.
-  `slice`, `reverse`, `fill`, `copyWithin`, `push` and `pop` can also operate on
-  array-like objects and route indexed operations through proxy traps.
+  Borrowed methods including callbacks, searches, sorting and range operations
+  accept array-like receivers and route indexed operations through proxy traps.
+  [Array species](blood/array_species.blood) controls the result constructor
+  for `map`, `filter`, `flat`, `flatMap`, `slice`, `splice` and `concat`. Concatenation honors
+  `Symbol.isConcatSpreadable` and preserves holes.
   `toReversed`, `toSpliced`, `toSorted` and `with` produce dense copies.
   [Stable sorting](blood/array_sort.blood) supports comparator functions
   and orders explicit `undefined` entries before holes.
@@ -485,7 +491,7 @@ budget for that isolated RegExp fixture. To compare an existing release build, r
   its prototype. Freezing the receiver leaves private fields writable.
 - Object spread copies enumerable own properties, evaluates source getters
   and skips private members. Spreading `null` or `undefined` adds no keys.
-- [Binary storage](blood/binary.blood) supports fixed-size `ArrayBuffer`,
+- [Binary storage](blood/binary.blood) supports fixed and resizable `ArrayBuffer`,
   `DataView`, signed and unsigned 8/16/32-bit integer arrays, `Uint8ClampedArray`
   and 16/32/64-bit floating-point arrays. `BigInt64Array` and `BigUint64Array`
   preserve all 64 bits and wrap writes modulo 2⁶⁴. Typed arrays use little-endian
@@ -493,9 +499,12 @@ budget for that isolated RegExp fixture. To compare an existing release build, r
   including for `getBigInt64`, `getBigUint64`, `setBigInt64` and `setBigUint64`.
   [View methods](blood/binary_methods.blood) include overlapping `set`,
   shared `subarray`, copying `slice`, numeric sorting and iteration.
-  Transferring a buffer detaches all its views. The per-buffer limit is
-  16 MiB and each 64 bytes allocated costs one VM instruction. Resizable
-  buffers and shared memory are unsupported.
+  [Resizing](blood/resize_buffer.blood) updates length-tracking views.
+  Fixed views recover their original extent after regrowth, and discarded
+  bytes read back as zeros. Transferring a buffer detaches all its views.
+  `transfer` preserves the resize limit and `transferToFixedLength` drops it.
+  The maximum buffer size is 16 MiB. Resizing charges the VM for allocation
+  and scanning live views. Shared memory remains unsupported.
 - [Collections](blood/collections.blood) include `Map` and `Set` with
   insertion order, SameValueZero keys, live iterators and `forEach`.
   Loops, destructuring, spread and `Array.from` consume them directly.

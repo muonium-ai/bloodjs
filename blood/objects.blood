@@ -32,7 +32,7 @@ fn JSContext.init_objects(mut ctx: JSContext) {
         "reverse","shift","unshift","splice","sort","fill","copyWithin",
         "flat","flatMap","with","toSorted","toReversed","toSpliced"
     ] {
-        ctx.heap[ARRAY_PROTO].fields.insert(name.clone(),.ArrayMethod { id: ARRAY_PROTO, name: name.clone() })
+        ctx.heap[ARRAY_PROTO].fields.insert(name.clone(),.Native { name: "Array.$name" })
     }
     for name in ["isArray","of","from"] {
         ctx.heap[ctx.array_ctor].fields.insert(name.clone(),.Native { name: name.clone() })
@@ -326,7 +326,9 @@ fn JSContext.link_class(mut ctx: JSContext, mut stack: Vec<JSValue>, name: str, 
         let target_id = ctx.object_id(target)
         let _hidden = ctx.heap[target_id].hidden.insert(members[i].key.clone())
         if members[i].accessor.is_empty() {
-            let _ok = JS_SetProperty(mut ctx,target,members[i].key,f)
+            // Method definitions replace configurable constructor metadata.
+            ctx.heap[target_id].flags.insert(members[i].key.clone(),Attributes {})
+            let _ok = ctx.put_data(target_id,members[i].key,f)
         } else {
             let owner = ctx.object_id(target)
             ctx.accessor(owner,members[i].key,members[i].accessor == "get",f)

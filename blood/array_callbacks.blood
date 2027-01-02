@@ -1,13 +1,15 @@
 namespace bloodjs
 
-fn JSContext.array_callback(mut ctx: JSContext, id: u64, name: str, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
+fn JSContext.array_callback(mut ctx: JSContext, id: u64, length: u64, name: str, args: Vec<JSValue>, depth: u64, at: u64, typed: bool) -> JSValue fails { JsError } {
     if args.is_empty() || kind(args[0]) != "function" { fail JsError { message: "Expected callback", offset: at } }
-    let length = ctx.heap[id].length
     let reduce = name == "reduce" || name == "reduceRight"
     let find = name.starts_with("find")
     let by_index = name.ends_with("Index")
     let backwards = name == "reduceRight" || name.starts_with("findLast")
-    let result = if name == "map" || name == "filter" || name == "flatMap" { ctx.allocate(true) } else { JSValue.Undefined }
+    let result = if name == "map" || name == "filter" || name == "flatMap" {
+        ctx.array_species(.Object { id },if name == "map" { length } else { 0 },depth,at)?
+    } else { JSValue.Undefined }
+    let kept = 0u64
     let receiver = if reduce { JSValue.Undefined } else { args.get_cloned(1) ?? JSValue.Undefined }
     let acc = args.get_cloned(1) ?? JSValue.Undefined
     let initialized = args.len() >= 2
@@ -15,7 +17,8 @@ fn JSContext.array_callback(mut ctx: JSContext, id: u64, name: str, args: Vec<JS
     for k in 0..length {
         ctx.job_step(at)?
         let i = if backwards { length-k-1 } else { k }
-        let item = ctx.array_item(id,i,depth,at)?
+        // Typed callbacks visit every original index even after shrinkage.
+        let item: Option<JSValue> = if typed || find { .Some(ctx.read_member(.Object { id },"$i",depth,at)?) } else { ctx.array_item(id,i,depth,at)? }
         if !find && item.is_none() { continue }
         let v = item ?? JSValue.Undefined
         let params: Vec<JSValue> = []
@@ -28,9 +31,9 @@ fn JSContext.array_callback(mut ctx: JSContext, id: u64, name: str, args: Vec<JS
         params.push(.Object { id })
         let value = ctx.call_value(args[0],receiver,params,depth+1,at)?
         if reduce { acc = value }
-        else if name == "map" { let _ok = JS_SetProperty(mut ctx,result,"$i",value) }
-        else if name == "flatMap" { ctx.flatten_into(result,value,1.0,depth,at)? }
-        else if name == "filter" && truth(value) { ctx.append_item(result,v,at)? }
+        else if name == "map" { ctx.create_index(result,i,value,depth,at)? }
+        else if name == "flatMap" { ctx.flatten_into(result,mut kept,value,1.0,depth,at)? }
+        else if name == "filter" && truth(value) { ctx.create_index(result,kept,v,depth,at)?; kept += 1 }
         else if name == "every" && !truth(value) { return boolean(false) }
         else if name == "some" && truth(value) { return boolean(true) }
         else if find && truth(value) { return if by_index { num(i.to_f64()) } else { v } }
@@ -41,19 +44,23 @@ fn JSContext.array_callback(mut ctx: JSContext, id: u64, name: str, args: Vec<JS
     }
     if name == "every" || name == "some" { return boolean(name == "every") }
     if by_index { return num(-1.0) }
-    if result is .Object { id: dest } && name == "map" { ctx.heap[dest].length = length }
     result
 }
 
-fn JSContext.flatten_into(mut ctx: JSContext, out: JSValue, item: JSValue, levels: f64, depth: u64, at: u64) fails { JsError } {
-    if item is .Object { id } && ctx.heap[id].array && levels > 0.0 {
+fn JSContext.flatten_into(mut ctx: JSContext, out: JSValue, mut index: u64, item: JSValue, levels: f64, depth: u64, at: u64) fails { JsError } {
+    if levels > 0.0 && ctx.is_array_value(item,at)? {
+        let id = ctx.object_id(item)
         if depth >= 128 { fail JsError { category: "RangeError", message: "Array nesting limit", offset: at } }
-        let length = ctx.heap[id].length
+        let length = ctx.array_like_length(id,depth,at)?
         for i in 0..length {
             ctx.job_step(at)?
-            if ctx.array_item(id,i,depth,at)? is .Some(v) { ctx.flatten_into(out,v,levels-1.0,depth+1,at)? }
+            if ctx.array_item(id,i,depth,at)? is .Some(v) { ctx.flatten_into(out,mut index,v,levels-1.0,depth+1,at)? }
         }
-    } else { ctx.append_item(out,item,at)? }
+    } else {
+        if index >= 9007199254740991 { fail JsError { message: "Array-like length exceeded", offset: at } }
+        ctx.create_index(out,index,item,depth,at)?
+        index += 1
+    }
 }
 
 fn JSContext.array_factory(mut ctx: JSContext, name: str, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
@@ -69,7 +76,7 @@ fn JSContext.array_factory(mut ctx: JSContext, name: str, args: Vec<JSValue>, de
     if source is .Null || source is .Undefined { fail JsError { message: "Expected array source", offset: at } }
     let factory = ctx.iterator_method(source,depth,at)?
     let iterable = !nullish(factory)
-    let length = if iterable { 0.0 } else { integer(ctx.read_member(source,"length",depth,at)?) }
+    let length = if iterable { 0.0 } else { integer(ctx.numeric_argument(ctx.read_member(source,"length",depth,at)?,depth,at)?) }
     if length > 4294967295.0 { fail array_length_error(at) }
     let cursor = if iterable { ctx.cursor_from(source,factory,0,depth,at)? }
         else { Cursor { source: source.clone(), values: false, scope: 0 } }

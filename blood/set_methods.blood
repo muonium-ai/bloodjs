@@ -11,14 +11,12 @@ fn JSContext.init_set_methods(mut ctx: JSContext, ctor: u64, proto: u64) {
     let _tag = ctx.heap[proto].hidden.insert(tag)
     let species = ctx.well_known("species")
     ctx.register_native_method("Set.species","get [Symbol.species]",0.0)
-    ctx.set_function_attributes(ctx.native_methods.lookup("Set.species") ?? NO_OBJECT)
     ctx.accessor(ctor,species,true,.Native { name: "Set.species" })
     let _species = ctx.heap[ctor].hidden.insert(species)
     for method in ["add","delete","has","clear","size","values","entries","forEach",
                    "union","intersection","difference","symmetricDifference","isSubsetOf","isSupersetOf","isDisjointFrom"] {
         let length = match method { "size" | "clear" | "values" | "entries" => 0.0, _ => 1.0 }
         ctx.register_native_method("Set.$method",if method == "size" { "get size" } else { method.clone() },length)
-        ctx.set_function_attributes(ctx.native_methods.lookup("Set.$method") ?? NO_OBJECT)
         let f = JSValue.Native { name: "Set.$method" }
         if method == "size" { ctx.accessor(proto,method,true,f) }
         else { ctx.heap[proto].fields.insert(method.clone(),f) }
@@ -26,12 +24,6 @@ fn JSContext.init_set_methods(mut ctx: JSContext, ctor: u64, proto: u64) {
     }
     ctx.heap[proto].fields.insert("keys",.Native { name: "Set.values" })
     let _keys = ctx.heap[proto].hidden.insert("keys")
-    ctx.set_function_attributes(ctor)
-}
-
-fn JSContext.set_function_attributes(mut ctx: JSContext, id: u64) {
-    ctx.heap[id].flags.insert("length",Attributes { writable: false })
-    ctx.heap[id].flags.insert("name",Attributes { writable: false })
 }
 
 fn JSContext.copy_set(mut ctx: JSContext, t: u64, at: u64) -> Collection fails { JsError } {

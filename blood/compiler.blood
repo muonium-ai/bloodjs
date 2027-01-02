@@ -847,7 +847,7 @@ fn Parser.statement(mut p: Parser, single: bool = false) fails { JsError } {
             p.eval_declaration(t,name)?
             if t == "var" && p.peek() != "=" { p.emit(.DeclareVar { name }) }
             else {
-                if p.eat("=") { p.expr(1)? }
+                if p.eat("=") { p.named_expression(name)? }
                 else if t == "const" { fail p.error_at("Missing initializer") }
                 else { p.emit(.Push { value: .Undefined }) }
                 p.emit(.Define { name, fixed: t == "const", lexical: t != "var" })

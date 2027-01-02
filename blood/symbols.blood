@@ -59,7 +59,7 @@ fn JSContext.init_symbols(mut ctx: JSContext) {
     ctx.accessor(p,"description",true,.Native { name: "Symbol.description" })
     let convert = ctx.well_known("toPrimitive")
     let tag = ctx.well_known("toStringTag")
-    ctx.heap[p].fields.insert(convert.clone(),.Native { name: "Symbol.valueOf" })
+    ctx.heap[p].fields.insert(convert.clone(),.Native { name: "Symbol.toPrimitive" })
     ctx.heap[p].fields.insert(tag.clone(),string("Symbol"))
     for key in [convert,tag] { ctx.heap[p].flags.insert(key.clone(),Attributes { writable: false }) }
 }
