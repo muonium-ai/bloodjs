@@ -230,8 +230,7 @@ fn JSContext.try_write(mut ctx: JSContext, base: u64, obj: JSValue, key: str, v:
     }
     if dest >= ctx.heap.len() || ctx.heap[dest].accessor_key(key) { return false }
     if ctx.heap[dest].width > 0 && typed_index(key) is .Some(i) {
-        let n = number(ctx.primitive(v,false,depth+1,at)?)
-        ctx.write_element(dest,i,n)
+        ctx.set_element(dest,i,v,depth,at)?
         return true
     }
     if ctx.heap[dest].array && key == "length" {

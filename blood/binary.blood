@@ -12,7 +12,7 @@ fn element_width(format: str) -> u64 {
         "Uint8" | "Int8" | "Uint8Clamped" => 1
         "Uint16" | "Int16" | "Float16" => 2
         "Uint32" | "Int32" | "Float32" => 4
-        "Float64" => 8
+        "Float64" | "BigInt64" | "BigUint64" => 8
         _ => 0
     }
 }
@@ -54,14 +54,33 @@ fn element_bits(format: str, value: f64) -> u64 {
     }
 }
 
-fn read_bytes(bytes: Vec<u8>, offset: u64, format: str, little: bool) -> f64 {
+fn big_view(format: str) -> bool { format == "BigInt64" || format == "BigUint64" }
+
+// Use ToBigInt for integer views and ToNumber for numeric views. The
+// fixed-width words are already in little-endian two's complement.
+fn view_bits(format: str, value: JSValue, at: u64) -> u64 fails { JsError } {
+    if big_view(format) {
+        let v = to_big(value,false,at)?.fixed(2)
+        return (v.words[1] << 32) | v.words[0]
+    }
+    if value is .Big { .. } { fail big_type(at) }
+    if value is .Symbol { .. } { fail symbol_error(at) }
+    element_bits(format,number(value))
+}
+
+fn read_bytes(bytes: Vec<u8>, offset: u64, format: str, little: bool) -> JSValue {
     let width = element_width(format)
     let bits = 0u64
     for i in 0..width {
         let j = if little { width-1-i } else { i }
         bits = (bits << 8)+bytes[offset+j].to_u64()
     }
-    match format {
+    if big_view(format) {
+        let value = BigInteger { words: [bits%BIG_BASE,bits >> 32] }
+        value.signed(64,format == "BigInt64")
+        return .Big { value }
+    }
+    let n = match format {
         "Float64" => std.f64.from_bits(bits)
         "Float32" => std.f32.from_bits(bits.to_u32()).to_f64()
         "Float16" => half_number(bits)
@@ -70,11 +89,12 @@ fn read_bytes(bytes: Vec<u8>, offset: u64, format: str, little: bool) -> f64 {
         "Int8" => if bits >= 128 { bits.to_f64()-256.0 } else { bits.to_f64() }
         _ => bits.to_f64()
     }
+    num(n)
 }
 
-fn write_bytes(mut bytes: Vec<u8>, offset: u64, format: str, value: f64, little: bool) {
+fn write_bytes(mut bytes: Vec<u8>, offset: u64, format: str, value: u64, little: bool) {
     let width = element_width(format)
-    let bits = element_bits(format,value)
+    let bits = value
     for i in 0..width {
         let j = if little { i } else { width-1-i }
         bytes[offset+j] = (bits%256).to_u8()
@@ -82,24 +102,69 @@ fn write_bytes(mut bytes: Vec<u8>, offset: u64, format: str, value: f64, little:
     }
 }
 
+fn JSContext.binary_function(mut ctx: JSContext, name: str, label: str, length: f64) -> JSValue {
+    ctx.register_native_method(name,label,length)
+    ctx.set_function_attributes(ctx.native_methods.lookup(name) ?? NO_OBJECT)
+    .Native { name: name.clone() }
+}
+
+fn JSContext.binary_method_property(mut ctx: JSContext, id: u64, family: str, key: str, length: f64) {
+    let f = ctx.binary_function("$family.$key",key,length)
+    ctx.heap[id].fields.insert(key.clone(),f)
+    let _hidden = ctx.heap[id].hidden.insert(key.clone())
+}
+
 fn JSContext.init_binary(mut ctx: JSContext) {
-    let formats = ["Uint8","Int8","Uint8Clamped","Uint16","Int16","Uint32","Int32","Float16","Float32","Float64","ArrayBuffer","DataView"]
+    let formats = ["Uint8","Int8","Uint8Clamped","Uint16","Int16","Uint32","Int32","Float16","Float32","Float64","BigInt64","BigUint64","ArrayBuffer","DataView"]
     let typed_proto = ctx.store_object(Object { array: false, prototype: OBJECT_PROTO })
-    for key in ["length","byteLength","buffer","byteOffset"] {
-        ctx.register_native_method("typed.$key","get $key",0.0)
-        ctx.accessor(typed_proto,key,true,.Native { name: "typed.$key" })
-        let _hidden = ctx.heap[typed_proto].hidden.insert(key.clone())
+    // All concrete Number and BigInt constructors inherit the same
+    // %TypedArray% statics and share one set of branded prototype methods.
+    let typed = ctx.binary_function("TypedArray","TypedArray",0.0)
+    let parent = ctx.object_id(typed)
+    let locked = Attributes { writable: false, configurable: false }
+    ctx.heap[parent].fields.insert("prototype",.Object { id: typed_proto })
+    ctx.heap[parent].flags.insert("prototype",locked)
+    let _proto = ctx.heap[parent].hidden.insert("prototype")
+    ctx.heap[typed_proto].fields.insert("constructor",typed)
+    let _ctor = ctx.heap[typed_proto].hidden.insert("constructor")
+    for key in ["length","byteLength","buffer","byteOffset","toStringTag","species"] {
+        let symbol = key == "toStringTag" || key == "species"
+        let owner = if key == "species" { parent } else { typed_proto }
+        let label = if symbol { "get [Symbol.$key]" } else { "get $key" }
+        let prop = if symbol { ctx.well_known(key) } else { key.clone() }
+        let getter = ctx.binary_function("typed.$key",label,0.0)
+        ctx.accessor(owner,prop,true,getter)
+        let _hidden = ctx.heap[owner].hidden.insert(prop)
     }
+    ctx.binary_method_property(parent,"typed","of",0.0)
+    ctx.binary_method_property(parent,"typed","from",1.0)
+    for key in ["set","keys","values","entries","slice","subarray","sort","at","fill","copyWithin","reverse","join","toString",
+                "includes","indexOf","lastIndexOf","map","filter","reduce","reduceRight","every","some",
+                "find","findIndex","findLast","findLastIndex","forEach"] {
+        let length = match key {
+            "keys" | "values" | "entries" | "reverse" | "toString" => 0.0
+            "slice" | "subarray" | "copyWithin" => 2.0
+            _ => 1.0
+        }
+        ctx.binary_method_property(typed_proto,"typed",key,length)
+    }
+    let iterator = ctx.well_known("iterator")
+    ctx.heap[typed_proto].fields.insert(iterator.clone(),.Native { name: "typed.values" })
+    let _iter = ctx.heap[typed_proto].hidden.insert(iterator)
     for format in formats {
         let width = element_width(format)
         let name = if width == 0 { format.clone() } else { "${format}Array" }
-        let ctor = ctx.store_object(Object { array: false, native_name: name.clone(), prototype: OBJECT_PROTO })
+        let ctor = ctx.store_object(Object { array: false, native_name: name.clone(), prototype: if width > 0 { parent } else { OBJECT_PROTO } })
         let proto = ctx.store_object(Object { array: false, prototype: if width > 0 { typed_proto } else { OBJECT_PROTO } })
         ctx.binary_ctors.insert(name.clone(),ctor)
         ctx.function_info(ctor,name,if format == "ArrayBuffer" { 1.0 } else { 3.0 })
         ctx.scopes[0].vars.insert(name.clone(),.Native { name: name.clone() })
         ctx.heap[ctor].fields.insert("prototype",.Object { id: proto })
         ctx.heap[proto].fields.insert("constructor",.Native { name: name.clone() })
+        ctx.set_function_attributes(ctor)
+        ctx.heap[ctor].flags.insert("prototype",locked)
+        let _prototype = ctx.heap[ctor].hidden.insert("prototype")
+        let _constructor = ctx.heap[proto].hidden.insert("constructor")
         if width == 0 {
             for key in ["byteLength","buffer","byteOffset","detached"] {
                 if format == "ArrayBuffer" && key != "byteLength" && key != "detached" { continue }
@@ -117,28 +182,21 @@ fn JSContext.init_binary(mut ctx: JSContext) {
                 if element_width(f) == 0 || f == "Uint8Clamped" { continue }
                 for op in ["get","set"] {
                     let key = "$op$f"
-                    ctx.heap[proto].fields.insert(key.clone(),.Native { name: "DataView.$key" })
+                    ctx.binary_method_property(proto,"DataView",key,if op == "set" { 2.0 } else { 1.0 })
                 }
             }
         } else {
-            let key = ctx.well_known("iterator")
-            ctx.heap[proto].fields.insert(key,.Native { name: "typed.values" })
             for id in [ctor,proto] {
                 ctx.heap[id].fields.insert("BYTES_PER_ELEMENT",num(width.to_f64()))
-                ctx.heap[id].flags.insert("BYTES_PER_ELEMENT",Attributes { writable: false, configurable: false })
-            }
-            for key in ["of","from"] { ctx.heap[ctor].fields.insert(key.clone(),.Native { name: "typed.$key" }) }
-            for key in ["set","keys","values","entries","slice","subarray","sort","at","fill","copyWithin","reverse","join","toString",
-                        "includes","indexOf","lastIndexOf","map","filter","reduce","reduceRight","every","some",
-                        "find","findIndex","findLast","findLastIndex","forEach"] {
-                ctx.heap[proto].fields.insert(key.clone(),.Native { name: "typed.$key" })
+                ctx.heap[id].flags.insert("BYTES_PER_ELEMENT",locked)
+                let _bytes = ctx.heap[id].hidden.insert("BYTES_PER_ELEMENT")
             }
         }
     }
 }
 
 fn JSContext.binary_index(mut ctx: JSContext, value: JSValue, depth: u64, at: u64) -> u64 fails { JsError } {
-    let n = integer(ctx.primitive(value,false,depth+1,at)?)
+    let n = integer(ctx.numeric_argument(value,depth+1,at)?)
     if n < 0.0 || n > MAX_BUFFER.to_f64() { fail binary_range(at) }
     n.to_u64()
 }
@@ -213,15 +271,22 @@ fn JSContext.new_binary(mut ctx: JSContext, name: str, args: Vec<JSValue>, depth
 fn JSContext.read_element(ctx: JSContext, id: u64, index: u64) -> JSValue {
     if index >= ctx.heap[id].length { return .Undefined }
     let base = ctx.heap[id].offset+index*ctx.heap[id].width
-    num(read_bytes(ctx.heap[ctx.heap[id].buffer].bytes,base,ctx.heap[id].format,true))
+    read_bytes(ctx.heap[ctx.heap[id].buffer].bytes,base,ctx.heap[id].format,true)
 }
 
-fn JSContext.write_element(mut ctx: JSContext, id: u64, index: u64, n: f64) {
+fn JSContext.set_element(mut ctx: JSContext, id: u64, index: u64, value: JSValue, depth: u64, at: u64) fails { JsError } {
+    let primitive = ctx.primitive(value,false,depth+1,at)?
+    let bits = view_bits(ctx.heap[id].format,primitive,at)?
+    ctx.write_element(id,index,bits)
+}
+
+// Recheck bounds after conversion, which can detach the backing buffer.
+fn JSContext.write_element(mut ctx: JSContext, id: u64, index: u64, bits: u64) {
     if index >= ctx.heap[id].length { return }
     let buffer = ctx.heap[id].buffer
     let offset = ctx.heap[id].offset+index*ctx.heap[id].width
     let format = ctx.heap[id].format.clone()
-    write_bytes(mut ctx.heap[buffer].bytes,offset,format,n,true)
+    write_bytes(mut ctx.heap[buffer].bytes,offset,format,bits,true)
 }
 
 // A canonical numeric property name never creates an ordinary property.

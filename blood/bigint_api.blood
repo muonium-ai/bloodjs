@@ -161,13 +161,14 @@ fn to_numeric(v: JSValue, at: u64) -> JSValue fails { JsError } {
     num(number(v))
 }
 
-// A numeric BigInt property name denotes its decimal string even when the
-// source uses a radix prefix. Quoted names retain the literal suffix.
+// Quoted keys retain their spelling. Literal keys use the decimal string
+// of the parsed Number or BigInt, including separators and radix prefixes.
 fn Parser.property_name(p: Parser) -> str fails { JsError } {
     let token = p.tokens[p.pos].text.clone()
-    if !p.tokens[p.pos].literal && digit(byte_at(token,0)) && token.ends_with("n") {
+    if p.tokens[p.pos].literal || (!digit(byte_at(token,0)) && !token.starts_with(".")) { return token }
+    if token.ends_with("n") {
         let .Some(n) = parse_big(token[0..token.len()-1],p.tokens[p.pos].at)? else { fail p.error_at("Bad BigInt") }
         return n.format(10)
     }
-    token
+    JS_ToString(num(p.literal_number(token)?))
 }

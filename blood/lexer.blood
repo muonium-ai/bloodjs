@@ -45,6 +45,61 @@ fn unicode_line(s: str, i: u64) -> bool {
     byte_at(s,i) == 226 && byte_at(s,i+1) == 128 && (byte_at(s,i+2) == 168 || byte_at(s,i+2) == 169)
 }
 
+// Scan one digit run. Separators cannot span a radix prefix, point,
+// exponent sign or BigInt suffix.
+fn digit_run(s: str, start: u64, base: u64) -> u64 fails { JsError } {
+    let i = start
+    while numeric_digit(byte_at(s,i)) < base {
+        i += 1
+        if byte_at(s,i) == 95 {
+            if numeric_digit(byte_at(s,i+1)) >= base {
+                fail JsError { message: "Invalid numeric separator", offset: i }
+            }
+            i += 1
+        }
+    }
+    if i == start { fail JsError { message: "Expected digits", offset: start } }
+    i
+}
+
+fn numeric_end(s: str, start: u64) -> u64 fails { JsError } {
+    let base = radix_prefix(s,start)
+    let i = start
+    let whole = true
+    if base != 0 {
+        i = digit_run(s,start+2,base)?
+    } else {
+        let legacy = byte_at(s,i) == 48 && digit(byte_at(s,i+1))
+        let octal = legacy
+        if legacy {
+            while digit(byte_at(s,i)) {
+                if s.byte(i) > 55 { octal = false }
+                i += 1
+            }
+            whole = false
+        } else if byte_at(s,i) == 48 { i += 1 }
+        else if byte_at(s,i) != 46 { i = digit_run(s,i,10)? }
+        // A dot after a legacy octal integer starts a property access.
+        if !octal && byte_at(s,i) == 46 {
+            i += 1
+            whole = false
+            if digit(byte_at(s,i)) { i = digit_run(s,i,10)? }
+        }
+        if !octal && (byte_at(s,i) == 69 || byte_at(s,i) == 101) {
+            i += 1
+            if byte_at(s,i) == 43 || byte_at(s,i) == 45 { i += 1 }
+            i = digit_run(s,i,10)?
+            whole = false
+        }
+    }
+    if whole && byte_at(s,i) == 110 { i += 1 }
+    let next = byte_at(s,i)
+    if ident(next) || digit(next) || next == 92 {
+        fail JsError { message: "Invalid numeric literal", offset: i }
+    }
+    i
+}
+
 fn lex(s: str) -> Vec<Token> fails { JsError } {
     let tokens: Vec<Token> = []
     // Track ordinary braces inside each interpolation. Strings, comments
@@ -219,41 +274,13 @@ fn lex(s: str) -> Vec<Token> fails { JsError } {
             let name = lex_identifier(s,mut i,start,false)?
             tokens.push(Token { text: name, at: start })
             continue
-        } else if c == 48 && radix_prefix(s,start) != 0 {
-            let base = radix_prefix(s,start)
-            i += 1
-            let begin = i
-            while numeric_digit(byte_at(s,i)) < base { i += 1 }
-            if i > begin && byte_at(s,i) == 110 { i += 1 }
-            if i == begin || identifier_start(byte_at(s,i)) || digit(byte_at(s,i)) {
-                fail JsError { message: "Invalid numeric literal", offset: start }
-            }
         } else if digit(c) || (c == 46 && digit(next)) {
-            let octal = c == 48 && digit(next)
-            while digit(byte_at(s,i)) {
-                if s.byte(i) > 55 { octal = false }
-                i += 1
-            }
-            // A dot after a legacy octal integer starts a property access.
-            if octal {
-                if ident(byte_at(s,i)) { fail JsError { message: "Invalid octal literal", offset: start } }
-                tokens.push(Token { text: s[start..i].clone(), at: start })
-                continue
-            }
-            if byte_at(s,i) == 110 {
-                if c == 46 || (c == 48 && i > start+1) || ident(byte_at(s,i+1)) || digit(byte_at(s,i+1)) {
-                    fail JsError { message: "Invalid BigInt literal", offset: start }
-                }
-                i += 1
-            } else if c != 46 && byte_at(s,i) == 46 {
-                i += 1
-                while digit(byte_at(s,i)) { i += 1 }
-            }
-            if byte_at(s,i) == 69 || byte_at(s,i) == 101 {
-                i += 1
-                if byte_at(s,i) == 43 || byte_at(s,i) == 45 { i += 1 }
-                while digit(byte_at(s,i)) { i += 1 }
-            }
+            i = numeric_end(s,start)?
+            // Normalize only literal tokens. Keep source offsets, string
+            // conversions and Function.prototype.toString untouched.
+            let text = s[start..i].clone().replace("_","")
+            tokens.push(Token { text, at: start })
+            continue
         } else {
             if c >= 128 || c == 0 { fail JsError { message: "Invalid token", offset: start } }
             if next > 0 && next < 128 {

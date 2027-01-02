@@ -418,8 +418,13 @@ budget for that isolated RegExp fixture. To compare an existing release build, r
   literals, signed arithmetic, bitwise operations, shifts and comparisons
   with Numbers and strings. The [BigInt API](blood/bigint_api.blood) includes
   `BigInt()`, `asIntN`, `asUintN`, `valueOf` and `toString` in bases 2–36.
-  Magnitudes are limited to 32,768 bits. Numeric separators and boxed BigInt
-  objects are unsupported. Some native methods still use Number coercion.
+  Number and BigInt literals accept underscores between digits, including
+  fractional and exponent digits for decimal Numbers. String conversions
+  keep their own grammar. Magnitudes are limited to 32,768 bits for BigInts.
+  Boxed BigInt objects are unsupported. Some native methods still use Number coercion.
+- [Syntax checks](blood/syntax_validation.blood) catch conflicting declarations
+  across blocks and switch cases, strict-mode binding errors, invalid parameter
+  lists and duplicate object literal prototype setters before execution.
 - [Primitive wrappers](blood/wrappers.blood) support `new Number`,
   `new Boolean`, `new String` and boxing those primitives through `Object`.
   String wrappers expose read-only UTF-16 indices and length. JSON serialization
@@ -482,13 +487,15 @@ budget for that isolated RegExp fixture. To compare an existing release build, r
   and skips private members. Spreading `null` or `undefined` adds no keys.
 - [Binary storage](blood/binary.blood) supports fixed-size `ArrayBuffer`,
   `DataView`, signed and unsigned 8/16/32-bit integer arrays, `Uint8ClampedArray`
-  and 16/32/64-bit floating-point arrays. Typed arrays use little-endian
-  storage. DataView defaults to big-endian and accepts a byte-order argument.
+  and 16/32/64-bit floating-point arrays. `BigInt64Array` and `BigUint64Array`
+  preserve all 64 bits and wrap writes modulo 2⁶⁴. Typed arrays use little-endian
+  storage. DataView defaults to big-endian and accepts a byte-order argument,
+  including for `getBigInt64`, `getBigUint64`, `setBigInt64` and `setBigUint64`.
   [View methods](blood/binary_methods.blood) include overlapping `set`,
   shared `subarray`, copying `slice`, numeric sorting and iteration.
   Transferring a buffer detaches all its views. The per-buffer limit is
   16 MiB and each 64 bytes allocated costs one VM instruction. Resizable
-  buffers, shared memory and BigInt views are unsupported.
+  buffers and shared memory are unsupported.
 - [Collections](blood/collections.blood) include `Map` and `Set` with
   insertion order, SameValueZero keys, live iterators and `forEach`.
   Loops, destructuring, spread and `Array.from` consume them directly.
@@ -519,8 +526,8 @@ budget for that isolated RegExp fixture. To compare an existing release build, r
   or made non-extensible. Array length changes respect protected indices.
 - `Reflect` supports property reads, writes, deletion, key enumeration,
   descriptors, prototype operations, extensibility checks, `apply` and
-  `construct`. A distinct `newTarget` requires script constructors, which
-  can be wrapped in proxies.
+  `construct`. Distinct `newTarget` support covers script constructors and
+  selected native constructors, including typed arrays.
   Property writes and deletes honor a leading `"use strict"` directive.
 - [Proxy](blood/proxy.blood) and `Proxy.revocable` support ordinary objects,
   arrays and script functions. All 13 traps are available, including

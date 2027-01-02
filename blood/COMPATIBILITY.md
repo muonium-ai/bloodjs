@@ -1,8 +1,8 @@
 # BloodJS compatibility with QuickJS
 
-BloodJS matched QuickJS on all 47 selected probes and 207 comparison
+BloodJS matched QuickJS on all 47 selected probes and 208 comparison
 scripts, including all six complete upstream files exercised. **Full
-functional parity remains open.** The [Test262 baseline](TEST262.md) covers the full pinned test tree.
+functional parity remains open.** The [Test262 update](TEST262_PROGRESS.md) compares the full pinned test tree with the [original baseline](TEST262.md).
 
 The [earlier comparison](COMPARISON.md) records compatibility, performance
 and binary size at `36d7b06`. Its timing and size measurements apply to that revision.
@@ -12,11 +12,11 @@ and binary size at `36d7b06`. Its timing and size measurements apply to that rev
 | Check | Result |
 | --- | --- |
 | [Selected feature probes](feature_probes.py) | 47/47 matched |
-| [Comparison scripts](compare.py), including Muon JS fixtures | 207/207 matched |
-| BloodJS internal tests | 313/313 passed in each of development, release and AddressSanitizer builds |
+| [Comparison scripts](compare.py), including Muon JS fixtures | 208/208 matched |
+| BloodJS internal tests | 319/319 passed in each of development, release and AddressSanitizer builds |
 | Complete upstream QuickJS test files exercised | 6/6 passed |
-| [Full Test262 tree](TEST262.md) | BloodJS 62,042 and QuickJS 102,150 passes out of 103,010 attempted scenarios each |
-| Test262 `built-ins/Set` | 762/764 runnable scenarios passed, 2 skipped |
+| [Full Test262 tree](TEST262_PROGRESS.md) | BloodJS 66,970 and QuickJS 102,150 passes out of 103,010 attempted scenarios each |
+| Test262 `built-ins/Set` | 764/764 runnable scenarios passed, 2 skipped |
 
 The comparison scripts include 14 functions extracted from the upstream
 language file. Running them separately covers tagged templates, function
@@ -144,10 +144,10 @@ modes because the runner lacks the `$262.createRealm` host hook.
 | QuickJS | Strict | 382 | 0 | 1 | 0 |
 
 All 372 scenarios under the seven new Set method directories pass.
-Both remaining failures are in `valid-values.js`, which constructs
+The two failures before BigInt view support were in `valid-values.js`, which constructs
 `BigInt64Array` and `BigUint64Array` before checking Set membership.
 
-For current results and reproduction commands see the [full Test262 report](TEST262.md).
+For current results and reproduction commands see the [Test262 update](TEST262_PROGRESS.md).
 Use `TEST262_SCOPE=built-ins/Set` to run this subset with the new hosts.
 
 ## Roadmap
@@ -155,8 +155,8 @@ Use `TEST262_SCOPE=built-ins/Set` to run this subset with the new hosts.
 1. Extend the Test262 hosts with missing realm and agent hooks and track
    regressions against the [pinned baseline](TEST262.md).
 2. Use failures to prioritize ECMAScript work. Known gaps include computed
-   class fields, destructuring targets, iterator helpers, BigInt typed
-   arrays, shared memory, strict mode, coercion and prototype behavior.
+   class fields, destructuring targets, iterator helpers, typed array species,
+   shared memory, strict mode, coercion and prototype behavior.
 3. Track QuickJS-specific compatibility separately. Cover the `std` and `os`
    host modules and the C embedding API with dedicated integration tests.
 4. Repeat the performance and binary size comparison under the same build

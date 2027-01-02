@@ -1,5 +1,7 @@
 # Test262 baseline for BloodJS and QuickJS
 
+See [the follow-up measurements](TEST262_PROGRESS.md) for changes since this baseline.
+
 The full [pinned Test262 tree](https://github.com/tc39/test262/tree/3bdf15a6e251c469fea90cc613486b84272785a7/test)
 contains **54,111 test files** after excluding fixtures. These produced
 103,970 scenarios. Both hosts skipped 960 scenarios, leaving 103,010 attempted
@@ -51,7 +53,7 @@ The shared skip list contains 549 realm cases, 224 agent cases, 84 IsHTMLDDA
 cases, 44 evalScript cases, 26 GC cases, 18 CanBlock cases, 13 abstract
 module source cases and 2 requiring both realms and GC.
 
-## What to investigate first
+## Priorities at the baseline
 
 1. **Numeric separators.** BloodJS rejects `1_000` and `1_000n`. The parser
    stopped at numeric separators in

@@ -111,11 +111,11 @@ fn Parser.iteration(mut p: Parser, separator: u64, label: str, asynchronous: boo
             p.emit(current.clone())
             let names: Vec<str> = []
             p.binding_pattern(t,mut names)?
-            if t == "var" { for name in names { p.eval_declaration(t,name)? } }
+            for name in names { p.eval_declaration(t,name)? }
             p.code[slot].op = .ReservePattern { names, lexical: t != "var" }
         } else {
             let name = p.name_token()?
-            if t == "var" { p.eval_declaration(t,name)? }
+            p.eval_declaration(t,name)?
             p.emit(current.clone())
             p.emit(.Define { name, fixed: t == "const", lexical: t != "var" })
         }
@@ -140,7 +140,7 @@ fn Parser.iteration(mut p: Parser, separator: u64, label: str, asynchronous: boo
     p.pos = body
     if resource is .Some(guard) {
         p.loops.push(Loop { update, blocks: p.blocks, label: label.clone() })
-        p.statement()?
+        p.single_statement()?
         p.close_resource(guard)
         p.jump_to(update)
         p.close_loop()

@@ -1,0 +1,23 @@
+namespace bloodjs
+
+test "separators belong to source digit runs only" {
+    assert evaluate("[1_234,0xA_B,0b10_01,0o7_7,.1_2,1_2.5_0e-0_1,1e1_0,1_2n,0xF_Fn].join()")? == "1234,171,9,63,0.12,1.25,10000000000,12,255"
+    assert evaluate("let x={0x1_0:4,2_0n:5,'2_0':6};[x[16],x[20],x['2_0'],Number('1_2'),parseInt('1_2')].join()")? == "4,5,6,NaN,1"
+    assert evaluate("function f(){return 1_000}f.toString().includes('1_000')")? == "true"
+    for src in ["1_","1__0","0_1","01_2","08_9","0x_FF","0b1_2","0o7_","1_.2","1._2","1_e3","1e_2","1e+_2","1e1_","1_n","1n_","1.1n","0x","1foo"] {
+        assert (try compile_script(src,"",false)).is_err()
+    }
+}
+
+test "declaration conflicts and strict parameter errors are detected before execution" {
+    for src in ["let x;{var x}","{function f(){} let f}","switch(0){case 0: let a; break; default: const a=2}",
+                "if(false) const x=1","while(false) class A{}","for(;;) function f(){}","if(true) async function f(){}",
+                "function f(a){let a}","function f(...x){'use strict'}","(x,x)=>x","function f(x,x){'other';'use strict'}",
+                "'use strict';eval=2","'use strict';arguments++","let let=1","({__proto__:1,'__proto__':2})"] {
+        assert (try compile_script(src,"",false)).is_err()
+    }
+    assert evaluate("let x=2;{let x=3}function f(x,x){var x;return x}x+f(1,2)")? == "4"
+    assert evaluate("this.let=2;if(false) let\nx=1;l\\u0065t\na;var a;x+let")? == "3"
+    assert evaluate("let x=7;if(true)function x(){} x")? == "7"
+    assert evaluate("let o={__proto__:null,['__proto__']:3};o.__proto__")? == "3"
+}

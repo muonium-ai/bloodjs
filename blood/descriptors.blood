@@ -108,8 +108,7 @@ fn JSContext.define_property(mut ctx: JSContext, obj: JSValue, key: str, desc: M
             if desc.lookup(flag) is .Some(v) && !truth(v) { return false }
         }
         if desc.contains("value") {
-            let n = number(ctx.primitive(value,false,depth+1,at)?)
-            ctx.write_element(id,i,n)
+            ctx.set_element(id,i,value,depth,at)?
         }
         return true
     }
@@ -211,8 +210,22 @@ fn JSContext.reflect_call(mut ctx: JSContext, name: str, args: Vec<JSValue>, dep
         let list = if op == "apply" { third.clone() } else { second.clone() }
         if kind(obj) != "function" || !reference_value(list) { fail JsError { message: "Expected function and arguments object", offset: at } }
         if op == "construct" && args.len() > 2 && !same_value(obj,third) {
-            let collection = third is .Native { name: native } && ctx.collection_ctors.contains(native)
-            if obj is .Function { id: ctor } && ctx.is_constructor(ctor) && (collection || ctx.script_constructor(third,at)?) {
+            let builtin = third is .Native { name: native } && (ctx.collection_ctors.contains(native) || ctx.binary_ctors.contains(native) || native == "TypedArray")
+            let bound = third is .Bound { id: bid } && ctx.heap[bid].bound is .Some(call) && ctx.script_constructor(call.target,at)?
+            let valid = builtin || bound || ctx.script_constructor(third,at)?
+            if valid && obj is .Native { name: view } && ctx.binary_ctors.contains(view) && view.ends_with("Array") {
+                let values = ctx.apply_args(list,depth+1,at)?
+                // The length overload performs ToIndex before reading newTarget.prototype.
+                if !values.is_empty() && !reference_value(values[0]) {
+                    let count = ctx.binary_index(values[0],depth,at)?
+                    values[0] = num(count.to_f64())
+                }
+                let proto = ctx.object_id(ctx.read_member(third,"prototype",depth+1,at)?)
+                let array = ctx.new_binary(view,values,depth+1,at)?
+                if proto < ctx.heap.len() { ctx.heap[ctx.object_id(array)].prototype = proto }
+                return array
+            }
+            if obj is .Function { id: ctor } && ctx.is_constructor(ctor) && valid {
                 let values = ctx.apply_args(list,depth+1,at)?
                 return ctx.construct_function(obj,third,values,depth+1,at)?
             }

@@ -51,6 +51,7 @@ struct Loop {
     exits: Vec<u64> = []
 }
 struct Parser {
+    names: Vec<DeclaredNames> = []
     source: str
     private_uses: Vec<Set<str>> = []
     evaluating: bool = false
@@ -130,6 +131,17 @@ fn Parser.string_literal(mut p: Parser) fails { JsError } {
     let v = p.tokens[p.pos].cooked()
     p.pos += 1
     p.emit(.Push { value: v })
+}
+
+fn Parser.literal_number(p: Parser, t: str) -> f64 fails { JsError } {
+    let n = numeric_text(t)
+    if t.starts_with("0") && digit(byte_at(t,1)) {
+        if p.strict || p.module { fail p.error_at("Leading zero in strict numeric literal") }
+        let octal = radix_value(t,0,8,true)
+        if !std.f64.is_nan(octal) { n = octal }
+    }
+    if std.f64.is_nan(n) { fail p.error_at("Bad number") }
+    n
 }
 
 fn Parser.primary(mut p: Parser) fails { JsError } {
@@ -242,6 +254,7 @@ fn Parser.primary(mut p: Parser) fails { JsError } {
         let end = if array { "]" } else { "}" }
         p.pos += 1
         p.emit(.New { array })
+        let prototype_set = false
         while !p.eat(end) {
             if array {
                 if p.eat(",") { p.emit(.Hole); continue }
@@ -271,7 +284,7 @@ fn Parser.primary(mut p: Parser) fails { JsError } {
                 p.expect("]")?
                 p.emit(.Unary { op: "propertyKey" })
             } else {
-                if p.tokens[p.pos].literal || digit(byte_at(p.peek(),0)) {
+                if p.tokens[p.pos].literal || digit(byte_at(p.peek(),0)) || p.peek().starts_with(".") {
                     key = p.property_name()?
                     p.pos += 1
                 } else { key = p.name_token()? }
@@ -282,8 +295,17 @@ fn Parser.primary(mut p: Parser) fails { JsError } {
             if method {
                 p.function_body(method_start,if generator && asynchronous { .AsyncGeneratorMethod } else if generator { .GeneratorMethod } else if asynchronous { .AsyncMethod } else { .Method },accessor)?
             } else {
-                if p.eat(":") { p.expr(1)? }
-                else if identifier_start(byte_at(key,0)) { p.emit(.Load { name: key }) }
+                if p.eat(":") {
+                    if !computed && key == "__proto__" {
+                        if prototype_set { fail p.error_at("Duplicate __proto__ setter") }
+                        prototype_set = true
+                    }
+                    p.expr(1)?
+                } else if !computed && !p.tokens[p.pos-1].literal && identifier_start(byte_at(key,0)) {
+                    if reserved_identifier(key,p.strict || p.module) || (key == "yield" && p.generator) ||
+                        (key == "await" && (p.in_async || p.module)) { fail p.error_at("Invalid shorthand") }
+                    p.emit(.Load { name: key })
+                }
                 else { fail p.error_at("Expected property value") }
             }
             if accessor.is_empty() { p.emit(if method { .MethodSet } else if computed { .ComputedSet } else { .LiteralSet }) }
@@ -296,13 +318,7 @@ fn Parser.primary(mut p: Parser) fails { JsError } {
             let .Some(n) = parse_big(t[0..t.len()-1],p.tokens[p.pos].at)? else { fail p.error_at("Bad BigInt") }
             p.emit(.Push { value: .Big { value: n } })
         } else {
-            let n = numeric_text(t)
-            if t.starts_with("0") && digit(byte_at(t,1)) {
-                if p.strict || p.module { fail p.error_at("Leading zero in strict numeric literal") }
-                let octal = radix_value(t,0,8,true)
-                if !std.f64.is_nan(octal) { n = octal }
-            }
-            if std.f64.is_nan(n) { fail p.error_at("Bad number") }
+            let n = p.literal_number(t)?
             p.emit(.Push { value: num(n) })
         }
         p.pos += 1
@@ -321,6 +337,9 @@ fn Parser.primary(mut p: Parser) fails { JsError } {
             return
         }
         if name == "arguments" { p.needs_arguments = true }
+        if (p.strict || p.module) && reserved_identifier(name,true) && !reserved_identifier(name,false) {
+            fail p.error_at("Reserved word in strict code")
+        }
         match name {
             "true" | "false" => p.emit(.Push { value: boolean(name == "true") })
             "null" => p.emit(.Push { value: .Null })
@@ -439,6 +458,7 @@ fn Parser.update(mut p: Parser, start: u64, op: str, prefix: bool, at: u64) fail
     }
     if last != start { fail p.error_at("Invalid update") }
     let .Load { name } = p.code[last].op.clone() else { fail p.error_at("Expected variable or property") }
+    p.validate_name(name,p.strict || p.module)?
     p.emit(.Unary { op: "numeric" })
     p.code[p.code.len()-1].at = at
     if !prefix { p.emit(.Dup) }
@@ -542,6 +562,8 @@ fn Parser.finish(mut p: Parser) fails { JsError } {
 
 fn Parser.block(mut p: Parser) fails { JsError } {
     p.expect("{")?
+    p.open_names()
+    defer { p.close_names() }
     let guards: Vec<ResourceGuard> = []
     while !p.eat("}") {
         if p.using_head() { p.using_declaration(mut guards)? }
@@ -623,8 +645,13 @@ fn Parser.compile_function(mut p: Parser, begin: u64, move single: Vec<str>, for
     if params.body_offset > 1 { p.emit(.BodyScope { names: [] }) }
     p.generator = is_generator(form)
     p.in_async = is_async(form)
-    if arrow && p.peek() != "{" { p.expr(1)? }
-    else { p.expect("{")?; p.declaration_body("}",pc)?; p.expect("}")?; p.emit(.Push { value: .Undefined }) }
+    let expression = arrow && p.peek() != "{"
+    if !expression { p.expect("{")? }
+    p.open_names(true)
+    p.check_parameters(params,form,!expression && p.strict_directive())?
+    if expression { p.expr(1)? }
+    else { p.declaration_body("}",pc)?; p.expect("}")?; p.emit(.Push { value: .Undefined }) }
+    p.close_names()
     let source = p.source[begin..p.tokens[p.pos-1].end].clone()
     if params.body_offset > 1 {
         let body = pc + params.body_offset
@@ -662,10 +689,9 @@ fn Parser.compile_function(mut p: Parser, begin: u64, move single: Vec<str>, for
 fn Parser.declaration_body(mut p: Parser, end: str, function_pc: u64 = NO_OBJECT) fails { JsError } {
     let outer_strict = p.strict
     defer { p.strict = outer_strict }
-    if p.tokens[p.pos].literal && p.tokens[p.pos].text == "use strict" {
-        let next = p.tokens[p.pos+1]
-        if next.newline || next.text == ";" || next.text == end { p.strict = true }
-    }
+    if function_pc == NO_OBJECT { p.open_names(true) }
+    defer { if function_pc == NO_OBJECT { p.close_names() } }
+    if p.strict_directive() { p.strict = true }
     if function_pc != NO_OBJECT { p.code[function_pc].strict = p.strict || p.module }
     let first = p.code.len()
     let link = first
@@ -688,15 +714,27 @@ fn Parser.declaration_body(mut p: Parser, end: str, function_pc: u64 = NO_OBJECT
         } else { p.statement()? }
     }
     p.close_resources(mut guards)
-    p.code[link].target = first+1
+    // Finish the declaration chain before entering the statement list.
+    // Eval already creates its own bindings in eval_scope.
+    let vars = p.names[p.names.len()-1].hoisted.clone()
+    if !vars.is_empty() && (!p.evaluating || p.in_function) {
+        let skip = p.code.len()
+        p.emit(.Jump)
+        p.patch(link)
+        for name in vars { p.emit(.DeclareVar { name: name.clone() }) }
+        p.jump_to(first+1)
+        p.patch(skip)
+    } else { p.code[link].target = first+1 }
 }
 
-fn Parser.statement(mut p: Parser) fails { JsError } {
+fn Parser.statement(mut p: Parser, single: bool = false) fails { JsError } {
     if p.depth >= 128 { fail p.error_at("Nesting limit") }
     p.depth += 1
     let label = ""
     if !p.tokens[p.pos].literal && identifier_start(byte_at(p.peek(),0)) && p.tokens[p.pos+1].text == ":" && !p.tokens[p.pos+1].literal {
         label = p.name_token()?
+        if reserved_identifier(label,p.strict || p.module) || (label == "await" && (p.in_async || p.module)) ||
+            (label == "yield" && p.generator) { fail p.error_at("Invalid label") }
         p.expect(":")?
         for i in p.loop_base..p.loops.len() {
             if p.loops[i].label == label { fail p.error_at("Duplicate label") }
@@ -705,7 +743,7 @@ fn Parser.statement(mut p: Parser) fails { JsError } {
             "for" | "while" | "do" | "switch" => {}
             _ => {
                 p.loops.push(Loop { update: 0, blocks: p.blocks, label, named_only: true })
-                p.statement()?
+                p.single_statement(true)?
                 p.close_loop()
                 p.depth -= 1
                 return
@@ -729,7 +767,7 @@ fn Parser.statement(mut p: Parser) fails { JsError } {
         p.expect(")")?
         p.emit(.With)
         p.blocks += 1
-        p.statement()?
+        p.single_statement()?
         p.blocks -= 1
         p.emit(.Leave)
     } else if p.eat("try") {
@@ -740,7 +778,11 @@ fn Parser.statement(mut p: Parser) fails { JsError } {
         let catches = p.eat("catch")
         let binding = ""
         if catches {
-            if p.eat("(") { binding = p.name_token()?; p.expect(")")? }
+            if p.eat("(") {
+                binding = p.name_token()?
+                p.validate_name(binding,p.strict || p.module)?
+                p.expect(")")?
+            }
             p.block()?
         }
         let finally_at = p.code.len()-pc
@@ -777,13 +819,13 @@ fn Parser.statement(mut p: Parser) fails { JsError } {
         let form = if p.eat("*") { FunctionKind.AsyncGenerator } else { FunctionKind.AsyncFunction }
         let name = p.name_token()?
         p.function_body(begin,form,"")?
-        p.eval_declaration("var",name)?
+        p.eval_declaration("async",name)?
         p.emit(.Define { name, fixed: false, lexical: false })
     } else if p.eat("function") {
         let form = if p.eat("*") { FunctionKind.Generator } else { FunctionKind.Ordinary }
         let name = p.name_token()?
         p.function_body(begin,form,"")?
-        p.eval_declaration("var",name)?
+        p.eval_declaration(if form is .Generator { "generator" } else { "function" },name)?
         p.emit(.Define { name, fixed: false, lexical: false })
     } else if p.eat("return") {
         if !p.in_function { fail p.error_at("Illegal return") }
@@ -792,7 +834,7 @@ fn Parser.statement(mut p: Parser) fails { JsError } {
         if p.in_async && p.generator { p.emit(.Suspend) }
         p.emit(.Return)
         p.finish()?
-    } else if t == "var" || t == "let" || t == "const" {
+    } else if t == "var" || t == "const" || (!single && p.let_declaration()) {
         p.pos += 1
         while true {
             if p.peek() == "[" || p.peek() == "{" {
@@ -820,12 +862,12 @@ fn Parser.statement(mut p: Parser) fails { JsError } {
         p.expect(")")?
         let branch = p.code.len()
         p.emit(.Unless)
-        if t == "while" { p.loop_body(start,label)? } else { p.statement()? }
+        if t == "while" { p.loop_body(start,label)? } else { p.single_statement(true)? }
         if t == "if" && p.eat("else") {
             let done = p.code.len()
             p.emit(.Jump)
             p.patch(branch)
-            p.statement()?
+            p.single_statement(true)?
             p.patch(done)
         } else { p.patch(branch) }
     } else if p.eat("switch") {
@@ -837,7 +879,7 @@ fn Parser.statement(mut p: Parser) fails { JsError } {
         p.emit(.Jump)
         p.patch(first)
         p.loops.push(Loop { update, blocks: p.blocks, label: label.clone() })
-        p.statement()?
+        p.single_statement()?
         p.patch(update)
         p.expect("while")?
         p.expect("(")?
@@ -849,6 +891,8 @@ fn Parser.statement(mut p: Parser) fails { JsError } {
         p.patch(p.code.len()-2)
         p.close_loop()
     } else if p.eat("for") {
+        p.open_names()
+        defer { p.close_names() }
         let asynchronous = p.in_async && p.eat("await")
         p.emit(.Enter)
         p.blocks += 1
@@ -889,7 +933,7 @@ fn Parser.statement(mut p: Parser) fails { JsError } {
 
 fn Parser.loop_body(mut p: Parser, update: u64, label: str) fails { JsError } {
     p.loops.push(Loop { update, blocks: p.blocks, label: label.clone() })
-    p.statement()?
+    p.single_statement()?
     p.jump_to(update)
     p.close_loop()
 }
@@ -925,6 +969,8 @@ fn Parser.class_body(mut p: Parser, begin: u64, move name: str, expression: bool
     p.strict = true
     // Class methods and initializers close over an immutable inner name.
     p.emit(.Enter)
+    // The inner name shadows outer bindings during heritage and key evaluation.
+    if !name.is_empty() { p.emit(.ReservePattern { names: [name.clone()], lexical: true }) }
     let derived = p.eat("extends")
     if derived { p.expr(1)? }
     p.expect("{")?
@@ -1019,7 +1065,9 @@ fn Parser.initializer(mut p: Parser, block: bool) fails { JsError } {
     let pc = p.code.len()
     p.emit(.Function { params: Parameters {}, form: .Method, arguments: false, source: "" })
     if block {
+        p.open_names(true)
         p.block()?
+        p.close_names()
         p.emit(.Push { value: .Undefined })
     } else {
         if p.eat("=") { p.expr(1)? }
@@ -1040,6 +1088,8 @@ fn Parser.initializer(mut p: Parser, block: bool) fails { JsError } {
 // Each clause has two entries. A failed comparison proceeds to the next
 // test, while fallthrough skips that test and enters the next body directly.
 fn Parser.selection(mut p: Parser, label: str) fails { JsError } {
+    p.open_names()
+    defer { p.close_names() }
     p.expect("(")?
     p.sequence()?
     p.expect(")")?

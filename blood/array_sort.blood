@@ -3,6 +3,7 @@ namespace bloodjs
 fn JSContext.array_after(mut ctx: JSContext, a: JSValue, b: JSValue, compare: JSValue, numeric: bool, depth: u64, at: u64) -> bool fails { JsError } {
     ctx.job_step(at)?
     if numeric && compare is .Undefined {
+        if a is .Big { value: left } && b is .Big { value: right } { return left.order(right) > 0 }
         let x = number(a)
         let y = number(b)
         if x != x { return y == y }
@@ -14,7 +15,7 @@ fn JSContext.array_after(mut ctx: JSContext, a: JSValue, b: JSValue, compare: JS
         return utf16_after(JS_ToString(a),JS_ToString(b))
     }
     let result = ctx.call_value(compare,.Undefined,[a.clone(),b.clone()],depth+1,at)?
-    number(result) > 0.0
+    number(ctx.numeric_argument(result,depth,at)?) > 0.0
 }
 
 // Sort a snapshot by merging adjacent runs. Taking the left item on a

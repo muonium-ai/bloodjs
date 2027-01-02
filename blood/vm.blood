@@ -629,6 +629,7 @@ fn JSContext.invoke_native(mut ctx: JSContext, name: str, receiver: JSValue, arg
     if name.starts_with("DisposableStack.") || name.starts_with("AsyncDisposableStack.") {
         return ctx.stack_method(name,receiver,args,depth,at)?
     }
+    if name == "TypedArray" { fail JsError { message: "Abstract TypedArray constructor", offset: at } }
     if ctx.binary_ctors.contains(name) {
         if !constructing { fail JsError { message: "$name requires new", offset: at } }
         return ctx.new_binary(name,args,depth,at)?

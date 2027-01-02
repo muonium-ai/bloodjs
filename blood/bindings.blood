@@ -27,8 +27,9 @@ fn Parser.binding_default(mut p: Parser) fails { JsError } {
     }
 }
 
-fn Parser.bind_name(mut p: Parser, kind: str, name: str, mut names: Vec<str>) {
+fn Parser.bind_name(mut p: Parser, kind: str, name: str, mut names: Vec<str>) fails { JsError } {
     if kind == "assign" {
+        p.validate_name(name,p.strict || p.module)?
         p.emit(.Store { name: name.clone() })
         p.emit(.Drop)
         return
@@ -53,7 +54,7 @@ fn Parser.binding_target(mut p: Parser, kind: str, mut names: Vec<str>) fails { 
     } else {
         let name = p.name_token()?
         p.binding_default()?
-        p.bind_name(kind,name,mut names)
+        p.bind_name(kind,name,mut names)?
     }
 }
 
@@ -66,7 +67,7 @@ fn Parser.binding_pattern(mut p: Parser, kind: str, mut names: Vec<str>) fails {
             if p.eat("...") {
                 let name = p.name_token()?
                 p.emit(.IteratorRest)
-                p.bind_name(kind,name,mut names)
+                p.bind_name(kind,name,mut names)?
                 p.expect("]")?
                 break
             }
@@ -84,12 +85,12 @@ fn Parser.binding_pattern(mut p: Parser, kind: str, mut names: Vec<str>) fails {
             if p.eat("...") {
                 let name = p.name_token()?
                 p.emit(.ObjectRest { keys: keys.clone() })
-                p.bind_name(kind,name,mut names)
+                p.bind_name(kind,name,mut names)?
                 p.expect("}")?
                 break
             }
             let plain = !p.tokens[p.pos].literal && identifier_start(byte_at(p.peek(),0))
-            if !plain && !p.tokens[p.pos].literal && !digit(byte_at(p.peek(),0)) {
+            if !plain && !p.tokens[p.pos].literal && !digit(byte_at(p.peek(),0)) && !p.peek().starts_with(".") {
                 fail p.error_at("Expected binding property")
             }
             let key = p.property_name()?
@@ -102,7 +103,7 @@ fn Parser.binding_pattern(mut p: Parser, kind: str, mut names: Vec<str>) fails {
             else {
                 if !plain { fail p.error_at("Expected binding name") }
                 p.binding_default()?
-                p.bind_name(kind,key,mut names)
+                p.bind_name(kind,key,mut names)?
             }
             if !p.eat(",") { p.expect("}")?; break }
         }
@@ -171,15 +172,6 @@ fn Parser.parameters(mut p: Parser, end: str) -> Parameters fails { JsError } {
         let tail = p.eat("...")
         let pattern = p.peek() == "[" || p.peek() == "{"
         let param = if pattern { "" } else { p.name_token()? }
-        match param {
-            "break" | "case" | "catch" | "class" | "const" | "continue" | "debugger" | "default" |
-            "delete" | "do" | "else" | "enum" | "export" | "extends" | "false" | "finally" | "for" |
-            "function" | "if" | "import" | "in" | "instanceof" | "new" | "null" | "return" | "super" |
-            "switch" | "this" | "throw" | "true" | "try" | "typeof" | "var" | "void" | "while" | "with" => {
-                fail p.error_at("Invalid parameter name")
-            }
-            _ => {}
-        }
         let index = args.slots.len()
         let after = if pattern { p.group_end(p.pos)+1 } else { p.pos }
         if after >= p.tokens.len() { fail p.error_at("Unclosed parameter") }
@@ -195,20 +187,10 @@ fn Parser.parameters(mut p: Parser, end: str) -> Parameters fails { JsError } {
             if pattern { p.binding_target("let",mut args.pending)? }
             else {
                 p.binding_default()?
-                p.bind_name("let",param,mut args.pending)
+                p.bind_name("let",param,mut args.pending)?
             }
         }
         if p.peek() != end { p.expect(",")? }
-    }
-    if complex || !args.rest.is_empty() {
-        let seen = Set.new<str>()
-        for name in args.slots {
-            if !seen.insert(name.clone()) { fail p.error_at("Duplicate parameter") }
-        }
-        for name in args.pending {
-            if !seen.insert(name.clone()) { fail p.error_at("Duplicate parameter") }
-        }
-        if seen.contains(args.rest) { fail p.error_at("Duplicate rest parameter") }
     }
     args
 }

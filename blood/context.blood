@@ -275,7 +275,8 @@ fn set_stored(mut ctx: JSContext, obj: JSValue, key: str, value: JSValue) -> boo
     let id = ctx.object_id(obj)
     if id >= ctx.heap.len() || ctx.heap[id].module_namespace { return false }
     if ctx.heap[id].width > 0 && typed_index(key) is .Some(i) {
-        ctx.write_element(id,i,number(value))
+        let .Ok(bits) = try view_bits(ctx.heap[id].format,value,0) else { return false }
+        ctx.write_element(id,i,bits)
         return true
     }
     if !ctx.heap[id].attributes(key).writable || (!ctx.heap[id].extensible && !ctx.owns(id,key)) { return false }

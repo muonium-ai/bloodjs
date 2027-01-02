@@ -1,0 +1,111 @@
+namespace bloodjs
+
+// Lexical declarations share one namespace per block (including every
+// clause of a switch). A var declaration crosses each enclosing block up
+// to the nearest function boundary, regardless of which code paths run.
+struct DeclaredNames {
+    body: bool
+    hoisted: Vec<str> = []
+    vars: Set<str> = Set.new<str>()
+    lexical: Map<str,str> = Map.new<str,str>()
+}
+
+fn Parser.open_names(mut p: Parser, body: bool = false) {
+    p.names.push(DeclaredNames { body })
+}
+
+fn Parser.close_names(mut p: Parser) { let _names = try p.names.pop() }
+
+fn reserved_identifier(name: str, strict: bool) -> bool {
+    match name {
+        "break" | "case" | "catch" | "class" | "const" | "continue" | "debugger" | "default" |
+        "delete" | "do" | "else" | "enum" | "export" | "extends" | "false" | "finally" | "for" |
+        "function" | "if" | "import" | "in" | "instanceof" | "new" | "null" | "return" | "super" |
+        "switch" | "this" | "throw" | "true" | "try" | "typeof" | "var" | "void" | "while" | "with" => true
+        "implements" | "interface" | "let" | "package" | "private" | "protected" | "public" |
+        "static" | "yield" => strict
+        _ => false
+    }
+}
+
+fn Parser.validate_name(p: Parser, name: str, strict: bool) fails { JsError } {
+    if reserved_identifier(name,strict) || (strict && (name == "eval" || name == "arguments")) ||
+        (name == "await" && (p.module || p.in_async)) || (name == "yield" && p.generator) {
+        fail p.error_at("Invalid binding: $name")
+    }
+}
+
+fn Parser.declare_name(mut p: Parser, kind: str, name: str) fails { JsError } {
+    let strict = p.strict || p.module
+    let function = kind == "function" || kind == "generator" || kind == "async"
+    p.validate_name(name,strict || kind == "class")?
+    if name == "let" && (kind == "let" || kind == "const") { fail p.error_at("Invalid lexical name") }
+    if p.names.is_empty() { return }
+    let i = p.names.len()-1
+    if kind == "var" || (function && p.names[i].body) {
+        while true {
+            if p.names[i].lexical.contains(name) { fail p.error_at("Conflicting declaration: $name") }
+            let fresh = p.names[i].vars.insert(name.clone())
+            if fresh && p.names[i].body && kind == "var" { p.names[i].hoisted.push(name.clone()) }
+            if p.names[i].body || i == 0 { break }
+            i -= 1
+        }
+        return
+    }
+    if p.names[i].vars.contains(name) { fail p.error_at("Conflicting declaration: $name") }
+    if p.names[i].lexical.lookup(name) is .Some(previous) {
+        // Annex B permits repeated ordinary block functions in sloppy scripts.
+        if strict || kind != "function" || previous != "function" { fail p.error_at("Duplicate declaration: $name") }
+    }
+    p.names[i].lexical.insert(name.clone(),kind.clone())
+}
+
+fn Parser.strict_directive(p: Parser) -> bool {
+    let i = p.pos
+    while p.tokens[i].literal {
+        let next = p.tokens[i+1]
+        if !next.newline && (next.literal || (next.text != ";" && next.text != "}" && next.text != "")) { return false }
+        if p.tokens[i].text == "use strict" && p.tokens[i].end-p.tokens[i].at == 12 { return true }
+        i += 1
+        if !next.literal && next.text == ";" { i += 1 }
+    }
+    false
+}
+
+fn Parser.check_parameters(mut p: Parser, params: Parameters, form: FunctionKind, directive: bool) fails { JsError } {
+    let simple = params.rest.is_empty() && params.body_offset == 1
+    if directive && !simple { fail p.error_at("Strict directive with non-simple parameters") }
+    let strict = directive || p.strict || p.module
+    let unique = strict || !simple || !(form is .Ordinary)
+    let i = p.names.len()-1
+    let names = params.slots.clone()
+    for name in params.pending { names.push(name.clone()) }
+    if !params.rest.is_empty() { names.push(params.rest.clone()) }
+    for name in names {
+        if name.starts_with("#") { continue }
+        p.validate_name(name,strict)?
+        if !p.names[i].vars.insert(name.clone()) && unique { fail p.error_at("Duplicate parameter") }
+    }
+}
+
+// In sloppy scripts let can also be an identifier. Escaped spelling
+// never introduces a declaration.
+fn Parser.let_declaration(p: Parser) -> bool {
+    if p.peek() != "let" || p.tokens[p.pos].end-p.tokens[p.pos].at != 3 { return false }
+    let next = p.tokens[p.pos+1]
+    !next.literal && (next.text == "[" || next.text == "{" || identifier_start(byte_at(next.text,0)))
+}
+
+// A single statement position does not admit lexical declarations.
+// Annex B adds ordinary function declarations to sloppy if arms and labels.
+fn Parser.single_statement(mut p: Parser, annex: bool = false) fails { JsError } {
+    let t = p.peek()
+    if t == "class" || t == "const" || (p.let_declaration() && p.tokens[p.pos+1].text == "[") || p.using_head() || p.async_function() ||
+        (t == "function" && (!annex || p.strict || p.module || p.tokens[p.pos+1].text == "*")) {
+        fail p.error_at("Declaration requires a block")
+    }
+    // Annex B treats a function in an if arm as a block declaration.
+    if annex && t == "function" { p.open_names() }
+    p.statement(true)?
+    if annex && t == "function" { p.close_names() }
+}

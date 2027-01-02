@@ -11,6 +11,7 @@ fn Parser.assignment(mut p: Parser, start: u64, op: str) fails { JsError } {
     match p.code[last].op.clone() {
         .Load { name } => {
             if last != start { fail p.error_at("Invalid assignment") }
+            p.validate_name(name,p.strict || p.module)?
             if op == "=" { let _old = try p.code.pop() }
             store = .Store { name: name.clone() }
         }

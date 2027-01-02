@@ -65,7 +65,7 @@ test "compile errors precede execution" {
     let ctx = JS_NewContext()
     assert (try JS_Eval(mut ctx,"print(1); let bad = ;")).is_err()
     assert JS_TakeOutput(mut ctx) == ""
-    for src in ["'oops","/*","break","continue","return 1","f(","let = 2","[1,","1=2","null.x","const x=1; x=2","missing()"] {
+    for src in ["'oops","/*","break","continue","return 1","f(","'use strict';let = 2","[1,","1=2","null.x","const x=1; x=2","missing()"] {
         assert (try evaluate(src)).is_err()
     }
 }

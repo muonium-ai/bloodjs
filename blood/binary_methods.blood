@@ -8,7 +8,7 @@ fn JSContext.source_count(mut ctx: JSContext, source: JSValue, depth: u64, at: u
         return ctx.heap[id].length
     }
     let value = ctx.read_member(source,"length",depth+1,at)?
-    let n = integer(ctx.primitive(value,false,depth+1,at)?)
+    let n = integer(ctx.numeric_argument(value,depth+1,at)?)
     if n > MAX_BUFFER.to_f64() { fail binary_range(at) }
     if n > 0.0 { n.to_u64() } else { 0 }
 }
@@ -21,17 +21,20 @@ fn JSContext.copy_elements(mut ctx: JSContext, dest: u64, source: JSValue, start
         let offset = ctx.heap[src].offset
         let format = ctx.heap[src].format.clone()
         let width = ctx.heap[src].width
+        let target_format = ctx.heap[dest].format.clone()
+        if big_view(format) != big_view(target_format) { fail big_type(at) }
         // Snapshot the bytes before writing, including when two different
         // element types alias the same buffer. Preserve NaN payloads on copies.
         let bytes = ctx.heap[buffer].bytes.slice(offset,offset+count*width)
-        if format == ctx.heap[dest].format {
+        if format == target_format || big_view(format) {
             let target = ctx.heap[dest].buffer
             let base = ctx.heap[dest].offset+start*width
             for i in 0..bytes.len() { ctx.heap[target].bytes[base+i] = bytes[i] }
         } else {
             for i in 0..count {
                 ctx.job_step(at)?
-                ctx.write_element(dest,start+i,read_bytes(bytes,i*width,format,true))
+                let item = read_bytes(bytes,i*width,format,true)
+                ctx.write_element(dest,start+i,view_bits(target_format,item,at)?)
             }
         }
         return
@@ -39,8 +42,7 @@ fn JSContext.copy_elements(mut ctx: JSContext, dest: u64, source: JSValue, start
     for i in 0..count {
         ctx.job_step(at)?
         let value = ctx.read_member(source,"$i",depth+1,at)?
-        let n = number(ctx.primitive(value,false,depth+1,at)?)
-        ctx.write_element(dest,start+i,n)
+        ctx.set_element(dest,start+i,value,depth,at)?
     }
 }
 
@@ -50,14 +52,17 @@ fn JSContext.view_method(mut ctx: JSContext, id: u64, op: str, args: Vec<JSValue
     let format = op[3..op.len()].clone()
     let width = element_width(format)
     let index = ctx.binary_index(args.get_cloned(0) ?? JSValue.Undefined,depth,at)?
-    let value = 0.0
-    if writing { value = number(ctx.primitive(args.get_cloned(1) ?? JSValue.Undefined,false,depth+1,at)?) }
+    let value = 0u64
+    if writing {
+        let primitive = ctx.primitive(args.get_cloned(1) ?? JSValue.Undefined,false,depth+1,at)?
+        value = view_bits(format,primitive,at)?
+    }
     let little = truth(args.get_cloned(if writing { 2 } else { 1 }) ?? JSValue.Undefined)
     // Value conversion may itself transfer the buffer.
     if ctx.heap[buffer].detached { fail JsError { message: "Detached buffer", offset: at } }
     if index+width > ctx.heap[id].length { fail binary_range(at) }
     let offset = ctx.heap[id].offset+index
-    if !writing { return num(read_bytes(ctx.heap[buffer].bytes,offset,format,little)) }
+    if !writing { return read_bytes(ctx.heap[buffer].bytes,offset,format,little) }
     write_bytes(mut ctx.heap[buffer].bytes,offset,format,value,little)
     .Undefined
 }
@@ -70,9 +75,9 @@ fn JSContext.buffer_method(mut ctx: JSContext, id: u64, op: str, args: Vec<JSVal
     let start = 0u64
     let count = size
     if op == "slice" {
-        start = array_position(ctx.primitive(first,false,depth+1,at)?,size)
+        start = array_position(ctx.numeric_argument(first,depth+1,at)?,size)
         let end = args.get_cloned(1) ?? JSValue.Undefined
-        let stop = if end is .Undefined { size } else { array_position(ctx.primitive(end,false,depth+1,at)?,size) }
+        let stop = if end is .Undefined { size } else { array_position(ctx.numeric_argument(end,depth+1,at)?,size) }
         count = std.num.max(start,stop)-start
     } else if !(first is .Undefined) { count = ctx.binary_index(first,depth,at)? }
     if ctx.heap[id].detached { fail JsError { message: "Detached buffer", offset: at } }
@@ -107,16 +112,18 @@ fn JSContext.binary_metadata(ctx: JSContext, id: u64, key: str) -> JSValue {
 
 fn JSContext.binary_method(mut ctx: JSContext, name: str, receiver: JSValue, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
     let first = args.get_cloned(0) ?? JSValue.Undefined
+    if name == "typed.species" { return receiver.clone() }
+    if name == "typed.toStringTag" {
+        let view = ctx.object_id(receiver)
+        if view >= ctx.heap.len() || ctx.heap[view].width == 0 { return .Undefined }
+        return string("${ctx.heap[view].format}Array")
+    }
     if name == "ArrayBuffer.isView" {
         let src = ctx.object_id(first)
         return boolean(src < ctx.heap.len() && ctx.heap[src].buffer != NO_OBJECT)
     }
     if name == "typed.of" || name == "typed.from" {
-        if receiver is .Native { name: ctor } && ctx.binary_ctors.contains(ctor) && ctor.ends_with("Array") {
-            let array = ctx.array_factory(name[6..name.len()].clone(),args,depth+1,at)?
-            return ctx.new_binary(ctor,[array],depth+1,at,true)?
-        }
-        fail JsError { message: "Expected typed array constructor", offset: at }
+        return ctx.typed_factory(receiver,name == "typed.from",args,depth,at)?
     }
     let id = ctx.object_id(receiver)
     if id >= ctx.heap.len() { fail JsError { message: "Invalid binary receiver", offset: at } }
@@ -141,14 +148,15 @@ fn JSContext.binary_method(mut ctx: JSContext, name: str, receiver: JSValue, arg
         return .Object { id: iter }
     }
     if op == "fill" {
-        let n = number(ctx.primitive(first,false,depth+1,at)?)
-        let start = array_position(ctx.primitive(second,false,depth+1,at)?,length)
+        let value = ctx.primitive(first,false,depth+1,at)?
+        let bits = view_bits(ctx.heap[id].format,value,at)?
+        let start = array_position(ctx.numeric_argument(second,depth+1,at)?,length)
         let end = args.get_cloned(2) ?? JSValue.Undefined
-        let stop = if end is .Undefined { length } else { array_position(ctx.primitive(end,false,depth+1,at)?,length) }
+        let stop = if end is .Undefined { length } else { array_position(ctx.numeric_argument(end,depth+1,at)?,length) }
         if ctx.heap[buffer].detached { fail JsError { message: "Detached buffer", offset: at } }
         for i in start..stop {
             ctx.job_step(at)?
-            ctx.write_element(id,i,n)
+            ctx.write_element(id,i,bits)
         }
         return receiver.clone()
     }
@@ -162,8 +170,8 @@ fn JSContext.binary_method(mut ctx: JSContext, name: str, receiver: JSValue, arg
         return .Undefined
     }
     if op == "subarray" || op == "slice" {
-        let start = array_position(ctx.primitive(first,false,depth+1,at)?,length)
-        let end = if second is .Undefined { length } else { array_position(ctx.primitive(second,false,depth+1,at)?,length) }
+        let start = array_position(ctx.numeric_argument(first,depth+1,at)?,length)
+        let end = if second is .Undefined { length } else { array_position(ctx.numeric_argument(second,depth+1,at)?,length) }
         let offset = ctx.heap[id].offset+start*width
         let count = std.num.max(start,end)-start
         let view = ctx.new_binary(ctor,[JSValue.Object { id: buffer },num(offset.to_f64()),num(count.to_f64())],depth,at)?
@@ -173,4 +181,54 @@ fn JSContext.binary_method(mut ctx: JSContext, name: str, receiver: JSValue, arg
     let result = ctx.array_method(id,op,args,at,depth)?
     if op == "map" || op == "filter" { return ctx.new_binary(ctor,[result],depth,at,true)? }
     result
+}
+
+// TypedArray.from consumes an iterator before constructing the target.
+// Array-like sources are read lazily. Conversion of each mapped result
+// must finish before the next getter or callback can run.
+fn JSContext.typed_factory(mut ctx: JSContext, ctor: JSValue, from: bool, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
+    let native = ctor is .Native { name } && ctx.binary_ctors.contains(name) && name.ends_with("Array")
+    if !native && !(ctor is .Bound { .. }) && !ctx.script_constructor(ctor,at)? {
+        fail JsError { message: "Expected typed array constructor", offset: at }
+    }
+    let source = args.get_cloned(0) ?? JSValue.Undefined
+    let mapper = if from { args.get_cloned(1) ?? JSValue.Undefined } else { JSValue.Undefined }
+    let receiver = args.get_cloned(2) ?? JSValue.Undefined
+    let values: Vec<JSValue> = []
+    let count = args.len()
+    let iterable = false
+    if from {
+        if !(mapper is .Undefined) && kind(mapper) != "function" { fail JsError { message: "Expected callback", offset: at } }
+        if nullish(source) { fail JsError { message: "Expected array source", offset: at } }
+        let factory = ctx.iterator_method(source,depth,at)?
+        iterable = !nullish(factory)
+        if iterable {
+            let cursor = ctx.cursor_from(source,factory,0,depth,at)?
+            while cursor.advance(mut ctx,depth,at)? {
+                ctx.job_step(at)?
+                values.push(cursor.current.clone())
+            }
+            count = values.len()
+        } else {
+            let length = ctx.read_member(source,"length",depth,at)?
+            let size = integer(ctx.numeric_argument(length,depth,at)?)
+            if size > MAX_BUFFER.to_f64() { fail binary_range(at) }
+            count = if size > 0.0 { size.to_u64() } else { 0 }
+        }
+    }
+    let array = ctx.construct(ctor,[num(count.to_f64())],depth+1,at)?
+    let id = ctx.object_id(array)
+    if id >= ctx.heap.len() || ctx.heap[id].width == 0 || ctx.heap[id].length < count || ctx.heap[ctx.heap[id].buffer].detached {
+        fail JsError { message: "Invalid typed array result", offset: at }
+    }
+    for i in 0..count {
+        ctx.job_step(at)?
+        let value = if !from { args[i].clone() } else if iterable { values[i].clone() }
+            else { ctx.read_member(source,"$i",depth,at)? }
+        if !(mapper is .Undefined) {
+            value = ctx.call_value(mapper,receiver,[value.clone(),num(i.to_f64())],depth+1,at)?
+        }
+        ctx.set_element(id,i,value,depth,at)?
+    }
+    array
 }
