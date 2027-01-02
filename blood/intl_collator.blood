@@ -69,13 +69,6 @@ fn JSContext.collator_options(mut ctx: JSContext, mut opts: IntlOptions, input: 
     else { opts.fields.insert("locale",opts.locale.clone()) }
 }
 
-fn JSContext.collation_input(mut ctx: JSContext, value: JSValue, depth: u64, at: u64) -> JSValue fails { JsError } {
-    let v = ctx.primitive(value,true,depth+1,at)?
-    if v is .Symbol { .. } { fail symbol_error(at) }
-    if kind(v) == "string" { return v }
-    string(JS_ToString(v))
-}
-
 fn collation_mark(c: u32) -> bool {
     (c >= 0x300 && c <= 0x36f) || (c >= 0x1ab0 && c <= 0x1aff) ||
         (c >= 0x1dc0 && c <= 0x1dff) || (c >= 0x20d0 && c <= 0x20ff) ||

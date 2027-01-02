@@ -99,7 +99,7 @@ def cases():
             "test_using", "test_await_using",
         ):
             yield upstream_case(Path(tmp), "language", name)
-        for name in ("test_dateTimeFormat", "test_numberFormat", "test_listFormat", "test_collator", "test_relativeTimeFormat", "test_pluralRules", "test_locale"):
+        for name in ("test_dateTimeFormat", "test_numberFormat", "test_listFormat", "test_collator", "test_relativeTimeFormat", "test_pluralRules", "test_locale", "test_segmenter"):
             yield upstream_case(Path(tmp), "intl", name)
     for name in ("bigint", "builtin", "closure", "language", "loop"):
         yield ROOT / f"tests/test_{name}.js"
@@ -140,7 +140,7 @@ def main():
             elif path.name in {
                 "test_dateTimeFormat.js", "test_numberFormat.js", "test_listFormat.js", "test_collator.js",
                 "test_relativeTimeFormat.js", "intl_relative.js", "test_pluralRules.js", "intl_plural.js",
-                "test_locale.js", "intl_locale.js",
+                "test_locale.js", "intl_locale.js", "test_segmenter.js", "intl_segmenter.js",
                 "intl.js", "intl_number.js", "intl_collator.js",
             }:
                 expected = run(QJS, "--experimental", path)

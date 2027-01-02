@@ -127,3 +127,27 @@ test "Intl Locale validates options and brands" {
 test "Intl Locale uses explicit and inferred text direction" {
     assert evaluate("['ar','ar-Latn','en-Arab','und-TW'].map(k=>new Intl.Locale(k).getTextInfo().direction).join()")? == "rtl,ltr,rtl,ltr"
 }
+
+test "Intl Segmenter iterators retain the source through collection" {
+    let ctx = JS_NewContext()
+    let _init = JS_Eval(mut ctx,"let it=new Intl.Segmenter().segment('a👩🏽‍💻b')[Symbol.iterator]();it.next()")?
+    let _gc = JS_RunGC(mut ctx,[])
+    assert JS_ToString(JS_Eval(mut ctx,"let s=it.next().value;s.segment==='👩🏽‍💻'&&s.input==='a👩🏽‍💻b'&&s.index===1&&it.next().value.index===8&&it.next().done")?) == "true"
+}
+
+test "Intl Segmenter containing uses UTF-16 offsets and returns fresh records" {
+    assert evaluate("let s=new Intl.Segmenter().segment('𠮷野家');s.containing(1).index=8;s.containing(1).index===0&&s.containing(2).segment==='野'&&s.containing(4)===undefined")? == "true"
+    assert evaluate("let s=new Intl.Segmenter('en',{granularity:'word'}).segment('a\\ud800b');s.containing(1).segment.charCodeAt(0)===55296&&Array.from(s).length===1")? == "true"
+}
+
+test "Intl Segmenter reads options and input once" {
+    assert evaluate("let s='',f=new Intl.Segmenter(['zz','ja'],{get localeMatcher(){s+='m';return 'lookup'},get granularity(){s+='g';return 'word'}}),parts=f.segment({toString(){s+='i';return 'hi!'}});Array.from(parts);parts.containing(0);s==='mgi'&&f.resolvedOptions().locale==='ja'")? == "true"
+}
+
+test "Intl Segmenter charges boundary scans to the instruction limit" {
+    let ctx = JS_NewContext()
+    let _init = JS_Eval(mut ctx,"let s=new Intl.Segmenter('en',{granularity:'word'}).segment('x'.repeat(500))")?
+    JS_SetInstructionLimit(mut ctx,100)
+    let result = try JS_Eval(mut ctx,"s.containing(499)")
+    assert result is .Err(err) && err.fatal && err.message == "Instruction limit"
+}

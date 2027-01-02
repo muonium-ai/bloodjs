@@ -24,6 +24,7 @@ struct Scope {
 struct Initializer { name: str, function_id: u64, brand: u64 = NO_OBJECT }
 
 struct Object {
+    segments: Option<SegmentData> = .None
     intl: Option<IntlOptions> = .None
     intl_bound: u64 = NO_OBJECT
     weak_ref: Option<JSValue> = .None
@@ -93,6 +94,8 @@ pub struct JSContext {
     std_enabled: bool = false
     gc_requested: bool = false
     call_roots: Vec<JSValue> = []
+    segments_proto: u64 = NO_OBJECT
+    segment_iterator_proto: u64 = NO_OBJECT
     intl_ctors: Map<str,u64> = Map.new<str,u64>()
     weak_ctors: Map<str,u64> = Map.new<str,u64>()
     stack_ctors: Map<str,u64> = Map.new<str,u64>()

@@ -62,7 +62,7 @@ fn JSContext.string_call(mut ctx: JSContext, receiver: JSValue, name: str, args:
 
 fn JSContext.string_operation(mut ctx: JSContext, value: JSValue, name: str, args: Vec<JSValue>, depth: u64, at: u64) -> JSValue fails { JsError } {
     if name == "localeCompare" {
-        let other = ctx.collation_input(args.get_cloned(0) ?? JSValue.Undefined,depth,at)?
+        let other = ctx.intl_string(args.get_cloned(0) ?? JSValue.Undefined,depth,at)?
         let settings = args.slice(std.num.min(1u64,args.len()),std.num.min(3u64,args.len()))
         let opts = ctx.intl_options("Intl.Collator",settings,depth,at)?
         return opts.collate(value,other,mut ctx.remaining,at)?

@@ -254,6 +254,8 @@ fn JSContext.mark_roots(ctx: JSContext, roots: Vec<JSValue>) -> Marks {
     marks.visit(.Object { id: ctx.async_generator_proto })
     marks.visit(.Object { id: ctx.generator_proto })
     marks.visit(.Object { id: ctx.iterator_proto })
+    marks.visit(.Object { id: ctx.segments_proto })
+    marks.visit(.Object { id: ctx.segment_iterator_proto })
     for name in ctx.binary_ctors.keys_view() {
         if ctx.binary_ctors.lookup(name) is .Some(id) { marks.visit(.Object { id }) }
     }

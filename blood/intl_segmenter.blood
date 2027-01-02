@@ -1,0 +1,130 @@
+namespace bloodjs
+
+// The Segments object owns the UTF-16 buffer. Each iterator retains that
+// object through iter_source and has its own next position in length.
+struct SegmentData {
+    mode: str
+    units: Vec<u32>
+}
+
+fn JSContext.init_segments(mut ctx: JSContext, proto: u64) {
+    ctx.register_native_method("Intl.Segmenter.segment","segment",1.0)
+    ctx.heap[proto].fields.insert("segment",.Native { name: "Intl.Segmenter.segment" })
+    let segments = ctx.store_object(Object { array: false, prototype: OBJECT_PROTO })
+    let iterator = ctx.store_object(Object { array: false, prototype: OBJECT_PROTO })
+    ctx.segments_proto = segments
+    ctx.segment_iterator_proto = iterator
+    ctx.register_native_method("Intl.Segments.containing","containing",1.0)
+    ctx.register_native_method("Intl.Segments.iterator","[Symbol.iterator]",0.0)
+    ctx.register_native_method("Intl.SegmentIterator.next","next",0.0)
+    ctx.heap[segments].fields.insert("containing",.Native { name: "Intl.Segments.containing" })
+    ctx.heap[segments].fields.insert(ctx.well_known("iterator"),.Native { name: "Intl.Segments.iterator" })
+    ctx.heap[iterator].fields.insert("next",.Native { name: "Intl.SegmentIterator.next" })
+}
+
+fn segment_locale(tag: str) -> bool {
+    let lang = std.text.splitn(tag,"-",2)[0]
+    match lang {
+        "ar" | "de" | "en" | "fr" | "hi" | "it" | "ja" | "ko" | "sr" | "zh" => true
+        _ => false
+    }
+}
+
+fn segment_word(c: u32) -> bool {
+    if c > 127 || std.text.is_ascii_alnum(c.to_u8()) { return true }
+    // QuickJS treats . - + % $ _ and apostrophe as part of a word.
+    c == 46 || c == 45 || c == 43 || c == 37 || c == 36 || c == 95 || c == 39
+}
+
+@derive(Copy)
+enum Jamo { Other, L, V, LV, LVT, T }
+
+fn jamo_type(c: u32) -> Jamo {
+    if c >= 0x1100 && c <= 0x115f { return .L }
+    if c >= 0x1160 && c <= 0x11a7 { return .V }
+    if c >= 0x11a8 && c <= 0x11ff { return .T }
+    if c >= 0xac00 && c <= 0xd7a3 {
+        if (c-0xac00)%28 == 0 { return .LV }
+        return .LVT
+    }
+    .Other
+}
+
+fn segment_extends(prev: u32, c: u32) -> bool {
+    if uc_class(c) != 0 || c == 0x200d || prev == 0x200d { return true }
+    if (c >= 0xe31 && c <= 0xe3a) || (c >= 0xe47 && c <= 0xe4e) { return true }
+    if (c >= 0x1f3fb && c <= 0x1f3ff) || (c >= 0xfe00 && c <= 0xfe0f) { return true }
+    if prev >= 0x1f1e6 && prev <= 0x1f1ff && c >= 0x1f1e6 && c <= 0x1f1ff { return true }
+    let next = jamo_type(c)
+    match jamo_type(prev) {
+        .L => next is .L || next is .V || next is .LV || next is .LVT
+        .V | .LV => next is .V || next is .T
+        .T | .LVT => next is .T
+        .Other => false
+    }
+}
+
+fn SegmentData.boundary(data: SegmentData, start: u64, lookup: bool, mut fuel: u64, at: u64) -> u64 fails { JsError } {
+    if data.mode == "sentence" { return data.units.len() }
+    let prev = point_at(data.units,start)
+    let i = start
+    while i < data.units.len() {
+        if fuel == 0 { fail JsError { message: "Instruction limit", fatal: true, offset: at } }
+        fuel -= 1
+        i += if prev >= 65536 { 2 } else { 1 }
+        if i >= data.units.len() { break }
+        let c = point_at(data.units,i)
+        if data.mode == "word" {
+            if segment_word(prev) != segment_word(c) { break }
+            // The reference isolates lone surrogates only for containing().
+            if lookup && (high_unit(prev) || low_unit(prev) || high_unit(c) || low_unit(c)) { break }
+        } else if !segment_extends(prev,c) { break }
+        prev = c
+    }
+    i
+}
+
+fn JSContext.new_segments(mut ctx: JSContext, source: JSValue, mode: str, at: u64) -> JSValue fails { JsError } {
+    let units = text_units(source)
+    if units.len() > ctx.remaining { fail JsError { message: "Instruction limit", fatal: true, offset: at } }
+    ctx.remaining -= units.len()
+    let data = SegmentData { mode: mode.clone(), units }
+    let id = ctx.store_object(Object { array: false, prototype: ctx.segments_proto, iter_input: source.clone(), segments: .Some(data) })
+    .Object { id }
+}
+
+fn JSContext.segment_method(mut ctx: JSContext, id: u64, name: str, input: JSValue, depth: u64, at: u64) -> JSValue fails { JsError } {
+    let step = name == "Intl.SegmentIterator.next"
+    let source = if step { ctx.heap[id].iter_source } else { id }
+    if source >= ctx.heap.len() || !ctx.heap[source].segments.is_some() {
+        fail JsError { message: "Invalid segment receiver", offset: at }
+    }
+    if name == "Intl.Segments.iterator" {
+        let iter = ctx.store_object(Object { array: false, prototype: ctx.segment_iterator_proto, iter_source: source })
+        return .Object { id: iter }
+    }
+    let pos = if step { ctx.heap[id].length.to_f64() } else { integer(ctx.numeric_argument(input,depth,at)?) }
+    let .Some(data) = ctx.heap[source].segments else { fail JsError { message: "Missing segments", offset: at } }
+    if pos < 0.0 || pos >= data.units.len().to_f64() {
+        if step { return ctx.step_object(Step { value: .Undefined, done: true }) }
+        return .Undefined
+    }
+    let start = if step { pos.to_u64() } else { 0u64 }
+    let end = data.boundary(start,!step,mut ctx.remaining,at)?
+    while end <= pos.to_u64() {
+        start = end
+        end = data.boundary(start,true,mut ctx.remaining,at)?
+    }
+    let part = unit_string(data.units.slice(start,end))
+    let word = data.mode == "word"
+    let like = word && segment_word(point_at(data.units,start))
+    let result = ctx.allocate(false)
+    let _text = JS_SetProperty(mut ctx,result,"segment",part)
+    let _index = JS_SetProperty(mut ctx,result,"index",num(start.to_f64()))
+    let original = ctx.heap[source].iter_input.clone()
+    let _input = JS_SetProperty(mut ctx,result,"input",original)
+    if word { let _word = JS_SetProperty(mut ctx,result,"isWordLike",boolean(like)) }
+    if !step { return result }
+    ctx.heap[id].length = end
+    ctx.step_object(Step { value: result, done: false })
+}

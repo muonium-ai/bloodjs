@@ -356,6 +356,12 @@ budget for that isolated RegExp fixture. To compare an existing release build, r
   alone, with `en-US` as the default. Locale validation is partial.
   Run `python3 blood/generate_intl.py` with the local QuickJS executable
   to refresh the tables. The BloodJS runtime uses the checked-in data.
+- [Intl.Segmenter](blood/intl_segmenter.blood) provides iterable segments,
+  UTF-16 indices, `containing()` lookups and word-like flags. Grapheme
+  handling includes combining marks, Hangul jamo, Thai marks and emoji
+  sequences. It follows the bundled QuickJS experimental rules, which
+  group runs of word-like characters and treat a nonempty sentence input
+  as one segment. Full Unicode boundary detection remains unsupported.
 - [Intl.Locale](blood/intl_locale.blood) accepts language tags and locale
   objects, exposes their components, and supports Unicode option overrides.
   `maximize()` and `minimize()` use the bundled QuickJS likely-subtag data.
